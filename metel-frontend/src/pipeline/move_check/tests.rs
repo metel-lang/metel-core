@@ -245,12 +245,6 @@ extend<..R, ..Rest> .{ R }: StripTemporary where R = .{ .token: String, Rest } {
     }
 }
 fun identity<T>(value: T) -> T { value }
-fun safe<S: !Drop + .{ .token: String }>(value: S) {
-    let .{ .token: _, ..rest } := value;
-}
-fun ambiguous<S: .{ .token: String }>(value: S) {
-    let .{ .token: _, ..rest } := value;
-}
 fun strip_row<..R, ..Rest>(value: .{ R }) where R = .{ .token: String, Rest } {
     let .{ .token: _, ..rest } := value;
     let remainder: .{ Rest } := rest;
@@ -270,11 +264,11 @@ fun main() {}
             }
         },
     );
-    // RFC-0254: `ambiguous`'s row bound makes `S` record-kinded without the `record` marker, so its
-    // body is checked too.
+    // RFC-0254: destructuring a bounded `S` with a remainder (the old `safe` and `ambiguous`) is a
+    // type error now (row-bounds legality-7), so those bodies are gone.
     assert_eq!(
         report.checked_abstract_generic_bodies.len(),
-        8,
+        6,
         "{report:#?}"
     );
     assert_eq!(report.violations.len(), 1, "{report:#?}");
@@ -686,7 +680,7 @@ fun closed<T: .{ .x: f64 }>(value: T) -> f64 {
     match (value) { .{ .x, .. } => x }
 }
 fun exact<T: .{ .x: f64, .y: f64 }>(value: T) -> f64 {
-    match (value) { .{ .x, .y } => x + y }
+    match (value) { .{ .x, .y, .. } => x + y }
 }
 fun main() {}
 "#,
@@ -978,12 +972,12 @@ fun main() {}
 fn abstract_ownership_reads_compound_targets_without_duplicate_errors() {
     let report = move_report_for_source_with(
         r#"
-fun moved<R: .{ .n: i64, .. }>(value: R) {
+fun moved<..R>(value: .{ .n: i64, R }) {
     var target := value;
     let gone := target;
     target.n += 1;
 }
-fun partial<R: .{ .n: i64, .payload: String, .. }>(value: R) {
+fun partial<..R>(value: .{ .n: i64, .payload: String, R }) {
     var target := value;
     let gone := target.payload;
     target.n += 1;
@@ -1025,7 +1019,7 @@ fun tupled<T>(values: &var [(i64, i64); 2], value: T) {
     values[choose(value)].0 *= 2;
     value;
 }
-fun projected<R: .{ .n: i64, .. }>(values: &var [R; 2]) {
+fun projected<..R>(values: &var [.{ .n: i64, R }; 2]) {
     values[0u64].n -= 1;
 }
 fun main() {}

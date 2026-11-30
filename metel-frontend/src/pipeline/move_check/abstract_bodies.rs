@@ -1157,6 +1157,21 @@ impl Checker<'_> {
         if dereferenced_type(&object.ty).is_some() {
             return Ok(Some(MoveViolationKind::MoveOutOfReference));
         }
+        // RFC-0254 (row-bounds legality-11): a bound describes what the body sees, not what it
+        // owns; nothing is moved out of a declared, row-bounded type parameter.
+        if let AbstractType::Parameter(id) = &object.ty
+            && env.equal_parameter_facts(*id)?.iter().any(|facts| {
+                facts.record_kind
+                    && !facts.row_kind
+                    && !facts.open_row_parameter
+                    && facts
+                        .positive
+                        .iter()
+                        .any(|bound| matches!(bound, AbstractBound::Row { .. }))
+            })
+        {
+            return Ok(Some(MoveViolationKind::MoveOutOfBoundedParameter));
+        }
         if self.abstract_has_aspect(&object.ty, env, "Drop")? {
             return Ok(Some(MoveViolationKind::PartialMoveOfDropType));
         }

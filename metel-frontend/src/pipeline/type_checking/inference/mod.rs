@@ -2512,6 +2512,18 @@ fn infer_unaryop(
             if let Expr::Ident(name, ident_span) = operand {
                 let _ = ctx.lookup_for_write(name, ident_span)?;
             }
+            if let Expr::FieldAccess { object, field, .. } = operand
+                && let Expr::Ident(root, _) = object.as_ref()
+                && let Some(root_ty) = ctx.lookup_local_type(root)
+                && let Some(param) = read_only_param(ctx, &root_ty)
+            {
+                return Err(read_only_violation(
+                    &param,
+                    field,
+                    "borrow `&var` the",
+                    span,
+                ));
+            }
             Ok(InferType::MutReference(Box::new(ty)))
         }
         UnaryOp::Deref => match ctx.solve()?.apply(&ty) {
@@ -3043,6 +3055,38 @@ fn infer_field_assign_type(
     field_assign_type_for(object, &obj_ty, field, is_through_mut_ptr, target_span, ctx)
 }
 
+/// RFC-0254 (row-bounds legality-11): the name of the declared type parameter `ty` is (through any
+/// references) when its bounds include a row bound. Its fields are read-only: a bound describes
+/// what the body may see, not what it owns. (A row binder's parameter is an anonymous record,
+/// whose representation is its row, so it is not one of these.)
+pub(super) fn read_only_param(ctx: &InferContext, ty: &InferType) -> Option<String> {
+    let InferType::Var(tv) = peel_all_references(&ctx.apply_cached_subst(ty)) else {
+        return None;
+    };
+    let name = ctx.declared_type_param_name(tv)?.to_string();
+    // `Self` in a structural `extend` is the impl's own target, whose representation it has.
+    if name == "Self" {
+        return None;
+    }
+    ctx.bounds_for_type_var(tv)?
+        .iter()
+        .any(|b| matches!(b, GenericBound::Row(_)))
+        .then_some(name)
+}
+
+/// The T0035 for a write, `&var` borrow or move through a read-only type parameter.
+pub(super) fn read_only_violation(param: &str, field: &str, what: &str, span: &Span) -> MetelError {
+    MetelError::type_error(
+        TypeErrorCode::T0035,
+        format!(
+            "cannot {what} field `{field}` through the type parameter `{param}`: its bounds grant \
+             reading, copying and shared borrows only; take an anonymous record through a row \
+             binder (`<..R>`, `.{{ .{field}: T, R }}`) to own or write its fields"
+        ),
+        span,
+    )
+}
+
 /// The type a write to `field` of a value of type `obj_ty` has (the write-access checks are the caller's). `field` is
 /// a label, an integer label's digits for `r.0 = v` on a record (RFC-0151).
 fn field_assign_type_for(
@@ -3053,6 +3097,9 @@ fn field_assign_type_for(
     target_span: &Span,
     ctx: &mut InferContext,
 ) -> Result<InferType, MetelError> {
+    if let Some(param) = read_only_param(ctx, obj_ty) {
+        return Err(read_only_violation(&param, field, "assign to", target_span));
+    }
     let peeled = peel_all_references(obj_ty);
     if let InferType::Record(fields) = &peeled {
         // A direct write can restore an anonymous record's removed label; the

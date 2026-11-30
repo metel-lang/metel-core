@@ -1,0 +1,9 @@
+// RFC-0254 (row-bounds legality-7): a pattern against a type parameter ends in `..` even under a
+// closed bound: the bound's exact row is public, and says nothing of private fields.
+fun sum<T: .{ .x: i64, .y: i64 }>(p: T) -> i64 {
+    match (p) {
+        .{ .x, .y } => x + y,
+    }
+}
+
+fun main() {}

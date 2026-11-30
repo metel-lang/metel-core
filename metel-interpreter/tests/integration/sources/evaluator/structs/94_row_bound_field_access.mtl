@@ -1,6 +1,7 @@
 // #645: dot-access to a field explicitly named in a row bound, through an abstract,
 // row-bounded generic type parameter — both closed and open bounds, typed and untyped
-// field forms, and writing through a mutable reference.
+// field forms. Reading only (RFC-0254, row-bounds legality-11): writing goes through a row
+// binder, whose parameter is an anonymous record.
 
 fun get_x<T: .{ .x: f64 }>(p: T) -> f64 {
     p.x
@@ -14,7 +15,7 @@ fun get_name<T: .{ .name, .. }>(p: T) -> i64 {
     p.name
 }
 
-fun bump<T: .{ .count: i64, .. }>(p: &var T) {
+fun bump<..R>(p: &var .{ .count: i64, R }) {
     p.count += 1;
 }
 
