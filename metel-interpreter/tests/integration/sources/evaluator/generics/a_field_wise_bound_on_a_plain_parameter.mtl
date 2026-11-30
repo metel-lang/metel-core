@@ -1,0 +1,6 @@
+// RFC-0254: `where ..T: Copy` on a plain parameter constrains every field of its extracted row.
+fun count<T>(value: .{ ..T }) -> i64 where ..T: Copy { 1 }
+
+fun main() {
+    assert(count(.{ .a = 1, .b = true }) == 1);
+}

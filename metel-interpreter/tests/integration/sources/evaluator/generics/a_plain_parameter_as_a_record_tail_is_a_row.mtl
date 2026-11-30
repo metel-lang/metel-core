@@ -1,0 +1,6 @@
+// RFC-0254: a plain `R` written as an open record's tail (`..R`) is a row parameter.
+fun get_x<R>(p: .{ .x: f64, ..R }) -> f64 { p.x }
+
+fun main() {
+    assert(get_x(.{ .x = 2.0, .label = "a" }) == 2.0);
+}
