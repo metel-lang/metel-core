@@ -281,8 +281,16 @@ fn freshen_anonymous_row_args(ty: InferType, ctx: &mut InferContext) -> InferTyp
                 .map(|arg| freshen_anonymous_row_args(arg, ctx))
                 .collect(),
         },
-        InferType::Residual { brand, fields } => InferType::Residual {
+        InferType::Residual {
             brand,
+            args,
+            fields,
+        } => InferType::Residual {
+            brand,
+            args: args
+                .into_iter()
+                .map(|arg| freshen_anonymous_row_args(arg, ctx))
+                .collect(),
             fields: fields
                 .into_iter()
                 .map(|(name, ty)| (name, freshen_anonymous_row_args(ty, ctx)))
@@ -633,8 +641,13 @@ fn substitute_impl_params(
             *use_mult,
             *call_mutation,
         ),
-        InferType::Residual { brand, fields } => InferType::Residual {
+        InferType::Residual {
+            brand,
+            args,
+            fields,
+        } => InferType::Residual {
             brand: brand.clone(),
+            args: args.iter().map(go).collect(),
             fields: fields
                 .iter()
                 .map(|(label, field_ty)| (label.clone(), go(field_ty)))
@@ -2985,8 +2998,10 @@ fn contains_dyn_erasure(ty: &InferType) -> bool {
         | InferType::Array(inner)
         | InferType::SizedArray(inner, _) => contains_dyn_erasure(inner),
         InferType::Named(_, items, _) => items.iter().any(contains_dyn_erasure),
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
-            fields.iter().any(|(_, ty)| contains_dyn_erasure(ty))
+        InferType::Record(fields) => fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(contains_dyn_erasure)
+                || fields.iter().any(|(_, ty)| contains_dyn_erasure(ty))
         }
         InferType::RowExtend { fields, tail } => {
             fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)) || contains_dyn_erasure(tail)
@@ -3137,7 +3152,7 @@ fn field_assign_type_for(
     // residual's row, so it is resolved against the brand's full declared row.
     // `Expr::Assign` calls `note_reassigned_infer` right after this to widen the
     // binding's type back.
-    if let InferType::Residual { brand, fields } = &peeled {
+    if let InferType::Residual { brand, fields, .. } = &peeled {
         // metel-core#1465: through a reference there is no owning binding to
         // widen, so only the fields the residual still has are writable.
         if is_through_mut_ptr && !fields.iter().any(|(name, _)| name == field) {

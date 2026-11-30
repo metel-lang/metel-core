@@ -476,7 +476,26 @@ impl Cx<'_> {
         local_types: &[HashSet<String>],
     ) -> Result<(), MetelError> {
         match te {
-            TypeExpr::RecordProjection { path, fields, span } => {
+            TypeExpr::RecordProjection {
+                path,
+                args,
+                fields,
+                span,
+            } => {
+                self.residual_base(path, args, generics, span)?;
+                // RFC-0253: an instantiated base is checked as the named type it spells.
+                if !args.is_empty() {
+                    self.ty_at(
+                        &TypeExpr::Named(path.join("::"), args.clone(), span.clone().into()),
+                        span,
+                        field_of,
+                        generics,
+                        self_allowed,
+                        self_target,
+                        impl_aspect_allowed,
+                        local_types,
+                    )?;
+                }
                 self.projection(path, fields, span, field_of, self_target)
             }
             TypeExpr::Named(name, args, _) => {
@@ -712,13 +731,74 @@ impl Cx<'_> {
             // `infer_fun_decl`, which has that generic-param context and
             // this pass does not.
             TypeExpr::OpenRecordProjection {
-                path, fields, span, ..
-            } => self.projection(path, fields, span, field_of, self_target),
+                path,
+                args,
+                fields,
+                span,
+                ..
+            } => {
+                self.residual_base(path, args, generics, span)?;
+                if !args.is_empty() {
+                    self.ty_at(
+                        &TypeExpr::Named(path.join("::"), args.clone(), span.clone().into()),
+                        span,
+                        field_of,
+                        generics,
+                        self_allowed,
+                        self_target,
+                        impl_aspect_allowed,
+                        local_types,
+                    )?;
+                }
+                self.projection(path, fields, span, field_of, self_target)
+            }
             // RFC-0121 item 2: `Session<..R>` -- a row variable as a generic
             // argument. It must name a declared `row`-kinded generic; once
             // bound, a row argument is an ordinary closed record type.
             TypeExpr::RowArg(tail) => Self::row_var_use(tail, generics, span),
         }
+    }
+
+    /// RFC-0253 (narrowing legality-6): a residual's base is a nominal type with all its type
+    /// arguments, or `Self`. A type parameter is not a base, and a generic base's arguments are
+    /// never inferred.
+    fn residual_base(
+        &self,
+        path: &[String],
+        args: &[TypeExpr],
+        generics: &HashSet<String>,
+        span: &Span,
+    ) -> Result<(), MetelError> {
+        let name = path.join("::");
+        if path.len() == 1 && path[0] == "Self" {
+            return Ok(());
+        }
+        if path.len() == 1 && generics.contains(&name) {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0001,
+                format!(
+                    "the type parameter `{name}` is not a residual base: a residual names a \
+                     nominal type, `Box<T>.{{ .value }}`"
+                ),
+                span,
+            ));
+        }
+        let expected = self
+            .registry
+            .struct_generic_names_for(self.current_module, &name)
+            .map_or(0, Vec::len);
+        if expected != args.len() {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0004,
+                format!(
+                    "`{name}` takes {expected} type argument(s) but its residual base gives {}; \
+                     a residual base is written with all its arguments (`{name}<…>.{{ … }}`)",
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        Ok(())
     }
 
     fn impl_block(

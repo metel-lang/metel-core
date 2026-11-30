@@ -677,7 +677,7 @@ fn infer_expr_inner(
                     // A `record` after some fields were moved out is its remaining fields, whose
                     // row is known: spreading it discards the brand like spreading the whole
                     // record does (metel-core#1459).
-                    InferType::Residual { brand, fields } => InferType::Record(
+                    InferType::Residual { brand, fields, .. } => InferType::Record(
                         super::patterns::residual_spread_fields(
                             &brand,
                             fields,
@@ -2378,6 +2378,7 @@ fn infer_expr_inner(
             if let InferType::Residual {
                 brand,
                 fields: res_fields,
+                ..
             } = &base_ty
             {
                 for field in fields {
@@ -2407,10 +2408,12 @@ fn infer_expr_inner(
                     )
                 })?;
             let type_args = match &base_ty {
-                InferType::Named(_, args, ..) => args.clone(),
+                InferType::Named(_, args, ..) | InferType::Residual { args, .. } => args.clone(),
                 InferType::Reference(inner) | InferType::MutReference(inner) => {
                     match inner.as_ref() {
-                        InferType::Named(_, args, ..) => args.clone(),
+                        InferType::Named(_, args, ..) | InferType::Residual { args, .. } => {
+                            args.clone()
+                        }
                         _ => vec![],
                     }
                 }
@@ -2511,6 +2514,7 @@ fn infer_expr_inner(
             projected.sort_by(|(a, _), (b, _)| a.cmp(b));
             Ok(InferType::Residual {
                 brand: struct_name,
+                args: type_args,
                 fields: projected,
             })
         }

@@ -94,6 +94,8 @@ pub enum InferType {
     /// with a same-shaped anonymous record).
     Residual {
         brand: String,
+        /// RFC-0253: the instantiation's type arguments; see `Type::Residual`.
+        args: Vec<InferType>,
         fields: Vec<(String, InferType)>,
     },
     /// `dyn Aspect` (RFC-0008, metel-core#865) -- mirrors `Type::Dyn`; see that
@@ -225,8 +227,14 @@ impl std::fmt::Display for InferType {
                 }
                 Ok(())
             }
-            InferType::Residual { brand, fields } => {
-                write!(f, "{brand}.{{ ")?;
+            InferType::Residual {
+                brand,
+                args,
+                fields,
+            } => {
+                write!(f, "{brand}")?;
+                write_type_args(f, args)?;
+                write!(f, ".{{ ")?;
                 for (i, (name, ty)) in fields.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -314,8 +322,13 @@ fn collect_free_vars_in_order(
             }
             collect_free_vars_in_order(ret, known, local, next);
         }
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
+        InferType::Record(fields) => {
             for (_, t) in fields {
+                collect_free_vars_in_order(t, known, local, next);
+            }
+        }
+        InferType::Residual { args, fields, .. } => {
+            for t in args.iter().chain(fields.iter().map(|(_, t)| t)) {
                 collect_free_vars_in_order(t, known, local, next);
             }
         }
@@ -559,8 +572,13 @@ impl Substitution {
                 args.iter().map(|a| self.apply(a)).collect(),
                 id.clone(),
             ),
-            InferType::Residual { brand, fields } => InferType::Residual {
+            InferType::Residual {
+                brand,
+                args,
+                fields,
+            } => InferType::Residual {
                 brand: brand.clone(),
+                args: args.iter().map(|a| self.apply(a)).collect(),
                 fields: fields
                     .iter()
                     .map(|(name, ty)| (name.clone(), self.apply(ty)))
@@ -697,7 +715,10 @@ fn occurs_in(var: TypeVar, ty: &InferType) -> bool {
         | InferType::Reference(t)
         | InferType::MutReference(t) => occurs_in(var, t),
         InferType::Named(_, args, ..) => args.iter().any(|a| occurs_in(var, a)),
-        InferType::Residual { fields, .. } => fields.iter().any(|(_, ty)| occurs_in(var, ty)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(|ty| occurs_in(var, ty))
+                || fields.iter().any(|(_, ty)| occurs_in(var, ty))
+        }
         InferType::Dyn { type_args, .. } => type_args.iter().any(|a| occurs_in(var, a)),
     }
 }
@@ -813,14 +834,18 @@ fn nested_fun_axes_match_at(a: &InferType, b: &InferType, fun_depth: usize) -> b
         (
             InferType::Residual {
                 brand: ab,
+                args: aa,
                 fields: af,
             },
             InferType::Residual {
                 brand: bb,
+                args: ba,
                 fields: bf,
             },
         ) => {
             ab == bb
+                && aa.len() == ba.len()
+                && aa.iter().zip(ba).all(|(a, b)| same(a, b))
                 && af.len() == bf.len()
                 && af
                     .iter()
@@ -860,7 +885,9 @@ fn contains_type_var(ty: &InferType) -> bool {
         | InferType::Dyn {
             type_args: args, ..
         } => args.iter().any(contains_type_var),
-        InferType::Residual { fields, .. } => fields.iter().any(|(_, ty)| contains_type_var(ty)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(contains_type_var) || fields.iter().any(|(_, ty)| contains_type_var(ty))
+        }
         InferType::Concrete(_) | InferType::Never => false,
     }
 }
@@ -1104,10 +1131,12 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
         (
             InferType::Residual {
                 brand: brand1,
+                args: args1,
                 fields: fields1,
             },
             InferType::Residual {
                 brand: brand2,
+                args: args2,
                 fields: fields2,
             },
         ) => {
@@ -1131,7 +1160,14 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             if brand1 != brand2 || fields1.len() != fields2.len() {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
+            // RFC-0253: the type arguments are compared positionally and invariantly.
+            if args1.len() != args2.len() {
+                return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+            }
             let mut subst = Substitution::new();
+            for (arg1, arg2) in args1.iter().zip(args2) {
+                unify_seq(&mut subst, arg1, arg2)?;
+            }
             for ((name1, ty1), (name2, ty2)) in fields1.iter().zip(fields2.iter()) {
                 if name1 != name2 {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
@@ -1180,10 +1216,18 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
         // brand it came from, or a wider residual of it, is a partially-moved
         // value used where more of it is required. Name that specifically rather
         // than as a bare structural mismatch.
-        (InferType::Residual { brand: rb, fields }, InferType::Named(nb, ..))
-        | (InferType::Named(nb, ..), InferType::Residual { brand: rb, fields })
-            if rb == nb =>
-        {
+        (
+            InferType::Residual {
+                brand: rb, fields, ..
+            },
+            InferType::Named(nb, ..),
+        )
+        | (
+            InferType::Named(nb, ..),
+            InferType::Residual {
+                brand: rb, fields, ..
+            },
+        ) if rb == nb => {
             let row = fields
                 .iter()
                 .map(|(name, _)| name.as_str())
@@ -1410,10 +1454,18 @@ fn partial_move_mismatch_message(
             .join(", ")
     };
     match (a, b) {
-        (InferType::Residual { brand: rb, fields }, InferType::Named(nb, ..))
-        | (InferType::Named(nb, ..), InferType::Residual { brand: rb, fields })
-            if rb == nb =>
-        {
+        (
+            InferType::Residual {
+                brand: rb, fields, ..
+            },
+            InferType::Named(nb, ..),
+        )
+        | (
+            InferType::Named(nb, ..),
+            InferType::Residual {
+                brand: rb, fields, ..
+            },
+        ) if rb == nb => {
             let residual_is_found = matches!(a, InferType::Residual { .. });
             let (shape, names) = (format!("{rb}.{{ {} }}", row(fields)), row(fields));
             Some(match (found_then_expected, residual_is_found) {
@@ -1439,10 +1491,12 @@ fn partial_move_mismatch_message(
             InferType::Residual {
                 brand: b1,
                 fields: f1,
+                ..
             },
             InferType::Residual {
                 brand: b2,
                 fields: f2,
+                ..
             },
         ) if b1 == b2 && f1.len() != f2.len() => Some(format!(
             "a partially-moved `{b1}` here has row `{{ {} }}` but `{{ {} }}` is required",
@@ -1453,8 +1507,8 @@ fn partial_move_mismatch_message(
         // residual is what a record rest pattern (`..rest`) binds -- the spec says the
         // remainder loses the nominal brand -- so it never unifies with `T.{ .. }`.
         // Say why, and how to keep the brand, instead of a bare structural mismatch.
-        (InferType::Residual { brand, fields }, InferType::Record(record))
-        | (InferType::Record(record), InferType::Residual { brand, fields })
+        (InferType::Residual { brand, fields, .. }, InferType::Record(record))
+        | (InferType::Record(record), InferType::Residual { brand, fields, .. })
             if fields.len() == record.len()
                 && fields
                     .iter()
@@ -2055,8 +2109,13 @@ fn collect_free_vars(ty: &InferType, vars: &mut HashSet<TypeVar>) {
                 collect_free_vars(t, vars);
             }
         }
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
+        InferType::Record(fields) => {
             for (_, ty) in fields {
+                collect_free_vars(ty, vars);
+            }
+        }
+        InferType::Residual { args, fields, .. } => {
+            for ty in args.iter().chain(fields.iter().map(|(_, t)| t)) {
                 collect_free_vars(ty, vars);
             }
         }
@@ -3075,8 +3134,13 @@ pub fn type_to_infer(ty: &Type) -> InferType {
                 .map(|(name, ty)| (name.clone(), type_to_infer(ty)))
                 .collect(),
         ),
-        Type::Residual { brand, fields } => InferType::Residual {
+        Type::Residual {
+            brand,
+            args,
+            fields,
+        } => InferType::Residual {
             brand: brand.clone(),
+            args: args.iter().map(type_to_infer).collect(),
             fields: fields
                 .iter()
                 .map(|(name, ty)| (name.clone(), type_to_infer(ty)))
@@ -4741,7 +4805,7 @@ impl TypeDefinitionRegistry {
                 .iter()
                 .any(|(_, field)| self.type_contains_symbolic_parameters(field)),
             Type::OpenRecord { .. } | Type::SymbolicRow { .. } => true,
-            Type::Residual { brand, fields } => {
+            Type::Residual { brand, fields, .. } => {
                 self.symbolic_named_aspects.contains_key(brand)
                     || fields
                         .iter()
@@ -5338,8 +5402,13 @@ impl TypeDefinitionRegistry {
             InferType::Named(n, args, id) => {
                 InferType::Named(n.clone(), args.iter().map(resolve).collect(), id.clone())
             }
-            InferType::Residual { brand, fields } => InferType::Residual {
+            InferType::Residual {
+                brand,
+                args,
+                fields,
+            } => InferType::Residual {
                 brand: brand.clone(),
+                args: args.iter().map(resolve).collect(),
                 fields: fields
                     .iter()
                     .map(|(n, t)| (n.clone(), resolve(t)))
@@ -5656,7 +5725,7 @@ impl TypeDefinitionRegistry {
         }
         // RFC-0211: what a residual `T.{ .fields }` of a nominal type satisfies. `Copy` (and the `Clone` it provides)
         // is a property of the brand's declaration over the present fields; no other impl applies to a residual.
-        if let InferType::Residual { brand, fields } = ty
+        if let InferType::Residual { brand, fields, .. } = ty
             && let Some(answer) =
                 self.residual_satisfies(current_module, brand, fields, aspect_name, assumptions)
         {
@@ -10259,6 +10328,7 @@ mod symbolic_narrowing_tests {
             Type::Reference(Box::new(Type::Array(Box::new(witness)))),
             Type::Residual {
                 brand: "Witness".into(),
+                args: vec![],
                 fields: vec![],
             },
         ];
@@ -10662,4 +10732,22 @@ mod registry_identity_tests {
         assert_eq!(reg.declared_type_name(alpha), Some("Mode"));
         assert_eq!(reg.declared_type_name(beta), Some("Mode"));
     }
+}
+
+/// `<A, B>` after a residual's brand (RFC-0253); nothing for a non-generic brand.
+fn write_type_args<T: std::fmt::Display>(
+    f: &mut std::fmt::Formatter<'_>,
+    args: &[T],
+) -> std::fmt::Result {
+    if args.is_empty() {
+        return Ok(());
+    }
+    write!(f, "<")?;
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        write!(f, "{arg}")?;
+    }
+    write!(f, ">")
 }

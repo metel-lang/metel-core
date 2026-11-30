@@ -485,12 +485,14 @@ row_tail          = { ".." ~ ident? }
 // when the declaration's row binders are known.
 bare_row_tail     = { ident }
 any_row_tail      = _{ row_tail | bare_row_tail }
-record_projection_type = { type_path ~ ".{" ~ (label ~ ("," ~ label)* ~ ","?)? ~ "}" }
+// RFC-0253: the base may be instantiated, `Box<String>.{ .value }`.
+projection_args = _{ "<" ~ type_args ~ ">" }
+record_projection_type = { type_path ~ projection_args? ~ ".{" ~ (label ~ ("," ~ label)* ~ ","?)? ~ "}" }
 // RFC-0121 installment 2: a struct's own residual-projection tail
 // (`Handle.{ fd, ..R }` / `Handle.{ .. }`) -- same `fun_decl_param`-only
 // restriction as `open_record_type` above, and the same reason.
-open_record_projection_type = { type_path ~ ".{" ~ label ~ ("," ~ label)* ~ "," ~ any_row_tail ~ ","? ~ "}"
-                              | type_path ~ ".{" ~ any_row_tail ~ ","? ~ "}" }
+open_record_projection_type = { type_path ~ projection_args? ~ ".{" ~ label ~ ("," ~ label)* ~ "," ~ any_row_tail ~ ","? ~ "}"
+                              | type_path ~ projection_args? ~ ".{" ~ any_row_tail ~ ","? ~ "}" }
 // RFC-0154: pipe-delimited parameter list. `->` and the return type stay mandatory in a
 // written function type (unlike the closure literal above). `fun_type` is `type_expr`'s
 // first alternative and now unambiguous — nothing else in `type_expr` starts with `|`

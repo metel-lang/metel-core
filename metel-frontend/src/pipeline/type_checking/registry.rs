@@ -1843,8 +1843,17 @@ fn substitute_structural_self(te: &TypeExpr, replacement: &TypeExpr) -> TypeExpr
             assoc_name: assoc_name.clone(),
             span: span.clone(),
         },
-        TypeExpr::RecordProjection { path, fields, span } => TypeExpr::RecordProjection {
+        TypeExpr::RecordProjection {
+            path,
+            args,
+            fields,
+            span,
+        } => TypeExpr::RecordProjection {
             path: path.clone(),
+            args: args
+                .iter()
+                .map(|arg| substitute_structural_self(arg, replacement))
+                .collect(),
             fields: fields.clone(),
             span: span.clone(),
         },
@@ -2156,8 +2165,16 @@ fn resolve_declaring_nominals(
                 resolve_declaring_nominals(item, registry, module);
             }
         }
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
+        InferType::Record(fields) => {
             for (_, field) in fields {
+                resolve_declaring_nominals(field, registry, module);
+            }
+        }
+        InferType::Residual { args, fields, .. } => {
+            for field in args
+                .iter_mut()
+                .chain(fields.iter_mut().map(|(_, field)| field))
+            {
                 resolve_declaring_nominals(field, registry, module);
             }
         }

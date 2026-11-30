@@ -2134,8 +2134,13 @@ fn infer_to_type(ty: &crate::pipeline::type_checking::type_engine::InferType) ->
             args.iter().map(infer_to_type).collect::<Option<Vec<_>>>()?,
             crate::data::types::NominalId::NONE,
         )),
-        InferType::Residual { brand, fields } => Some(Type::Residual {
+        InferType::Residual {
+            brand,
+            args,
+            fields,
+        } => Some(Type::Residual {
             brand: brand.clone(),
+            args: args.iter().map(infer_to_type).collect::<Option<Vec<_>>>()?,
             fields: fields
                 .iter()
                 .map(|(name, ty)| infer_to_type(ty).map(|ty| (name.clone(), ty)))

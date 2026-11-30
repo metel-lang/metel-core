@@ -42,21 +42,25 @@ impl ConstructCtx<'_> {
     /// Register a binding for narrowing. Called from `bind_with_mutability`, so
     /// every `let` / `var` / pattern / parameter binding flows through here.
     pub(super) fn flow_bind(&mut self, root: &str, ty: Type) -> Type {
-        if let Type::Residual { brand, .. } = &ty
+        if let Type::Residual { brand, args, .. } = &ty
             && self
                 .written_type_id(brand)
                 .and_then(|id| self.registry.struct_type_params_by_id(id))
-                .is_some_and(|parameters| !parameters.is_empty())
+                .is_some_and(|parameters| parameters.len() != args.len())
         {
             self.flow.bind_typed(root, &ty);
             return ty;
         }
-        if let Type::Residual { brand, fields } = &ty
-            && let Some(full) = self.resolve_struct_row(brand, &[])
+        if let Type::Residual {
+            brand,
+            args,
+            fields,
+        } = &ty
+            && let Some(full) = self.resolve_struct_row(brand, args)
         {
             let declared = Type::Named(
                 brand.clone(),
-                Vec::new(),
+                args.clone(),
                 crate::data::types::NominalId::from(self.written_type_id(brand)),
             );
             self.flow.bind_typed(root, &declared);
@@ -97,10 +101,13 @@ impl ConstructCtx<'_> {
                 let row = self.resolve_struct_row(brand, args)?;
                 narrow_named(brand, args, &row, moved)
             }
-            Type::Residual { brand, fields } => {
-                let args = vec![];
-                let full = self.resolve_struct_row(brand, &args);
-                narrow_residual(brand, fields, full.as_deref(), moved)
+            Type::Residual {
+                brand,
+                args,
+                fields,
+            } => {
+                let full = self.resolve_struct_row(brand, args);
+                narrow_residual(brand, args, fields, full.as_deref(), moved)
             }
             Type::Record(fields) => narrow_record(fields, moved),
             _ => None,
@@ -291,15 +298,16 @@ fn narrow_named(
         return None;
     }
     remaining.sort_by(|(a, _), (b, _)| a.cmp(b));
-    let _ = args;
     Some(Type::Residual {
         brand: brand.to_string(),
+        args: args.to_vec(),
         fields: remaining,
     })
 }
 
 fn narrow_residual(
     brand: &str,
+    args: &[Type],
     fields: &[(String, Type)],
     full_row: Option<&[(String, Type)]>,
     moved: &[Projection],
@@ -324,6 +332,7 @@ fn narrow_residual(
     }
     Some(Type::Residual {
         brand: brand.to_string(),
+        args: args.to_vec(),
         fields: remaining,
     })
 }

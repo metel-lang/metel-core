@@ -1,0 +1,10 @@
+// RFC-0253 (narrowing legality-7): residuals unify only with equal brand, type arguments and field
+// set; a `Box<String>` residual is not a `Box<i64>` one, though their fields agree.
+struct Box<T> { pub value: T, pub label: String }
+
+fun take(v: Box<i64>.{ .label }) -> i64 { 0 }
+
+fun main() {
+    let b := Box(value = "s".to_string(), label = "l".to_string());
+    take(b.{ .label });
+}

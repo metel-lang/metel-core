@@ -1109,7 +1109,7 @@ impl BodyFreezer<'_, '_> {
                     }
                 }
             }
-            InferType::Residual { brand, fields } => AbstractType::Residual {
+            InferType::Residual { brand, fields, .. } => AbstractType::Residual {
                 brand: brand.clone(),
                 fields: fields
                     .iter()

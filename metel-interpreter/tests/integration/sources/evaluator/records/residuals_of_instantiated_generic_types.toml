@@ -1,0 +1,6 @@
+[options]
+move_check = true
+spec = ["spec.ownership.narrowing.legality-6", "spec.ownership.narrowing.legality-7"]
+
+[expect]
+status = "success"

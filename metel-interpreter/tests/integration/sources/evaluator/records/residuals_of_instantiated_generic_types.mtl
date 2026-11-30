@@ -1,0 +1,29 @@
+// RFC-0253 (narrowing legality-6, -7): a residual's base may be an instantiated generic type,
+// directly, through an alias, or as `Self` in a generic impl. The residual keeps the arguments:
+// moving `label` out of a `Box<i64>` leaves a `Box<i64>.{ .value }`, which is what `Self.{ .value }`
+// is in `extend<T> Box<T>`.
+struct Box<T> { pub value: T, pub label: String }
+
+type Value<T> := Box<T>.{ .value };
+
+extend<T> Box<T> {
+    fun get(h: Self.{ .value }) -> T { h.value }
+}
+
+fun take_value(v: Box<String>.{ .value }) -> String { v.value }
+
+fun show(v: &Value<String>) -> i64 { 1 }
+
+fun main() {
+    let a := Box(value = "a".to_string(), label = "l".to_string());
+    assert(take_value(a.{ .value }) == "a");
+
+    let b := Box(value = "b".to_string(), label = "l".to_string());
+    let v := b.{ .value };
+    assert(show(&v) == 1);
+
+    let c := Box(value = 3, label = "m".to_string());
+    let lbl := c.label;
+    assert(Box::get(c) == 3);
+    assert(lbl == "m");
+}
