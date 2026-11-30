@@ -234,14 +234,7 @@ impl std::fmt::Display for InferType {
             } => {
                 write!(f, "{brand}")?;
                 write_type_args(f, args)?;
-                write!(f, ".{{ ")?;
-                for (i, (name, ty)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{name}: {ty}")?;
-                }
-                write!(f, " }}")
+                write_residual_fields(f, brand, fields)
             }
             InferType::Dyn { aspect, type_args } => {
                 write!(f, "dyn {aspect}")?;
@@ -6384,6 +6377,37 @@ impl TypeDefinitionRegistry {
         self.struct_visibility.get(&id)
     }
 
+    /// RFC-0253: for each struct brand declared outside `module`, its private field names.
+    /// A diagnostic printed while checking `module` elides them from an inferred residual.
+    #[must_use]
+    pub fn private_fields_hidden_from(
+        &self,
+        module: &[String],
+    ) -> HashMap<String, std::collections::HashSet<String>> {
+        let mut hidden: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        for (id, fields) in &self.struct_env {
+            if self
+                .struct_decl_modules
+                .get(id)
+                .is_none_or(|home| home.as_slice() == module)
+            {
+                continue;
+            }
+            let Some(name) = self.declared_type_name(*id) else {
+                continue;
+            };
+            let private: std::collections::HashSet<String> = fields
+                .iter()
+                .filter(|f| f.visibility != Visibility::Public)
+                .map(|f| f.name.clone())
+                .collect();
+            if !private.is_empty() {
+                hidden.entry(name.to_string()).or_default().extend(private);
+            }
+        }
+        hidden
+    }
+
     /// Declaring module of the struct registered under `id` (metel-core#1222).
     #[must_use]
     pub fn struct_declaring_module_by_id(&self, id: SymbolId) -> Option<&Vec<String>> {
@@ -10734,6 +10758,35 @@ mod registry_identity_tests {
     }
 }
 
+thread_local! {
+    /// RFC-0253: the private fields of other modules' structs, hidden from the module being
+    /// checked; set by [`with_hidden_fields`].
+    static HIDDEN_FIELDS: std::cell::RefCell<HashMap<String, std::collections::HashSet<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Run `f` (checking one module) with `hidden` elided from every residual a diagnostic prints:
+/// a residual the checker inferred shows `Box<T>.{ .label, … }`, not another module's private
+/// fields. A written residual never names one (that is `T0009`), so only inferred ones change.
+pub(crate) fn with_hidden_fields<T>(
+    hidden: HashMap<String, std::collections::HashSet<String>>,
+    f: impl FnOnce() -> T,
+) -> T {
+    let previous = HIDDEN_FIELDS.with(|h| h.replace(hidden));
+    let result = f();
+    HIDDEN_FIELDS.with(|h| *h.borrow_mut() = previous);
+    result
+}
+
+/// Whether `field` of `brand` is hidden from the module being checked.
+pub(crate) fn field_hidden(brand: &str, field: &str) -> bool {
+    HIDDEN_FIELDS.with(|h| {
+        h.borrow()
+            .get(brand)
+            .is_some_and(|fields| fields.contains(field))
+    })
+}
+
 /// `<A, B>` after a residual's brand (RFC-0253); nothing for a non-generic brand.
 fn write_type_args<T: std::fmt::Display>(
     f: &mut std::fmt::Formatter<'_>,
@@ -10750,4 +10803,30 @@ fn write_type_args<T: std::fmt::Display>(
         write!(f, "{arg}")?;
     }
     write!(f, ">")
+}
+
+/// A residual's `.{ a: T, … }`, with the fields hidden from the module being checked elided.
+fn write_residual_fields(
+    f: &mut std::fmt::Formatter<'_>,
+    brand: &str,
+    fields: &[(String, InferType)],
+) -> std::fmt::Result {
+    write!(f, ".{{ ")?;
+    let mut elided = false;
+    let mut first = true;
+    for (name, ty) in fields {
+        if field_hidden(brand, name) {
+            elided = true;
+            continue;
+        }
+        if !first {
+            write!(f, ", ")?;
+        }
+        first = false;
+        write!(f, "{name}: {ty}")?;
+    }
+    if elided {
+        write!(f, "{}…", if first { "" } else { ", " })?;
+    }
+    write!(f, " }}")
 }

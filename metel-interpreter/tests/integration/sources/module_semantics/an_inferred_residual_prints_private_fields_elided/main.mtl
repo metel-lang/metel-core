@@ -1,0 +1,11 @@
+// RFC-0253 (visibility legality-3): a residual the checker inferred is not checked against field
+// visibility, and a diagnostic prints its private fields elided: `Token.{ kind: i64, … }`.
+import tok::make;
+
+fun want(v: i64) -> i64 { v }
+
+fun main() {
+    let t := make();
+    let s := t.text;
+    want(t);
+}

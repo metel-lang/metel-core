@@ -45,6 +45,95 @@ struct RawAlias {
     is_pub: bool,
 }
 
+thread_local! {
+    /// RFC-0253 (visibility legality-5): per module, the warnings for its `pub` aliases whose
+    /// expansion names one of its private fields. Filled by [`expand`], read once by the type
+    /// checker through [`take_inert_pub_alias_warnings`].
+    static INERT_PUB_ALIASES: std::cell::RefCell<HashMap<ModKey, Vec<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// The legality-5 warnings recorded for `module` by the last [`expand`].
+#[must_use]
+pub fn take_inert_pub_alias_warnings(module: &[String]) -> Vec<String> {
+    INERT_PUB_ALIASES.with(|w| w.borrow_mut().remove(module).unwrap_or_default())
+}
+
+/// A `pub` alias whose expansion names a private field of a struct in its own module can be
+/// named by no other module (visibility legality-3), so its `pub` has no effect.
+fn record_inert_pub_alias_warnings(
+    graph: &ModuleGraph,
+    raw: &HashMap<ModKey, HashMap<String, RawAlias>>,
+    resolved: &HashMap<AliasKey, Alias>,
+) {
+    let mut warnings: HashMap<ModKey, Vec<String>> = HashMap::new();
+    for module in &graph.modules {
+        let Some(per) = raw.get(&module.module_path) else {
+            continue;
+        };
+        let private: HashMap<&str, HashSet<&str>> = module
+            .program
+            .decls
+            .iter()
+            .filter_map(|decl| match decl {
+                Decl::Struct(sd) => Some((
+                    sd.name.as_str(),
+                    sd.fields
+                        .iter()
+                        .filter(|f| f.visibility != crate::data::ast::Visibility::Public)
+                        .map(|f| f.name.as_str())
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let mut names: Vec<&String> = per.keys().collect();
+        names.sort();
+        for name in names {
+            if !per[name].is_pub {
+                continue;
+            }
+            let Some(alias) = resolved.get(&(module.module_path.clone(), name.clone())) else {
+                continue;
+            };
+            let mut exposed = vec![];
+            private_fields_named(&alias.target, &private, &mut exposed);
+            if let Some((ty, field)) = exposed.first() {
+                warnings
+                    .entry(module.module_path.clone())
+                    .or_default()
+                    .push(format!(
+                        "type alias `{name}` is marked public, but its expansion names the private \
+                     field `{ty}.{field}`; no other module can name it, so the annotation is inert"
+                    ));
+            }
+        }
+    }
+    INERT_PUB_ALIASES.with(|w| *w.borrow_mut() = warnings);
+}
+
+/// Every `(struct, field)` a residual in `te` names that `private` lists.
+fn private_fields_named(
+    te: &TypeExpr,
+    private: &HashMap<&str, HashSet<&str>>,
+    out: &mut Vec<(String, String)>,
+) {
+    if let TypeExpr::RecordProjection { path, fields, .. }
+    | TypeExpr::OpenRecordProjection { path, fields, .. } = te
+        && let Some(hidden) = path.last().and_then(|ty| private.get(ty.as_str()))
+    {
+        for field in fields {
+            if hidden.contains(field.as_str()) {
+                out.push((path.join("::"), field.clone()));
+            }
+        }
+    }
+    let mut copy = te.clone();
+    for child in children_mut(&mut copy) {
+        private_fields_named(child, private, out);
+    }
+}
+
 /// A type alias whose target is fully expanded — no remaining alias references.
 #[derive(Clone)]
 struct Alias {
@@ -128,6 +217,7 @@ pub fn expand(graph: &mut ModuleGraph) -> Result<(), MetelError> {
             }
         }
     }
+    record_inert_pub_alias_warnings(graph, &raw, &resolved);
 
     // 4. Rewrite every type expression in every module, drop the alias decls,
     //    and drop the now-dangling `import` / `export` leaves that named an
@@ -507,6 +597,11 @@ fn expand_refs(
     for child in children_mut(te) {
         expand_refs(child, home, local, raw, import_scopes, chain, memo)?;
     }
+    if let Some(mut base) = projection_base(te) {
+        expand_refs(&mut base, home, local, raw, import_scopes, chain, memo)?;
+        set_projection_base(te, base);
+        return Ok(());
+    }
     let TypeExpr::Named(name, args, _) = te else {
         return Ok(());
     };
@@ -635,6 +730,16 @@ impl Expander<'_> {
         for child in children_mut(te) {
             self.qualify_alias_local_types(child, home, type_names, span);
         }
+        // RFC-0253: a residual's base is resolved in the alias's defining module too.
+        if let TypeExpr::RecordProjection { path, .. } | TypeExpr::OpenRecordProjection { path, .. } =
+            te
+            && let [type_name] = path.as_slice()
+            && type_names.contains(type_name)
+        {
+            let local_name = self.import_alias_for_type(home, &type_name.clone(), span);
+            *path = local_name.split("::").map(str::to_string).collect();
+            return;
+        }
         let TypeExpr::Named(name, _, _) = te else {
             return;
         };
@@ -675,6 +780,11 @@ impl Expander<'_> {
     fn subst_type(&mut self, te: &mut TypeExpr) -> Result<(), MetelError> {
         for child in children_mut(te) {
             self.subst_type(child)?;
+        }
+        if let Some(mut base) = projection_base(te) {
+            self.subst_type(&mut base)?;
+            set_projection_base(te, base);
+            return Ok(());
         }
         // `Self::Name` where the frame binds `Name` (only `substitute_type_names_in_block`
         // does: an associated type of an aspect, lifted into an impl)
@@ -997,6 +1107,11 @@ impl Expander<'_> {
         for child in children_mut(te) {
             self.expand_local_refs(child, local_params, siblings, chain)?;
         }
+        if let Some(mut base) = projection_base(te) {
+            self.expand_local_refs(&mut base, local_params, siblings, chain)?;
+            set_projection_base(te, base);
+            return Ok(());
+        }
         let TypeExpr::Named(name, args, _) = te else {
             return Ok(());
         };
@@ -1292,6 +1407,39 @@ fn subst_params_in_place(te: &mut TypeExpr, subst: &HashMap<&str, &TypeExpr>) {
             TypeExpr::Named(name, args, _) if args.is_empty() => tail.var = Some(name.clone()),
             _ => {}
         }
+    }
+}
+
+/// RFC-0253: a residual type's base as the named type it spells (`Wrap<i64>` in
+/// `Wrap<i64>.{ .value }`), so an alias used as a base expands before the projection resolves.
+/// The base's arguments are already expanded (they are the projection's children).
+fn projection_base(te: &TypeExpr) -> Option<TypeExpr> {
+    match te {
+        TypeExpr::RecordProjection {
+            path, args, span, ..
+        }
+        | TypeExpr::OpenRecordProjection {
+            path, args, span, ..
+        } if !(path.len() == 1 && path[0] == "Self") => Some(TypeExpr::Named(
+            path.join("::"),
+            args.clone(),
+            span.clone().into(),
+        )),
+        _ => None,
+    }
+}
+
+/// Write an expanded base back into a projection. A base that expanded to something other
+/// than a named type is left as written, for the projection pass to reject.
+fn set_projection_base(te: &mut TypeExpr, base: TypeExpr) {
+    let TypeExpr::Named(name, new_args, _) = base else {
+        return;
+    };
+    if let TypeExpr::RecordProjection { path, args, .. }
+    | TypeExpr::OpenRecordProjection { path, args, .. } = te
+    {
+        *path = name.split("::").map(str::to_string).collect();
+        *args = new_args;
     }
 }
 
