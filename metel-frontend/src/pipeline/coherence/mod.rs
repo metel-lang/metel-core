@@ -391,6 +391,7 @@ fn scoped_type_param_bounds(ib: &ImplBlock) -> (Vec<Vec<GenericBound>>, Vec<Vec<
                 })
                 .collect(),
             open: false,
+            anonymous: false,
         }));
     }
 

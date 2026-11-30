@@ -1,9 +1,8 @@
-// RFC-0121 (Open Rows, metel-core#1301): an open-row-tailed parameter desugars
-// to a record-kinded row bound, so a plain `struct` argument is rejected exactly
-// as it already is for an explicit `<T: { x: f64, .. }>` parameter
-// (RFC-0137/0120) -- a struct's row is never visible to row-bound satisfaction.
+// RFC-0121 (Open Rows, metel-core#1301); RFC-0243 (metel-core#2138): an anonymous-row
+// parameter accepts no nominal value, even a struct whose public row has every field it
+// names. The caller converts with an owned spread, `.{ ..pt }`.
 
-struct Point { x: f64, y: f64 }
+struct Point { pub x: f64, pub y: f64 }
 
 fun get_x<..R>(p: .{ .x: f64, R }) -> f64 { p.x }
 

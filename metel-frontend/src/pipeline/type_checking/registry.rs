@@ -205,6 +205,7 @@ pub(crate) fn record_target_row(ib: &crate::data::ast::ImplBlock) -> Option<RowC
                 })
                 .collect(),
             open: false,
+            anonymous: false,
         }),
         TypeExpr::OpenRecord(fields, tail) => {
             let mut row_fields: Vec<RowConstraintField> = fields
@@ -247,6 +248,7 @@ pub(crate) fn record_target_row(ib: &crate::data::ast::ImplBlock) -> Option<RowC
             Some(RowConstraint {
                 fields: row_fields,
                 open: true,
+                anonymous: false,
             })
         }
         _ => None,
@@ -1216,6 +1218,7 @@ fn register_generic_impl_method_schemes(
                         })
                         .collect(),
                     open: true,
+                    anonymous: false,
                 },
             ));
         if let Some(&rest_tv) = eq

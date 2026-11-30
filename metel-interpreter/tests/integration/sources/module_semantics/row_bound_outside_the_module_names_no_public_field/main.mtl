@@ -1,0 +1,10 @@
+// RFC-0243 (metel-core#2138): outside `Token`'s module, a row bound missing a label says only
+// that `Token` has no public field of that name; it reveals nothing about private fields.
+import tok::token;
+
+fun offset_of<T: .{ .offset: i64, .. }>(v: &T) -> i64 { 0 }
+
+fun main() {
+    let t := token();
+    offset_of(&t); // ERROR[T0012]
+}

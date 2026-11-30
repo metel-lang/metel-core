@@ -1,7 +1,8 @@
 [expect]
 status = "typecheck_error"
-code = "T0012"
-contains = "struct never satisfies a row bound"
+code = "T0001"
+contains = "an anonymous-row parameter accepts no nominal value"
 
 [options]
-error = ["T0012"]
+error = ["T0001"]
+spec = ["spec.types.generics.open-rows.legality-3"]

@@ -1984,6 +1984,7 @@ pub(super) fn infer_impl_method(
                         })
                         .collect(),
                     open: true,
+                    anonymous: false,
                 });
             struct_bounds
                 .entry(r_tv)
