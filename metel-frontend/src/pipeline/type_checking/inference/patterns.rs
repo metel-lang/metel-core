@@ -933,6 +933,38 @@ pub(super) fn residual_spread_fields(
     Ok(reached)
 }
 
+/// A field of `brand` that a projection tail's row does not name and that field access cannot
+/// reach here: what makes the tail opaque (RFC-0253, open-rows legality-8).
+pub(super) fn hidden_remaining_field(
+    brand: &str,
+    row: &crate::pipeline::type_checking::type_engine::RowConstraint,
+    span: &Span,
+    ctx: &InferContext,
+) -> Option<String> {
+    let declared: Vec<String> = ctx
+        .get_struct_fields(brand)?
+        .iter()
+        .map(|f| f.name.clone())
+        .collect();
+    declared.into_iter().find(|field| {
+        !row.fields.iter().any(|named| named.label == *field)
+            && super::resolve_struct_field_by_identity(ctx, None, brand, field, span).is_ok_and(
+                |(entry, declaring_module, visibility, _)| {
+                    super::check_field_visibility(
+                        &entry,
+                        brand,
+                        ctx.current_module_path(),
+                        declaring_module.as_ref(),
+                        visibility.as_ref(),
+                        span,
+                        "spread",
+                    )
+                    .is_err()
+                },
+            )
+    })
+}
+
 pub(super) fn nominal_record_fields(
     name: &str,
     args: &[InferType],

@@ -1,0 +1,7 @@
+// RFC-0253 (open-rows legality-8): an opaque tail may not appear in a `where` clause, which would
+// probe the private field's type.
+import h::Handle;
+
+fun copied<..R>(h: Handle.{ .name, R }) -> i64 where R: Copy { 1 }
+
+fun main() {}
