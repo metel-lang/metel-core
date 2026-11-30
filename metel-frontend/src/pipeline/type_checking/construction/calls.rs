@@ -1675,7 +1675,8 @@ fn structural_fields_for_row_check(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // the subject names the checked row in diagnostics
+// clippy-allow: the subject is the row-bound error's own context (the checked type), not more state
+#[allow(clippy::too_many_arguments)]
 pub(super) fn check_positive_row_bound(
     record_fields: &[(String, Type)],
     subject: Option<&Type>,
