@@ -139,6 +139,7 @@ fn record_definition(
             name: "Self".to_string(),
             is_record: true,
             is_row: false,
+            row_binder: false,
             bounds: vec![],
         },
     );

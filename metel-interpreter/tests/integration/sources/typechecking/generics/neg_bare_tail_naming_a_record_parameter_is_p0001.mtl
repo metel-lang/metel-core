@@ -1,0 +1,3 @@
+// RFC-0208: a bare tail naming a parameter that is not a row binder.
+fun f<record R>(v: .{ .x: i64, R }) -> i64 { v.x }
+fun main() {}

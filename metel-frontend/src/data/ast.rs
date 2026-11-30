@@ -608,6 +608,9 @@ pub struct RowBoundField {
 pub struct RowTail {
     pub var: Option<String>,
     pub span: Span,
+    /// RFC-0208: written as a row binder's bare name (`.{ .x: f64, R }`) rather than `..R`. Only
+    /// the row-binder lowering reads it, to report the spelling that does not match the binder.
+    pub bare: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -620,6 +623,8 @@ pub struct GenericParam {
     /// a row variable is used as `..R` in an open record type or as a row
     /// argument in a nominal type.
     pub is_row: bool,
+    /// RFC-0208: declared `<..R>`. Always `is_row`; its bare name is the row (`.{ R }`, `Packet<R>`).
+    pub row_binder: bool,
     pub bounds: Vec<Bound>, // empty = unconstrained
 }
 

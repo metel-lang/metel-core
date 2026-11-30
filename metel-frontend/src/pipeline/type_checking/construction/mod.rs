@@ -1738,6 +1738,7 @@ fn type_to_type_expr(ty: &Type) -> TypeExpr {
             crate::data::ast::RowTail {
                 var: Some(tail.to_string()),
                 span: Span::new(0, 0, ""),
+                bare: false,
             },
         ),
         Type::SymbolicRow { name, .. } => named(name),

@@ -1380,6 +1380,7 @@ fn check_field_wise_consumed(fun: &FunDecl, consumed: &[usize]) -> Result<(), Me
             &RowTail {
                 var: Some(constraint.var.clone()),
                 span: constraint.span.clone(),
+                bare: false,
             },
             &fun.generics,
         )?;
