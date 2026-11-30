@@ -1,16 +1,15 @@
-// Literal rows x field-wise record aspects (RFC-0180, #1350): a record whose row was extended by
-// a literal-row setter is cloned field by field.
-record Req<R> { data: .{ ..R } }
-
+// Literal rows x field-wise record aspects (RFC-0180, #1350): a row extended by a literal-row
+// setter is cloned field by field. (A struct with a row parameter has no `Clone` of its own since
+// RFC-0243, metel-core#2138, and metel-core#2245 tracks giving it one, so the anonymous row is cloned.)
+struct Req<R> { pub data: .{ ..R } }
 extend<..R: !{ .host }> Req<R> {
     fun host(self, h: String) -> Req<..{ .host: String, R }> {
         Req { data = .{ .host = h, ..self.data } }
     }
 }
-
 fun main() {
     let r := Req(data = .{}).host("a".to_string());
-    let c := r.clone();
+    let c := Req(data = r.data.clone());
     assert(c.data.host == "a");
     assert(r.data.host == "a");
 }

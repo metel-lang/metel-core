@@ -1,4 +1,4 @@
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 type EmptyRow := .{};
 type EmptyPacket := Packet<.{}>;
 type Envelope<T> := (T, i64);

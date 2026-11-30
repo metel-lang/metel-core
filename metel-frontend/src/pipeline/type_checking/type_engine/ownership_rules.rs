@@ -164,10 +164,7 @@ impl TypeDefinitionRegistry {
         }
         let target = identity.get()?;
         let aspect_id = self.resolve_type_id(&["std".to_string(), "core".to_string()], aspect)?;
-        if self.uncertain_ownership_impls.contains(&(None, aspect_id))
-            || (self.record_structs.contains(&target)
-                && self.uncertain_record_ownership_impls.contains(&aspect_id))
-        {
+        if self.uncertain_ownership_impls.contains(&(None, aspect_id)) {
             return None;
         }
         let rules = self.ownership_rules.get(&(target, aspect_id))?;

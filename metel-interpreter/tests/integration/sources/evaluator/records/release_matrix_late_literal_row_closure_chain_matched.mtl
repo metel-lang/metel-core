@@ -1,6 +1,6 @@
 // Literal rows x closures x matching x chained row extension (RFC-0180, #1472): a closure builds
 // a request through a consuming setter, and the result's field is matched on.
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 
 extend<..R: !{ .host }> Req<R> {
     fun host(self, h: String) -> Req<..{ .host: String, R }> {

@@ -472,12 +472,18 @@ pub(super) fn infer_pattern(
                 if let (Some((rest_name, _)), Some(rest_ty)) = (rest_binding, remainder_ty) {
                     ctx.bind_mono(rest_name, rest_ty, mutable);
                 }
-            } else if *rest || matches!(&peeled, InferType::Named(..)) {
+            } else if *rest || matches!(&peeled, InferType::Named(..) | InferType::Residual { .. })
+            {
                 let record_fields = match &peeled {
                     InferType::Record(record_fields) => record_fields.clone(),
                     InferType::Named(name, args, _) => {
                         nominal_record_fields(name, args, pat_span, ctx)?
                     }
+                    InferType::Residual {
+                        brand,
+                        args,
+                        fields,
+                    } => residual_pattern_fields(brand, args, fields, pat_span, ctx)?,
                     _ => {
                         return Err(MetelError::type_error(
                             TypeErrorCode::T0012,
@@ -602,7 +608,33 @@ fn infer_record_remainder(
         InferType::Record(facts.fields.clone())
     };
     ctx.record_definition_record_shape(span.clone(), shape);
-    build_remainder_type(fields, &solved, &facts, span, ctx)
+    let remainder = build_remainder_type(fields, &solved, &facts, span, ctx)?;
+    // RFC-0243 (metel-core#2138): the rest of a struct, or of a residual of one, keeps the brand: a
+    // residual of its type.
+    Ok(match (&solved, remainder) {
+        (
+            InferType::Named(brand, args, _) | InferType::Residual { brand, args, .. },
+            InferType::Record(fields),
+        ) => InferType::Residual {
+            brand: brand.clone(),
+            args: args.clone(),
+            fields,
+        },
+        (_, remainder) => remainder,
+    })
+}
+
+/// The fields a record pattern sees on a residual: its present fields, under the same access rule
+/// as for the whole struct ([`nominal_record_fields`]).
+pub(super) fn residual_pattern_fields(
+    brand: &str,
+    args: &[InferType],
+    fields: &[(String, InferType)],
+    span: &Span,
+    ctx: &InferContext,
+) -> Result<Vec<(String, InferType)>, MetelError> {
+    nominal_record_fields(brand, args, span, ctx)?;
+    Ok(fields.to_vec())
 }
 
 struct CollectedRemainderFacts {
@@ -623,6 +655,11 @@ fn collect_remainder_facts(
         InferType::Named(name, args, _) => {
             InferType::Record(nominal_record_fields(name, args, span, ctx)?)
         }
+        InferType::Residual {
+            brand,
+            args,
+            fields,
+        } => InferType::Record(residual_pattern_fields(brand, args, fields, span, ctx)?),
         other => other.clone(),
     };
     let mut visited = std::collections::HashSet::new();
@@ -973,15 +1010,17 @@ pub(super) fn nominal_record_fields(
 ) -> Result<Vec<(String, InferType)>, MetelError> {
     use crate::pipeline::type_checking::type_engine::VisibleTypeKind;
 
-    if ctx
-        .registry()
-        .visible_type_kind(ctx.current_module_path(), name)
-        != Some(VisibleTypeKind::Record)
-    {
+    // RFC-0243 (metel-core#2138): a record pattern decomposes a struct where every one of its
+    // fields is accessible, all of them inside the declaring module and the public ones elsewhere.
+    if !matches!(
+        ctx.registry()
+            .visible_type_kind(ctx.current_module_path(), name),
+        Some(VisibleTypeKind::Struct)
+    ) {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
             format!(
-                "`{name}` is not a nominal `record`; only anonymous records and `record`s can be decomposed"
+                "`{name}` is not a struct; a record pattern decomposes only anonymous records and structs"
             ),
             span,
         ));
@@ -989,17 +1028,25 @@ pub(super) fn nominal_record_fields(
     let fields = ctx.get_struct_fields(name).ok_or_else(|| {
         MetelError::type_error(
             TypeErrorCode::T0012,
-            format!("cannot determine fields of nominal record `{name}`"),
+            format!("cannot determine fields of struct `{name}`"),
             span,
         )
     })?;
-    if fields
-        .iter()
-        .any(|field| field.visibility != crate::data::ast::Visibility::Public)
+    let home = ctx
+        .registry()
+        .struct_declaring_module(ctx.current_module_path(), name)
+        .is_none_or(|home| home.as_slice() == ctx.current_module_path());
+    if !home
+        && let Some(field) = fields
+            .iter()
+            .find(|field| field.visibility != crate::data::ast::Visibility::Public)
     {
         return Err(MetelError::type_error(
-            TypeErrorCode::T0012,
-            format!("cannot decompose nominal record `{name}` because not all fields are public"),
+            TypeErrorCode::T0009,
+            format!(
+                "cannot decompose `{name}` outside its module: its field `{}` is private",
+                field.name
+            ),
             span,
         ));
     }
@@ -1025,7 +1072,7 @@ pub(super) fn nominal_record_fields(
     ) {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
-            format!("cannot decompose nominal record `{name}` because it implements `Drop`"),
+            format!("cannot decompose `{name}` because it implements `Drop`"),
             span,
         ));
     }

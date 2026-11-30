@@ -1,4 +1,4 @@
-pub record LeftPacket<R> { data: .{ ..R } }
+pub struct LeftPacket<R> { pub data: .{ ..R } }
 pub aspect LeftRead { fun read(&self) -> i64; }
 extend<..R: .{ .count: i64, .. }> LeftPacket<R>: LeftRead {
     fun read(&self) -> i64 { self.data.count }

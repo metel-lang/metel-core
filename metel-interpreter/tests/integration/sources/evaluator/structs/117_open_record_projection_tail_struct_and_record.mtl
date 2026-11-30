@@ -1,14 +1,13 @@
 // RFC-0121 (Open Rows, metel-core#1301) sec2 / metel-core#1306 item 1: a
 // struct's own residual-projection tail (`Handle.{ fd, ..R }`) is RFC-0117/
 // 0137's existing narrowing mechanism with an added open tail, not a row
-// bound (RFC-0118/0120) -- so unlike sec1's generic open-row-tailed record
-// parameter, eligibility is NOT scoped to the `record` brand: a plain
-// `struct` argument satisfies it too, as long as its brand matches exactly
+// bound -- so unlike sec1's open-row-tailed anonymous record parameter, it
+// takes a struct argument, as long as its brand matches exactly
 // and its current row has at least the named field(s). Every field the
 // tail forgets must be `Copy` (RFC-0121 §4) -- hence `i64`, not `String`.
 
 struct Handle { fd: i64, flags: i64 }
-record Box { fd: i64, label: i64 }
+struct Box { pub fd: i64, pub label: i64 }
 
 fun get_fd<..R>(h: Handle.{ .fd, R }) -> i64 { h.fd }
 fun get_box_fd<..R>(b: Box.{ .fd, R }) -> i64 { b.fd }

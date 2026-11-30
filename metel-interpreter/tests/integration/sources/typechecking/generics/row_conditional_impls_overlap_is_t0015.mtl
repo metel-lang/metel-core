@@ -4,7 +4,7 @@
 
 aspect Describe { fun describe(self) -> i64; }
 
-record Session<R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 
 extend<..R: .{ .a: i64, .. }> Session<R>: Describe {
     fun describe(self) -> i64 { 1 }

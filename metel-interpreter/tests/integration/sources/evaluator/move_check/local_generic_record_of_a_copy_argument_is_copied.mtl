@@ -1,6 +1,7 @@
 // metel-core#1556: ... and Box<i64> is Copy.
+// Since RFC-0243 (metel-core#2138) a struct's `Copy` is declared, `copy struct`, not taken from a row impl.
 fun main() {
-    record Box<T> { x: T }
+    struct Box<T> derives Clone(T), Copy(T) { pub x: T }
     let a := Box(x = 1);
     let b := a;
     let c := a;

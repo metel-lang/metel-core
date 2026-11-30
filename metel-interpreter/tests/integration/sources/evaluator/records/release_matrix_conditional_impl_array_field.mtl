@@ -1,4 +1,4 @@
-record Series<R> { points: [i64; 3], extra: .{ ..R } }
+struct Series<R> { pub points: [i64; 3], pub extra: .{ ..R } }
 extend<..R: .{ .unit: String, .. }> Series<R> { fun total(&self) -> i64 { self.points[0] + self.points[1] + self.points[2] } }
 extend<..R: !{ .unit }> Series<R> { fun total(&self) -> i64 { 0 } }
 fun main() {

@@ -1,4 +1,4 @@
-record Wrapper<T> { inner: T, tag: String }
+struct Wrapper<T> { pub inner: T, pub tag: String }
 fun inner_of<T: Copy>(w: Wrapper<T>) -> T {
     let .{ .tag: _, ..rest } := w;
     rest.inner

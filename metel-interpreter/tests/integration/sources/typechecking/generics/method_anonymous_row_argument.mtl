@@ -1,6 +1,6 @@
 // RFC-0121 item 2 (#1310): method signatures freshen anonymous row arguments
 // independently, just as free-function parameters do.
-record Session<R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 
 extend<..R> Session<R> {
     fun total(self, left: Session<..>, right: Session<..>) -> i64 {

@@ -1,12 +1,13 @@
-record Notice { title: String, priority: i64 }
+// A row-conditional impl dispatched inside a closure. A struct reaches the row impl as its owned
+// spread (RFC-0243, metel-core#2138).
+struct Notice { pub title: String, pub priority: i64 }
 aspect Summary { fun summary(&self) -> String; }
-
 extend<..R: .{ .title: String, .. }> .{ R }: Summary {
     fun summary(&self) -> String { self.title.clone() }
 }
 
 fun main() {
-    let notice := Notice(title = "captured dispatch", priority = 2);
+    let notice := .{ ..Notice(title = "captured dispatch", priority = 2) };
     let callback := [notice] once || { notice.summary() };
     assert(callback() == "captured dispatch");
 }

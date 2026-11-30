@@ -1,12 +1,15 @@
-// #1350: field-wise Clone remains available after a record is narrowed by a
-// partial move; the moved field is no longer present in the runtime payload.
-record Handle { fd: i64, name: String }
+// #1350: after a partial move a struct is a residual, and a residual has no `Clone` of its own
+// (RFC-0211). Its owned spread is an anonymous record of the remaining fields, which gets
+// field-wise `Clone` from std's row impl (RFC-0243, metel-core#2138).
+struct Handle { pub fd: i64, pub name: String }
 
 fun main() {
     let handle := Handle(fd = 3, name = "residual");
     let moved := handle.fd;
-    let copied := handle.clone();
+    let rest := .{ ..handle };
+    let copied := rest.clone();
     assert(moved == 3);
     assert(copied.name == "residual");
+    assert(rest.name == "residual");
     println("ok");
 }

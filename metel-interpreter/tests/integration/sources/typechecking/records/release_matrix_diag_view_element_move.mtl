@@ -1,4 +1,4 @@
-record Row { name: String }
+struct Row { pub name: String }
 fun main() {
     let rows: [Row] := [Row(name = "a".to_string())];
     for (r in rows) { let n := r.name; } // ERROR[T0019]

@@ -1,9 +1,9 @@
 // RFC-0173 D6(3): a row-conditional inherent method is unavailable in a
 // generic body until the row parameter's declared bounds entail the condition.
 
-record Session<R> {
-    id: i64,
-    data: .{ ..R },
+struct Session<R> {
+    pub id: i64,
+    pub data: .{ ..R },
 }
 
 extend<..R: .{ .token: String, .. }> Session<R> {

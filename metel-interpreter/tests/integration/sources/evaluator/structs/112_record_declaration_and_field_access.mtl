@@ -4,16 +4,16 @@
 // access. Every field of a record must be `pub` (checked separately,
 // 113_record_private_field_is_parse_error).
 
-record Handle {
-    fd: i64,
-    name: String,
+struct Handle {
+    pub fd: i64,
+    pub name: String,
 }
 
-record Empty {}
+struct Empty {}
 
-record Pair<A, B> {
-    first: A,
-    second: B,
+struct Pair<A, B> {
+    pub first: A,
+    pub second: B,
 }
 
 fun main() {

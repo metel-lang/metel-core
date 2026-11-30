@@ -6,5 +6,5 @@ spec = ["spec.expressions.record-rest-patterns.legality-1", "spec.ownership.narr
 [expect]
 status = "typecheck_error"
 code = "T0001"
-contains = "an anonymous record is not `Tok.{ id, n }`"
-line = 6
+contains = "`Token.{}` is not an anonymous record: a residual keeps its brand"
+line = 8

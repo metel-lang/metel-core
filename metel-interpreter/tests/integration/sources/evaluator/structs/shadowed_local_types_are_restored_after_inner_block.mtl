@@ -3,11 +3,11 @@
 // again, and a second level of shadowing unwinds one level at a time.
 fun main() {
     struct P { x: i64 }
-    record R { a: i64 }
+    struct R { pub a: i64 }
     enum E { A, B }
     if (true) {
         struct P { y: i64 }
-        record R { b: i64 }
+        struct R { pub b: i64 }
         enum E { Z }
         if (true) {
             struct P { z: i64 }

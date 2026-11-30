@@ -1,4 +1,4 @@
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 extend<..R: !{ .token }> Packet<R> { fun cleared(&self) -> i64 { 4 } }
 fun rejected<..R: !{ .token: String }>(packet: &Packet<R>) -> i64 {
     packet.cleared() // ERROR[T0035]

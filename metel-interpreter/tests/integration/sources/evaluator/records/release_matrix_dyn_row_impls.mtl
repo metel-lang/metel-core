@@ -1,8 +1,8 @@
 aspect Describe { fun describe(&self) -> String; }
-record Point { x: i64, y: i64 }
+struct Point { pub x: i64, pub y: i64 }
 extend Point: Describe { fun describe(&self) -> String { "point".to_string() } }
 extend<..R> .{ R }: Describe where R: Copy { fun describe(&self) -> String { "copy-row".to_string() } }
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 extend<..R> Packet<R>: Describe { fun describe(&self) -> String { "packet".to_string() } }
 fun show(d: &dyn Describe) -> String { d.describe() }
 fun main() {

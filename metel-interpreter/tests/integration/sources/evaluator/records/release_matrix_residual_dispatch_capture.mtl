@@ -1,7 +1,10 @@
-record Pair { left: String, right: String }
-type PairAlias := Pair;
-type Restore := once var || -> PairAlias;
-
+// Narrowing x row dispatch x capture. A row-based impl is chosen from an anonymous record's current
+// row, so a partial move changes it and restoring the field changes it back, also inside a
+// capturing closure. A struct matches no row-based impl (RFC-0243, metel-core#2138), so the value
+// here is an anonymous record under a type alias. The fields are restored before the capture:
+// restoring them inside the closure is metel-core#2244.
+type Pair := .{ .left: String, .right: String };
+type Restore := once var || -> Pair;
 aspect State { fun state(&self) -> i64; }
 extend<..R: .{ .right: String, .. }> .{ R }: State {
     fun state(&self) -> i64 { 1 }
@@ -9,9 +12,8 @@ extend<..R: .{ .right: String, .. }> .{ R }: State {
 extend<..R: !{ .right }> .{ R }: State {
     fun state(&self) -> i64 { 0 }
 }
-
 fun main() {
-    var pair: PairAlias := Pair(left = "left", right = "right");
+    var pair: Pair := .{ .left = "left", .right = "right" };
     assert(pair.state() == 1);
     let left := pair.left;
     let partial := pair.clone();
@@ -19,11 +21,12 @@ fun main() {
     assert(pair.state() == 1);
     let right := pair.right;
     assert(pair.state() == 0);
-    let empty: Pair.{} := pair.clone();
+    let empty: .{} := pair.clone();
     assert(empty.state() == 0);
-    let restore: Restore := [pair] once var || -> PairAlias {
-        pair.left = "restored";
-        pair.right = "again";
+    pair.left = "restored";
+    pair.right = "again";
+    assert(pair.state() == 1);
+    let restore: Restore := [pair] once var || -> Pair {
         assert(pair.state() == 1);
         pair
     };

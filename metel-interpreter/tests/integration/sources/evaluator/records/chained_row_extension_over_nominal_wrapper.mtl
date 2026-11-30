@@ -1,7 +1,7 @@
 // metel-core#1472: each setter returns a wrapper whose row gained one field. Chaining two or
 // more used to leave the row nested, `{ port, ..{ host, ..{} } }`, and a field lookup only saw the
 // outer layer, so `host` was reported missing.
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 
 fun add_host<..R: !{ .host }>(r: Req<R>, h: String) -> Req<..{ .host: String, R }> {
     Req(data = .{ .host = h, ..r.data })

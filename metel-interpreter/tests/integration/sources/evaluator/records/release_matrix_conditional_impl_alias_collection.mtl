@@ -1,5 +1,5 @@
 // IM x TA, IM x OW, IM x PM, IM x CO
-record Session<R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 type Open<R> := Session<..R>;
 extend<..R: .{ .token: String, .. }> Session<R> { fun kind(&self) -> i64 { 1 } }
 extend<..R: !{ .token }> Session<R> { fun kind(&self) -> i64 { 2 } }

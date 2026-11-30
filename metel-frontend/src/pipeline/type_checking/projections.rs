@@ -1609,10 +1609,9 @@ impl Cx<'_> {
                 Some(VisibleTypeKind::Enum) => format!(
                     "`{target}` is an enum; only structs have a row to project (an enum is a sum, not a product)"
                 ),
-                // A struct (or RFC-0120 record -- projection works identically) the
-                // registry knows but cannot project here: either declared later than
+                // A struct the registry knows but cannot project here: either declared later than
                 // this use, or not visible from this module.
-                Some(VisibleTypeKind::Struct | VisibleTypeKind::Record) => format!(
+                Some(VisibleTypeKind::Struct) => format!(
                     "`{target}` is not available at this point — a projection cannot refer to a struct declared later in the same module"
                 ),
                 None => format!("unknown type `{target}`"),

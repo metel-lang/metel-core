@@ -1,11 +1,10 @@
-// RFC-0120 (metel-core#1300) sec-declarations-records-legality-2: a record's row
-// bound satisfaction is checked against its *current* row, not just its full
-// declared one -- the row narrows exactly as it does for a plain struct
-// (RFC-0137), and a residual of a record's brand stays eligible.
+// RFC-0120 (metel-core#1300); RFC-0243 (metel-core#2138): a struct's row bound
+// satisfaction is checked against its *current* public row, not just its full
+// declared one -- a residual's row is its present public fields (RFC-0137).
 
-record Handle {
-    fd: i64,
-    name: String,
+struct Handle {
+    pub fd: i64,
+    pub name: String,
 }
 
 fun needs_fd<T: .{ .fd: i64, .. }>(t: T) -> i64 {

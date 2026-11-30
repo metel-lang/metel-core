@@ -1,6 +1,6 @@
 // Literal rows x field-wise bounds (RFC-0180, RFC-0123, metel-core#1493): `where ..R: Copy`
 // names the tail of a literal row argument, and a call whose remainder is Copy is accepted.
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 
 fun id_of<..R>(r: Req<..{ .id: i64, R }>) -> (i64, i64) where R: Copy {
     (r.data.id, r.data.id)

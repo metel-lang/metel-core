@@ -1,7 +1,7 @@
 // metel-core#1444: `where ..R: A` constrains the fields of a row that is the row
-// argument of a named record (`Packet<..R>`), not only an open-row parameter's tail.
+// argument of a struct (`Packet<..R>`), not only an open-row parameter's tail.
 aspect Mark { fun mark(&self) -> i64; }
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 
 extend<..R> Packet<R>: Mark where R: Copy {
     fun mark(&self) -> i64 {

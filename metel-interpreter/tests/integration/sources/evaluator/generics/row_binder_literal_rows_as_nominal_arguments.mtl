@@ -1,5 +1,5 @@
 // RFC-0208: literal rows with a bare binder tail as nominal arguments (`Req<..{ .host: String, R }>`).
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 fun empty() -> Req<..{}> { Req(data = .{}) }
 fun add_host<..R: !{ .host }>(r: Req<R>, h: String) -> Req<..{ .host: String, R }> {
     Req(data = .{ .host = h, ..r.data })

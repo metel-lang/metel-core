@@ -1,7 +1,8 @@
 // RFC-0186: a `record R` parameter used as `..R` is a row; `R` and `{ ..R }` both name the
-// remainder; `where ..R: A` bounds every field; a branded `record` flows through a row
-// parameter with the remainder anonymous; `each` stays an ordinary identifier elsewhere.
-record Point { x: i64, name: i64 }
+// remainder; `where ..R: A` bounds every field; a struct flows through a row
+// parameter after an owned spread converts it (RFC-0243, metel-core#2138), with the remainder
+// anonymous; `each` stays an ordinary identifier elsewhere.
+copy struct Point { pub x: i64, pub name: i64 }
 
 fun get_x<..R>(p: .{ .x: i64, R }) -> i64 { p.x }
 
@@ -20,8 +21,8 @@ fun main() {
     assert(each == 3);
 
     let p := Point(x = 1, name = 2);
-    assert(get_x(p) == 1);
-    assert(rest_of(p).name == 2);
+    assert(get_x(.{ ..p }) == 1);
+    assert(rest_of(.{ ..p }).name == 2);
 
     let pair := twice(.{ .x = 1, .k = 5 });
     assert(pair.0.k == 5);

@@ -1,4 +1,4 @@
-record Row { id: i64, name: String }
+struct Row { pub id: i64, pub name: String }
 fun key_of<..R>(v: .{ .k: i64, R }) -> i64 where R: Copy { v.k }
 fun main() {
     let rows: [Row] := [Row(id = 1, name = "a"), Row(id = 2, name = "b")];

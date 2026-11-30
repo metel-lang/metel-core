@@ -1,8 +1,13 @@
-// metel-core#1492: a generic body in another module, reconstructed for a record declared here,
-// finds the record's built-in Display through the value's identity.
+// metel-core#1492: a generic body in another module, reconstructed for a struct declared here,
+// finds the struct's Display through the value's identity. Since RFC-0243 (metel-core#2138) the
+// struct's Display is written by hand.
 import helper::show;
 
-record P { x: i64, y: i64 }
+struct P { pub x: i64, pub y: i64 }
+
+extend P: Display {
+    fun to_string(&self) -> String { "P { x: ${self.x}, y: ${self.y} }" }
+}
 
 fun main() {
     let r := P(x = 1, y = 2);

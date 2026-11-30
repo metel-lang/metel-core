@@ -22,8 +22,8 @@ fun take<..R>(a: .{ .x: i64, R }, b: .{ .y: i64, R }) -> .{ R } {
     rest
 }
 
-record Box<R> { data: .{ ..R } }
-record Credentials { token: String, name: String }
+struct Box<R> { pub data: .{ ..R } }
+struct Credentials { pub token: String, pub name: String }
 extend<..R> Box<R> {
     fun strip<..Rest>(self) -> .{ Rest }
     where R = .{ .token: String, Rest } {
@@ -43,7 +43,7 @@ extend<..R> Box<R> {
 fun main() {
     assert(strip(.{ .token = "t", .user = 3 }).user == 3);
     assert(strip(.{ .token = "t", .owned = "kept" }).owned == "kept");
-    assert(strip(Credentials(token = "t", name = "Ada")).name == "Ada");
+    assert(strip(.{ ..Credentials(token = "t", name = "Ada") }).name == "Ada");
     let empty: .{} := strip(.{ .token = "only" });
     assert(strip_extra(.{ .token = "t", .user = 3, .active = true }).active);
     assert(strip_extra(.{ .token = "t", .user = 3 }).user == 4);

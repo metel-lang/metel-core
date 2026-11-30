@@ -1,4 +1,4 @@
-record User { name: String }
+struct User { pub name: String }
 aspect Describe { fun describe(&self) -> String; }
 extend User: Describe {
     fun describe(&self) -> String { self.name.clone() }

@@ -1,6 +1,6 @@
 // RFC-0208: a binder written as a generic argument (`Packet<R>`) is the row argument, and `where R: Copy` is field-wise.
 aspect Mark { fun mark(&self) -> i64; }
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 fun duplicate<..R>(p: Packet<R>) -> (.{ R }, .{ R }) where R: Copy {
     let d := p.data;
     (d, d)

@@ -1,9 +1,9 @@
 // RFC-0173 D6(3): a declared row bound makes the corresponding conditional
 // inherent method visible within the generic body.
 
-record Session<R> {
-    id: i64,
-    data: .{ ..R },
+struct Session<R> {
+    pub id: i64,
+    pub data: .{ ..R },
 }
 
 extend<..R: .{ .token: String, .. }> Session<R> {

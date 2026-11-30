@@ -1,0 +1,4 @@
+// RFC-0243 (metel-core#2138): a block-local `record` declaration is retired as well.
+fun main() {
+    record Point { x: i64 }
+}

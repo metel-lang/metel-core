@@ -1,0 +1,8 @@
+// RFC-0243 (metel-core#2138): a generic `record` is retired too; a `record`-kinded parameter of it
+// becomes a row binder.
+record Box<T, record R> {
+    value: T,
+    data: .{ ..R },
+}
+
+fun main() {}

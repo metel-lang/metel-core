@@ -7,7 +7,7 @@ use super::conversions::{
 };
 use crate::data::ast::{
     AspectDecl, AspectMethod, Decl, EnumDecl, GenericParam, Polarity, Program, Span, StructDecl,
-    StructKind, TypeExpr, WhereClause,
+    TypeExpr, WhereClause,
 };
 use crate::identity::symbols::SymbolId;
 use crate::pipeline::name_resolution::name_resolver::ModuleScope;
@@ -675,7 +675,6 @@ fn register_program_decls(
                     fields,
                     current_module_path.to_vec(),
                     sd.visibility.clone(),
-                    sd.kind == StructKind::Record,
                 );
             }
             Decl::Struct(sd) => {
@@ -705,7 +704,6 @@ fn register_program_decls(
                     fields,
                     current_module_path.to_vec(),
                     sd.visibility.clone(),
-                    sd.kind == StructKind::Record,
                 );
                 register_struct_generic_metadata(registry, sym, sd, &gen_map, type_params);
             }

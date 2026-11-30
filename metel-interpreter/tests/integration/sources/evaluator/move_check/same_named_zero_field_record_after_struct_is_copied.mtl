@@ -1,6 +1,7 @@
 // metel-core#1555: the converse of `neg_same_named_zero_field_struct_after_record_is_moved`.
 // `a`'s struct has no fields and is not `Copy`; `b`'s record has the same name and no fields and is,
 // so `b` may copy `e` freely.
+// Since RFC-0243 (metel-core#2138) a struct's `Copy` is declared, `copy struct`, not taken from a row impl.
 fun a() -> i64 {
     struct E {}
     let e := E();
@@ -9,7 +10,7 @@ fun a() -> i64 {
 }
 
 fun b() -> i64 {
-    record E {}
+    copy struct E {}
     let e := E();
     let u := e;
     let v := e;

@@ -1468,19 +1468,10 @@ fn extracted_row(
         Type::Named(name, _, id) => {
             let fields = structural_fields_for_row_check(concrete, registry, current_module, span)
                 .unwrap_or_default();
-            // A `record`'s fields are all public without being written `pub`.
-            if registry.is_record_struct(id)
-                || registry.is_record_kinded(current_module, &type_to_infer(concrete))
-            {
-                return fields;
-            }
             let id = struct_id(registry, current_module, name, Some(id));
             public_fields_only(fields, id, registry)
         }
         Type::Residual { brand, fields, .. } => {
-            if registry.brand_is_record(current_module, brand) {
-                return fields.clone();
-            }
             let id = struct_id(registry, current_module, brand, None);
             public_fields_only(fields.clone(), id, registry)
         }
@@ -1529,22 +1520,9 @@ fn public_fields_only(
 
 /// RFC-0243 (open-rows legality-3, row-binders legality-6): an anonymous-row parameter, owned or
 /// borrowed, accepts no nominal value. A struct or residual converts to its anonymous row only by
-/// an owned spread, `.{ ..v }`; a `record`'s row is still accepted until #2138 retires the kind.
-fn check_anonymous_row_argument(
-    concrete: &Type,
-    span: &Span,
-    registry: &TypeDefinitionRegistry,
-    current_module: &[String],
-) -> Result<(), MetelError> {
-    let nominal = match concrete {
-        Type::Named(_, _, id) => {
-            !(registry.is_record_struct(id)
-                || registry.is_record_kinded(current_module, &type_to_infer(concrete)))
-        }
-        Type::Residual { brand, .. } => !registry.brand_is_record(current_module, brand),
-        _ => false,
-    };
-    if !nominal {
+/// an owned spread, `.{ ..v }`.
+fn check_anonymous_row_argument(concrete: &Type, span: &Span) -> Result<(), MetelError> {
+    if !matches!(concrete, Type::Named(..) | Type::Residual { .. }) {
         return Ok(());
     }
     Err(MetelError::type_error(
@@ -1972,7 +1950,7 @@ pub(super) fn check_type_satisfies_bounds(
             if let GenericBound::Row(row) = bound
                 && row.anonymous
             {
-                check_anonymous_row_argument(concrete, span, registry, current_module)?;
+                check_anonymous_row_argument(concrete, span)?;
             }
             match bound {
                 GenericBound::Row(row) => check_positive_row_bound(

@@ -1,6 +1,6 @@
 // RFC-0254: a parameter's kind follows its use. A plain `R` written as a residual tail (`..R`) is a
 // row parameter, as `record R` used that way was.
-record Handle { fd: i64, name: String }
+struct Handle { pub fd: i64, pub name: String }
 
 fun get_fd<..R>(h: Handle.{ .fd, R }) -> i64 { h.fd }
 

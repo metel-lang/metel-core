@@ -1,8 +1,7 @@
-// #1350: a record with a non-Clone field does not receive Clone.
+// #1350: an anonymous record with a non-Clone field does not receive std's field-wise Clone.
 struct Plain { n: i64 }
-record NotClone { value: Plain }
 
 fun main() {
-    let value := NotClone(value = Plain(n = 1));
+    let value := .{ .value = Plain(n = 1) };
     let _copy := value.clone();
 }

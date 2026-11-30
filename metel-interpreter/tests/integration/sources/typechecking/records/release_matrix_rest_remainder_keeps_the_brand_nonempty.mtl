@@ -1,0 +1,9 @@
+// RFC-0243 (metel-core#2138): the rest of a struct pattern keeps the brand. `rest` is a residual,
+// `Tok.{ .id, .n }`, and passes where that residual is expected.
+struct Tok { pub value: String, pub id: i64, pub n: i64 }
+fun take(t: Tok.{ .id, .n }) -> i64 { t.id + t.n }
+fun main() {
+    let t := Tok(value = "x".to_string(), id = 1, n = 2);
+    let .{ .value: _, ..rest } := t;
+    assert(take(rest) == 3);
+}

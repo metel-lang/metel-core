@@ -1,34 +1,27 @@
-record P { x: i64, name: String }
-record Point { x: i64 }
-record Box<R> { value: .{ ..R } }
+// RFC-0243 (metel-core#2138): a struct's owned spread, `.{ ..p }`, is the anonymous record with its
+// fields. It transfers the fields, forgets the brand (so row-based impls apply, not the brand's),
+// and is what a `.{ ..R }` field or an anonymous-row parameter takes.
+struct P { pub x: i64, pub name: String }
+struct Point { pub x: i64 }
+struct Box<R> { pub value: .{ ..R } }
 aspect Tag { fun tag(&self) -> i64; }
 extend Point: Tag { fun tag(&self) -> i64 { 1 } }
 extend<..R> .{ R }: Tag where R: Copy { fun tag(&self) -> i64 { 2 } }
-
-fun row<R>(p: R) -> .{ ..R } { p }
-fun boxed<R>(p: R) -> Box<..R> { Box(value = p) }
 fun extended<..R: !{ .extra }>(p: .{ R }) -> .{ .extra: i64, R } {
     .{ .extra = 11, ..p }
 }
-
 fun main() {
     let p := P(x = 4, name = "Ada".to_string());
-    let q: .{ .x: i64, .name: String } := row(p);
+    let q: .{ .x: i64, .name: String } := .{ ..p };
     assert(q.x == 4);
     assert(q.name == "Ada");
-    let direct: .{ .x: i64, .name: String } := P(x = 9, name = "Grace".to_string());
-    assert(direct.x == 9);
-    assert(direct.name == "Grace");
     let point := Point(x = 7);
     assert(point.tag() == 1);
-    assert(row(point).tag() == 2);
-    let boxed := boxed(Point(x = 3));
-    assert(boxed.value.x == 3);
-    assert(boxed.value.tag() == 2);
-    let inferred := Box(value = Point(x = 4));
+    assert(.{ ..point }.tag() == 2);
+    let inferred := Box(value = .{ ..Point(x = 4) });
     assert(inferred.value.x == 4);
     assert(inferred.value.tag() == 2);
-    let extended := extended(Point(x = 5));
+    let extended := extended(.{ ..Point(x = 5) });
     assert(extended.x == 5);
     assert(extended.extra == 11);
     assert(extended.tag() == 2);

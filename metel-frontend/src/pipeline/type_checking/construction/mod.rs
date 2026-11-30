@@ -2323,28 +2323,6 @@ fn maybe_singleton_coerce(
             span: literal_span.clone(),
         });
     }
-    let actual_infer = type_to_infer(&actual_ty);
-    if matches!((&actual_ty, expected), (Type::Named(..), Type::Record(_)))
-        && registry.is_record_kinded(&[], &actual_infer)
-        && infer_type_to_type(
-            &registry.resolve_row_views(&[], &InferType::RowView(Box::new(actual_infer))),
-            span,
-        )
-        .is_ok_and(|ty| &ty == expected)
-    {
-        if registry.type_satisfies_aspect(&[], &actual_ty, "Drop") {
-            return Err(MetelError::type_error(
-                TypeErrorCode::T0036,
-                "cannot convert a record implementing `Drop` to an anonymous row",
-                span,
-            ));
-        }
-        return Ok(TypedExpr::RowCoerce {
-            inner: Box::new(actual),
-            ty: expected.clone(),
-            span: span.clone(),
-        });
-    }
     let Type::Named(name, type_args, ..) = &actual_ty else {
         return Ok(actual);
     };

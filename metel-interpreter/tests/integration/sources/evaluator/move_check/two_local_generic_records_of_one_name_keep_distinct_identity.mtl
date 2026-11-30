@@ -1,14 +1,15 @@
 // metel-core#1617 (v0.14.1 integration session): two functions each declare a generic record `Box<T>` of the same name with different fields; each is judged by its own fields (#1553 x #1556).
 
+// Since RFC-0243 (metel-core#2138) a struct's `Copy` is declared, `copy struct`, not taken from a row impl.
 fun a() -> i64 {
-    record Box<T> { x: T }
+    struct Box<T> derives Clone(T), Copy(T) { pub x: T }
     let b := Box(x = 1);
     let c := b;
     b.x + c.x
 }
 
 fun b() -> String {
-    record Box<T> { x: T, y: T }
+    struct Box<T> { pub x: T, pub y: T }
     let q := Box(x = "a", y = "b");
     q.x
 }

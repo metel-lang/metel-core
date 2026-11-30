@@ -1,4 +1,4 @@
-record S { a: String, b: String }
+struct S { pub a: String, pub b: String }
 fun main() {
     let s := S(a = "a", b = "b");
     let x := s.a;

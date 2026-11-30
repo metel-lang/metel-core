@@ -1,4 +1,4 @@
-record Batch { samples: [i64; 3], label: String }
+struct Batch { pub samples: [i64; 3], pub label: String }
 type Samples := [i64; 3];
 type Sum := once || -> i64;
 
@@ -10,7 +10,10 @@ fun sum_head<..R>(value: .{ .samples: Samples, R }) -> i64 where R: Copy {
 
 fun main() {
     let batch := Batch(samples = [1, 2, 3], label = "batch");
-    let .{ .label, ..rest } := batch;
+    // The rest of a struct is a residual (RFC-0243, metel-core#2138); its owned spread is the
+    // anonymous record a row parameter and std's row `Clone` take.
+    let .{ .label, ..residual } := batch;
+    let rest := .{ ..residual };
     assert(label == "batch");
     let copied := rest.clone();
     let callback: Sum := [copied] once || { sum_head(copied) };

@@ -1,4 +1,4 @@
-record Ledger { id: i64, memo: String, count: i64 }
+struct Ledger derives Clone { pub id: i64, pub memo: String, pub count: i64 }
 type LedgerAlias := Ledger;
 
 fun main() {

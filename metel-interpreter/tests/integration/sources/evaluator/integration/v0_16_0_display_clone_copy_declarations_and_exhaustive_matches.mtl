@@ -1,8 +1,8 @@
 // v0.16.0 integration: Display of anonymous records and `()` x built-in and derived Clone x copy(T) and Copy declarations x
-// exhaustive matches over tuples, named records and nested patterns x a closure and a copy function in a generic body.
+// exhaustive matches over tuples, structs and nested patterns x a closure and a copy function in a generic body.
 struct Boxed<T> derives Clone(T), Copy(T) { value: T }
 copy struct Tag { n: i64 }
-copy record Cell { tag: Tag, pair: (i64, i64), extra: i64 }
+copy struct Cell { pub tag: Tag, pub pair: (i64, i64), pub extra: i64 }
 enum Mode { On, Off }
 
 fun classify(m: Mode, c: Cell) -> i64 {

@@ -1,9 +1,9 @@
-// metel-core#1556: a struct, record or enum declared in a function body can have type parameters.
+// metel-core#1556: a struct or enum declared in a function body can have type parameters.
 // Before, the parameter was dropped and every use failed with `cannot unify ... 'T'`.
 fun id<T>(v: T) -> T { v }
 
 fun main() {
-    record Box<T> { x: T }
+    struct Box<T> { pub x: T }
     let b := Box(x = 1);
     assert(b.x == 1);
 
@@ -21,7 +21,7 @@ fun main() {
     let q: Pair<i64, String> := p;
 
     // A parameter no field mentions comes from the expected type.
-    record Marker<T> {}
+    struct Marker<T> {}
     let m: Marker<i64> := Marker();
 
     enum Opt<T> { Some { value: T }, None }

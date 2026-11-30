@@ -1,7 +1,7 @@
-// v0.16.0 integration: a named record pattern in a generic body x match exhaustiveness over records and tuples x record
+// v0.16.0 integration: a record pattern over a struct in a generic body x match exhaustiveness over records and tuples x record
 // spread then replace x aspects on a residual x tuples as rows x record-rest and nested field patterns.
 copy struct Tag { n: i64 }
-copy record Cell { tag: Tag, pair: (i64, i64), extra: i64 }
+copy struct Cell { pub tag: Tag, pub pair: (i64, i64), pub extra: i64 }
 enum Mode { On, Off }
 
 fun pick<T>(c: Cell, unused: T) -> i64 {

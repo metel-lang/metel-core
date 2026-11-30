@@ -1532,9 +1532,6 @@ fn infer_expr_inner(
             // aspect's method on it is judged as the bound is: the `Clone` that a granting brand's `Copy` provides
             // is the residual itself, and any other is `T0012` with the cause named (rules 1 to 3 and 7).
             if let InferType::Residual { brand, .. } = &peeled_recv
-                && !ctx
-                    .registry()
-                    .brand_is_record(ctx.current_module_path(), brand)
                 && let Some(aspect) =
                     ctx.registry()
                         .aspect_providing_method(ctx.current_module_path(), brand, method)

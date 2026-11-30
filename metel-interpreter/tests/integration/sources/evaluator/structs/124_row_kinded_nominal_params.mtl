@@ -2,7 +2,7 @@
 // nominal type takes a closed record type as its argument; `Builder<..R>`
 // splices the row variable, and a `where R = { .. }` equation bounds it.
 
-record Builder<R> { name: String, data: .{ ..R } }
+struct Builder<R> { pub name: String, pub data: .{ ..R } }
 
 struct Tagged<T, R> { pub v: T, pub extra: .{ ..R } }
 

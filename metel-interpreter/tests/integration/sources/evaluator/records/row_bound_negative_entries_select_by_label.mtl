@@ -1,6 +1,6 @@
 // RFC-0189 (metel-core#1866): a row bound may carry negative entries, `!.x` (no such label) and
 // `!.x: T` (no such label of that type), in the braces of the positive ones.
-record Session<R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 
 extend<..R: .{ .token: String, !.id, .. }> Session<R> {
     fun kind(&self) -> i64 { 1 }

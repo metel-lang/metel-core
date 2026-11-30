@@ -1,7 +1,12 @@
-// Named records x built-in Display (RFC-0120, #1338, metel-core#1492): println of a named
-// record. `println` is generic in std::core, so reconstructing its body for a record declared
-// elsewhere must find the record's row-conditional Display by the value's identity, not by name.
-record P { x: i64, y: i64 }
+// Named types x Display (RFC-0120, #1338, metel-core#1492): println of a struct. `println` is
+// generic in std::core, so reconstructing its body for a type declared elsewhere must find the
+// type's Display by the value's identity, not by name. Since RFC-0243 (metel-core#2138) a struct's
+// Display is handwritten; std's row impl applies only to anonymous records.
+struct P { pub x: i64, pub y: i64 }
+
+extend P: Display {
+    fun to_string(&self) -> String { "P { x: ${self.x}, y: ${self.y} }" }
+}
 
 fun main() {
     let r := P(x = 1, y = 2);

@@ -958,8 +958,16 @@ fn bind_record_pattern_fields(
             .filter(|(name, _)| !labels.contains(name) && !ignored_fields.contains(name))
             .cloned()
             .collect();
-        let rest_ty =
-            Type::with_row_tail(remaining, scrutinee_ty.row_tail().cloned().map(Box::new));
+        // RFC-0243 (metel-core#2138): the rest of a struct, or of a residual of one, keeps the brand:
+        // a residual of its type.
+        let rest_ty = match scrutinee_ty {
+            Type::Named(brand, args, _) | Type::Residual { brand, args, .. } => Type::Residual {
+                brand: brand.clone(),
+                args: args.clone(),
+                fields: remaining,
+            },
+            _ => Type::with_row_tail(remaining, scrutinee_ty.row_tail().cloned().map(Box::new)),
+        };
         if mutable {
             ctx.bind_mut(rest_name, rest_span, rest_ty);
         } else {
@@ -975,7 +983,9 @@ fn record_pattern_fields(
     ctx: &ConstructCtx,
 ) -> Result<Vec<(String, Type)>, MetelError> {
     match scrutinee_ty {
-        Type::Record(fields) | Type::OpenRecord { fields, .. } => Ok(fields.clone()),
+        Type::Record(fields) | Type::OpenRecord { fields, .. } | Type::Residual { fields, .. } => {
+            Ok(fields.clone())
+        }
         Type::SymbolicRow { .. } => Ok(Vec::new()),
         Type::Named(name, args, nominal_id) => {
             let id = nominal_id

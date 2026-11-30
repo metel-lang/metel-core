@@ -1,5 +1,5 @@
-// A block-local record in an imported module. Its identity must stay distinct from the
-// same-named record declared in the importing module (metel-core#1546: block-local ids are
+// A block-local struct in an imported module. Its identity must stay distinct from the
+// same-named struct declared in the importing module (metel-core#1546: block-local ids are
 // unique across the whole module graph, not restarted per module).
 
 pub fun needs_fd<T: .{ .fd: i64, .. }>(value: T) -> i64 {
@@ -7,7 +7,7 @@ pub fun needs_fd<T: .{ .fd: i64, .. }>(value: T) -> i64 {
 }
 
 pub fun from_helper() -> i64 {
-    record Handle { pad: i64, fd: i64 }
+    struct Handle { pub pad: i64, pub fd: i64 }
     let h := Handle(pad = 100, fd = 3);
     needs_fd(h)
 }

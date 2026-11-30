@@ -1,6 +1,6 @@
 // metel-core#1493: the field-wise bound on a literal row's tail is enforced at the call, so a
 // remainder holding a non-Copy field is rejected.
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 
 fun id_of<..R>(r: Req<..{ .id: i64, R }>) -> i64 where R: Copy { r.data.id }
 

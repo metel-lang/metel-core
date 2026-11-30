@@ -1,5 +1,5 @@
 // metel-core#1495: the same where the row argument is an extension of the parameter's row.
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 
 fun id_of<..R>(r: Req<..{ .id: i64, R }>) -> i64 where R: Copy { 1 }
 

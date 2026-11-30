@@ -1,12 +1,11 @@
-// RFC-0121 sec3 / `spec.types.generics.row-conditional-impls.legality-2`: when a
-// nominal record has its own (brand-keyed) impl of an aspect and its row also satisfies
-// a record-target impl of the same aspect, the brand-keyed impl is selected -- also
+// RFC-0243 (metel-core#2138), `spec.types.generics.row-conditional-impls.legality-2`: a brand-keyed
+// impl and a row-based impl never compete. A struct matches only its brand-keyed impl; its owned
+// spread, `.{ ..tagged }`, is a new anonymous value that matches the row-based impl -- also
 // through an aspect bound.
 
 aspect Describe { fun describe(&self) -> String; }
 
-record Tagged { w: i64 }
-record Plain { w: i64, z: i64 }
+struct Tagged { pub w: i64 }
 
 extend Tagged: Describe {
     fun describe(&self) -> String { "brand".to_string() }
@@ -20,13 +19,13 @@ fun show<T: Describe>(x: &T) -> String { x.describe() }
 
 fun main() {
     let tagged := Tagged(w = 1);
-    let plain := Plain(w = 1, z = 2);
     let anon := .{ .w = 1 };
     assert(tagged.describe() == "brand");
-    assert(plain.describe() == "row");
     assert(anon.describe() == "row");
     assert(show(&tagged) == "brand");
-    assert(show(&plain) == "row");
     assert(show(&anon) == "row");
+    let converted := .{ ..tagged };
+    assert(converted.describe() == "row");
+    assert(show(&converted) == "row");
     println("ok");
 }

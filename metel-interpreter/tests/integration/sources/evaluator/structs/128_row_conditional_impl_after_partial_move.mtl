@@ -1,22 +1,18 @@
-// RFC-0121 remainder (metel-core#1306): a partially moved nominal record is
-// checked against record-target row conditions using its residual row.
-
-record Handle { id: i64, name: String }
-
+// RFC-0121 remainder (metel-core#1306); RFC-0243 (metel-core#2138): a row-based impl is chosen
+// from an anonymous record's current row. A partially moved struct is a residual, which matches no
+// row-based impl; its owned spread is an anonymous record of the remaining fields, which does.
+struct Handle { pub id: i64, pub name: String }
 aspect Describe { fun state(&self) -> String; }
-
 extend<..R: !{ .name }> .{ R }: Describe {
     fun state(&self) -> String { "no name" }
 }
-
 extend<..R: .{ .name: String, .. }> .{ R }: Describe {
     fun state(&self) -> String { "has name" }
 }
-
 fun main() {
     var h := Handle(id = 1, name = "secret");
     let name := h.name;
     assert(name == "secret");
-    assert(h.state() == "no name");
+    assert(.{ ..h }.state() == "no name");
     println("ok");
 }

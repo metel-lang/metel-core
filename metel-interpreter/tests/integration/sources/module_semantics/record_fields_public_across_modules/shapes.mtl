@@ -1,5 +1,5 @@
-// Fields are written bare, and are public because the declaration is a `record`.
-pub record Point { x: i64, y: i64 }
+// Fields written `pub` are public; the retired `record` declaration made them so implicitly.
+pub struct Point { pub x: i64, pub y: i64 }
 
 // A `struct`'s unmarked field stays module-private; `pub` still means public there.
 pub struct Counter { pub total: i64, hidden: i64 }

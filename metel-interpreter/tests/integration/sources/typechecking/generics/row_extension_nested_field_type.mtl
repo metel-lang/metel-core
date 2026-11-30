@@ -1,6 +1,6 @@
 // RFC-0121 / #1380: an open row may occur in a nominal field type.
-record Box<R> {
-    value: .{ .x: i64, ..R },
+struct Box<R> {
+    pub value: .{ .x: i64, ..R },
 }
 
 fun main() {

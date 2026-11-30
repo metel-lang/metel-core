@@ -1,5 +1,5 @@
 // metel-core#2056: the pattern moves `second` out of `p`, so using `p` as a whole afterwards is a use of a partially moved value.
-record Pair { first: i64, second: String }
+struct Pair { pub first: i64, pub second: String }
 
 fun f<T>(p: Pair, unused: T) -> String {
     let .{ .first, .second } := p;

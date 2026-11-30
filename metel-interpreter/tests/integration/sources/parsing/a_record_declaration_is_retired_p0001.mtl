@@ -1,0 +1,9 @@
+// RFC-0243 (metel-core#2138): `record X { … }` is not a declaration form. The error asks for a
+// struct with every field public.
+
+record Handle {
+    fd: i64,
+    name: String,
+}
+
+fun main() {}

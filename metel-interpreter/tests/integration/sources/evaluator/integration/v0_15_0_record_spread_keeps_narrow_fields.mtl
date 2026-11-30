@@ -1,5 +1,5 @@
 // records x #1482: narrow integer fields survive initialisation and a spread.
-record Px { r: u8, g: u8 }
+struct Px { pub r: u8, pub g: u8 }
 fun main() {
     let p := Px(r = 255, g = 0);
     let q := .{ ..p };

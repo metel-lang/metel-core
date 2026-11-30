@@ -1,16 +1,12 @@
 // TYPECHECK_ERROR[T0003]
-// RFC-0186 / metel-core#1650: `{ ..R }` is the anonymous record with R's fields, so a branded
-// `record` seen through it loses the brand and its methods.
-record P { x: i64 }
-
+// RFC-0186 / metel-core#1650; RFC-0243 (metel-core#2138): a struct's owned spread, `.{ ..p }`, is
+// the anonymous record with its fields, so the value loses the brand and its methods.
+struct P { pub x: i64 }
 extend P {
     fun brand(&self) -> i64 { 7 }
 }
-
-fun both<R: .{ .x: i64, .. }>(p: R) -> .{ ..R } { p }
-
 fun main() {
     let p := P(x = 1);
-    let q := both(p);
+    let q := .{ ..p };
     q.brand();
 }
