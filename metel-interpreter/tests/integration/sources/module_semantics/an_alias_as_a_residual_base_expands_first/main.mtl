@@ -1,0 +1,11 @@
+// RFC-0253 (narrowing legality-6): an alias used as a residual base expands first, its target
+// resolved in its defining module: `Wrap<i64>.{ .value }` is `Box<i64>.{ .value }`.
+import tok::Box;
+import tok::Wrap;
+
+fun w(v: Wrap<i64>.{ .value }) -> i64 { v.value }
+
+fun main() {
+    let b := Box(value = 1, label = "l".to_string());
+    assert(w(b.{ .value }) == 1);
+}

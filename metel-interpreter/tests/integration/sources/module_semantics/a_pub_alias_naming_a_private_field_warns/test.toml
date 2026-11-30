@@ -1,0 +1,5 @@
+[options]
+spec = ["spec.modules.visibility.legality-5"]
+
+[expect]
+warnings = ["type alias `Offset` is marked public, but its expansion names the private field `Token.offset`"]

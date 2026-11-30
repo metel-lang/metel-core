@@ -546,24 +546,32 @@ fn check_one_module(
 ) -> Result<CheckedModule, MetelError> {
     let names = &graph.names;
     check_pub_annotations(loaded, names)?;
-    let warnings = inert_public_field_warnings(loaded);
+    let mut warnings = inert_public_field_warnings(loaded);
+    warnings.extend(
+        crate::pipeline::parsing::type_alias::take_inert_pub_alias_warnings(&loaded.module_path),
+    );
     let (imported_schemes, deferred_conflicts) =
         build_import_schemes(loaded, names, global_exports, graph)?;
     // An overloaded name (METEL-180) has no single scheme in `imported_schemes` —
     // it's dispatched by SymbolId through the overload table instead, so it needs
     // its own import path, analogous to `build_import_schemes` (metel-core#1143).
     let imported_overloads = build_import_overloads(loaded, names, global_exports);
-    let report = check_impl_with_report(
-        &loaded.program,
-        &imported_schemes,
-        deferred_conflicts,
-        &imported_overloads,
-        type_registry,
-        std_prelude,
-        &loaded.module_path,
-        Some(&names.symbols),
-        Some(&names.scopes),
-        identity,
+    let report = type_engine::with_hidden_fields(
+        type_registry.private_fields_hidden_from(&loaded.module_path),
+        || {
+            check_impl_with_report(
+                &loaded.program,
+                &imported_schemes,
+                deferred_conflicts,
+                &imported_overloads,
+                type_registry,
+                std_prelude,
+                &loaded.module_path,
+                Some(&names.symbols),
+                Some(&names.scopes),
+                identity,
+            )
+        },
     )?;
 
     // Export pub names from this module's scheme_env, plus re-exported names
