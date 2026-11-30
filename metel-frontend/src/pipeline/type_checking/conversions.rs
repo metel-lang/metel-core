@@ -57,6 +57,7 @@ fn unresolved_record_projection_type(path: &[String], fields: &[String]) -> Infe
 
 fn resolve_record_projection_type(
     path: &[String],
+    args: Vec<InferType>,
     fields: &[String],
     self_ty_name: Option<&str>,
     assoc_ctx: Option<&AssocResolveCtx<'_>>,
@@ -84,6 +85,13 @@ fn resolve_record_projection_type(
         return unresolved_record_projection_type(path, fields);
     };
 
+    // RFC-0253: field types are the declaration's after substituting the base's arguments.
+    let mut subst = Substitution::new();
+    if let Some(params) = ctx.registry.struct_type_params_by_id(struct_id) {
+        for (&param, arg) in params.iter().zip(&args) {
+            subst.bind(param, arg.clone());
+        }
+    }
     let mut projected = Vec::with_capacity(fields.len());
     for field_name in fields {
         // Deliberately not `filter_map`: a label the struct does not have must not be
@@ -91,7 +99,7 @@ fn resolve_record_projection_type(
         let Some(entry) = raw_fields.iter().find(|entry| entry.name == *field_name) else {
             return unresolved_record_projection_type(path, fields);
         };
-        projected.push((field_name.clone(), entry.ty.clone()));
+        projected.push((field_name.clone(), subst.apply(&entry.ty)));
     }
     // RFC-0137 (metel-core#857): a projection off a real struct is branded, not a bare
     // Record -- that's the entire point (Self.{ fd } must reject an unrelated anonymous
@@ -106,7 +114,7 @@ fn resolve_record_projection_type(
         // preserves (see the comment above referencing this pairing).
         return InferType::Named(
             struct_name.to_string(),
-            vec![],
+            args,
             crate::data::types::NominalId::some(struct_id),
         );
     }
@@ -116,6 +124,7 @@ fn resolve_record_projection_type(
     projected.sort_by(|(a, _), (b, _)| a.cmp(b));
     InferType::Residual {
         brand: struct_name.to_string(),
+        args,
         fields: projected,
     }
 }
@@ -440,8 +449,14 @@ fn type_expr_to_infer_in_context(
                 crate::data::types::NominalId::NONE,
             )
         }
-        TypeExpr::RecordProjection { path, fields, .. } => {
-            resolve_record_projection_type(path, fields, self_ty_name, assoc_ctx)
+        TypeExpr::RecordProjection {
+            path, args, fields, ..
+        } => {
+            let args = args
+                .iter()
+                .map(|a| type_expr_to_infer_in_context(a, generics, self_ty_name, assoc_ctx))
+                .collect();
+            resolve_record_projection_type(path, args, fields, self_ty_name, assoc_ctx)
         }
         // RFC-0180: `Req<..{ host: String, ..R }>` -- the row a literal spells lowers
         // exactly as the same record type written without the `..`.
@@ -732,8 +747,16 @@ pub(super) fn infer_type_to_type(ty: &InferType, span: &Span) -> Result<Type, Me
             let args = a?;
             Ok(Type::Named(name.clone(), args, id.clone()))
         }
-        InferType::Residual { brand, fields } => Ok(Type::Residual {
+        InferType::Residual {
+            brand,
+            args,
+            fields,
+        } => Ok(Type::Residual {
             brand: brand.clone(),
+            args: args
+                .iter()
+                .map(|a| infer_type_to_type(a, span))
+                .collect::<Result<_, _>>()?,
             fields: fields
                 .iter()
                 .map(|(name, ty)| Ok((name.clone(), infer_type_to_type(ty, span)?)))

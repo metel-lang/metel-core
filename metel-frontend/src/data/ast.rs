@@ -1237,6 +1237,8 @@ pub enum TypeExpr {
     },
     RecordProjection {
         path: Vec<String>,
+        /// RFC-0253: the base's type arguments (`Box<String>.{ .value }`).
+        args: Vec<TypeExpr>,
         fields: Vec<String>,
         span: Span,
     },
@@ -1245,6 +1247,8 @@ pub enum TypeExpr {
     /// parameter/projection positions handled by the residual narrowing pass.
     OpenRecordProjection {
         path: Vec<String>,
+        /// RFC-0253: the base's type arguments.
+        args: Vec<TypeExpr>,
         fields: Vec<String>,
         tail: RowTail,
         span: Span,

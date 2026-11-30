@@ -198,9 +198,15 @@ impl FactFreezer<'_> {
                 params.iter().any(|ty| self.has_unresolved_projection(ty))
                     || self.has_unresolved_projection(result)
             }
-            InferType::Record(fields) | InferType::Residual { fields, .. } => fields
+            InferType::Record(fields) => fields
                 .iter()
                 .any(|(_, ty)| self.has_unresolved_projection(ty)),
+            InferType::Residual { args, fields, .. } => {
+                args.iter().any(|ty| self.has_unresolved_projection(ty))
+                    || fields
+                        .iter()
+                        .any(|(_, ty)| self.has_unresolved_projection(ty))
+            }
             InferType::RowExtend { fields, tail } => {
                 fields
                     .iter()

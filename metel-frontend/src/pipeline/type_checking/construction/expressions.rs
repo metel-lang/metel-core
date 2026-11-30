@@ -1937,6 +1937,7 @@ pub(super) fn construct_expr(
                 // every named field is still in its current row.
                 Type::Residual {
                     brand,
+                    args: res_args,
                     fields: res_fields,
                 } => {
                     for field in fields {
@@ -1967,7 +1968,7 @@ pub(super) fn construct_expr(
                     }
                     (
                         brand.clone(),
-                        Vec::new(),
+                        res_args.clone(),
                         crate::data::types::NominalId::NONE,
                     )
                 }
@@ -2078,6 +2079,7 @@ pub(super) fn construct_expr(
                 record_ty.sort_by(|(a, _), (b, _)| a.cmp(b));
                 Type::Residual {
                     brand: struct_name.clone(),
+                    args: type_args.clone(),
                     fields: record_ty,
                 }
             };

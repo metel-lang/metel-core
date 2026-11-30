@@ -957,10 +957,14 @@ fn parse_extend_impl_block(
                         Rule::assoc_type_def => {
                             assoc_type_defs.push(parse_assoc_type_def(inner, filename)?);
                         }
-                        Rule::fun_decl => methods
-                            .push(row_binders::with_body_scope(&generics, || {
-                                parse_fun_decl(inner, filename, true)
-                            })?),
+                        Rule::fun_decl => methods.push(row_binders::with_self_target(
+                            target_type.as_ref(),
+                            || {
+                                row_binders::with_body_scope(&generics, || {
+                                    parse_fun_decl(inner, filename, true)
+                                })
+                            },
+                        )?),
                         _ => {}
                     }
                 }
@@ -2637,6 +2641,64 @@ fn parse_record_projection_expr(
     })
 }
 
+/// The arguments of a `type_args` list: types, row splices and literal rows.
+fn parse_type_args(
+    p: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<Vec<TypeExpr>, MetelError> {
+    let mut args = vec![];
+    for arg in p.into_inner() {
+        match arg.as_rule() {
+            Rule::type_expr => args.push(parse_type_expr(arg, filename)?),
+            // RFC-0121 item 2 (metel-core#1310), representation
+            // only: `Session<..R>` / `Session<..>` -- a row
+            // splice slotted directly into this `Named`'s
+            // existing args list.
+            Rule::row_arg => {
+                let row = arg
+                    .into_inner()
+                    .next()
+                    .ok_or_else(|| MetelError::internal("row_arg: expected a row"))?;
+                if row.as_rule() == Rule::row_literal {
+                    // RFC-0180: `..{ host: String, ..R }` / `..{}`.
+                    let lit = row.into_inner().next().ok_or_else(|| {
+                        MetelError::internal("row_literal: expected a record type")
+                    })?;
+                    args.push(TypeExpr::RowArgLiteral(Box::new(parse_type_expr(
+                        lit, filename,
+                    )?)));
+                } else {
+                    let tail_span = Span::of(&row, filename);
+                    let var = row
+                        .into_inner()
+                        .find(|q| q.as_rule() == Rule::ident)
+                        .map(|q| q.as_str().to_string());
+                    args.push(TypeExpr::RowArg(RowTail {
+                        var,
+                        span: tail_span,
+                        bare: false,
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(args)
+}
+
+/// RFC-0253: `Self.{ … }` inside a nominal `extend` block is its target with its arguments.
+fn self_projection_base(path: &mut Vec<String>, args: &mut Vec<TypeExpr>) {
+    if path.len() == 1
+        && path[0] == "Self"
+        && args.is_empty()
+        && let Some((target, target_args)) = row_binders::self_projection_base()
+        && !target_args.is_empty()
+    {
+        *path = target;
+        *args = target_args;
+    }
+}
+
 fn collect_path_components(pair: pest::iterators::Pair<Rule>) -> Result<Vec<String>, MetelError> {
     let mut parts = Vec::new();
     for p in pair.into_inner() {
@@ -3769,41 +3831,7 @@ fn parse_type_expr(
             let mut args = vec![];
             for p in inner {
                 if p.as_rule() == Rule::type_args {
-                    for arg in p.into_inner() {
-                        match arg.as_rule() {
-                            Rule::type_expr => args.push(parse_type_expr(arg, filename)?),
-                            // RFC-0121 item 2 (metel-core#1310), representation
-                            // only: `Session<..R>` / `Session<..>` -- a row
-                            // splice slotted directly into this `Named`'s
-                            // existing args list.
-                            Rule::row_arg => {
-                                let row = arg.into_inner().next().ok_or_else(|| {
-                                    MetelError::internal("row_arg: expected a row")
-                                })?;
-                                if row.as_rule() == Rule::row_literal {
-                                    // RFC-0180: `..{ host: String, ..R }` / `..{}`.
-                                    let lit = row.into_inner().next().ok_or_else(|| {
-                                        MetelError::internal("row_literal: expected a record type")
-                                    })?;
-                                    args.push(TypeExpr::RowArgLiteral(Box::new(parse_type_expr(
-                                        lit, filename,
-                                    )?)));
-                                } else {
-                                    let tail_span = Span::of(&row, filename);
-                                    let var = row
-                                        .into_inner()
-                                        .find(|q| q.as_rule() == Rule::ident)
-                                        .map(|q| q.as_str().to_string());
-                                    args.push(TypeExpr::RowArg(RowTail {
-                                        var,
-                                        span: tail_span,
-                                        bare: false,
-                                    }));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    args.extend(parse_type_args(p, filename)?);
                 }
             }
             Ok(TypeExpr::Named(name, args, name_span.into()))
@@ -3814,10 +3842,24 @@ fn parse_type_expr(
             let path_pair = inner
                 .next()
                 .ok_or_else(|| MetelError::internal("record_projection_type: expected path"))?;
-            let path = collect_path_components(path_pair)?;
-            let mut fields: Vec<String> = inner.map(|p| unlabel(p).as_str().to_string()).collect();
+            let mut path = collect_path_components(path_pair)?;
+            let mut args = vec![];
+            let mut fields: Vec<String> = vec![];
+            for p in inner {
+                if p.as_rule() == Rule::type_args {
+                    args = parse_type_args(p, filename)?;
+                } else {
+                    fields.push(unlabel(p).as_str().to_string());
+                }
+            }
+            self_projection_base(&mut path, &mut args);
             sort_record_labels(&mut fields, filename, &span, "record projection")?;
-            Ok(TypeExpr::RecordProjection { path, fields, span })
+            Ok(TypeExpr::RecordProjection {
+                path,
+                args,
+                fields,
+                span,
+            })
         }
         // RFC-0121 installment 2: `Handle.{ fd, ..R }` / `Handle.{ .. }` --
         // reached only from a `fun_decl` parameter's type
@@ -3829,10 +3871,12 @@ fn parse_type_expr(
                 MetelError::internal("open_record_projection_type: expected path")
             })?;
             let path = collect_path_components(path_pair)?;
+            let mut args = vec![];
             let mut fields = vec![];
             let mut tail = None;
             for p in inner {
                 match p.as_rule() {
+                    Rule::type_args => args = parse_type_args(p, filename)?,
                     Rule::label => fields.push(unlabel(p).as_str().to_string()),
                     Rule::row_tail => {
                         let tail_span = Span::of(&p, filename);
@@ -3860,8 +3904,11 @@ fn parse_type_expr(
             let tail = tail.ok_or_else(|| {
                 MetelError::internal("open_record_projection_type: expected a row tail")
             })?;
+            let mut path = path;
+            self_projection_base(&mut path, &mut args);
             Ok(TypeExpr::OpenRecordProjection {
                 path,
+                args,
                 fields,
                 tail,
                 span,

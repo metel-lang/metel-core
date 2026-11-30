@@ -871,6 +871,9 @@ section = "Types"
 pest = "any_row_tail"
 mode = "inline"
 [[rule]]
+pest = "projection_args"
+mode = "inline"
+[[rule]]
 pest = "record_projection_type"
 mode = "named"
 name = "RecordProjectionType"

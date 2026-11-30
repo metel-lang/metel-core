@@ -3015,8 +3015,17 @@ pub(super) fn substitute_structural_self(te: &TypeExpr, replacement: &TypeExpr) 
             assoc_name: assoc_name.clone(),
             span: span.clone(),
         },
-        TypeExpr::RecordProjection { path, fields, span } => TypeExpr::RecordProjection {
+        TypeExpr::RecordProjection {
+            path,
+            args,
+            fields,
+            span,
+        } => TypeExpr::RecordProjection {
             path: path.clone(),
+            args: args
+                .iter()
+                .map(|arg| substitute_structural_self(arg, replacement))
+                .collect(),
             fields: fields.clone(),
             span: span.clone(),
         },

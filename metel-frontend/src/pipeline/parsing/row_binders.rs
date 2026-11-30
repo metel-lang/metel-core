@@ -369,6 +369,9 @@ pub fn mentions_as_type(t: &TypeExpr, name: &str) -> bool {
 }
 
 thread_local! {
+    /// RFC-0253: the `extend` block's target while its methods are parsed, as the path and
+    /// arguments `Self.{ … }` stands for (`Box<T>.{ .value }` in `extend<T> Box<T>`).
+    static SELF_TARGET: RefCell<Option<(Vec<String>, Vec<TypeExpr>)>> = const { RefCell::new(None) };
     /// The binders of the declarations whose bodies are being parsed, innermost last.
     static BODY_SCOPES: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
 }
@@ -409,4 +412,32 @@ pub fn lower_body_type(ty: &mut TypeExpr) -> Result<(), MetelError> {
         Some(scope) if !scope.binders.is_empty() => lower_type(&scope, ty, false),
         _ => Ok(()),
     }
+}
+
+/// Parse an `extend` block's members with `Self.{ … }` spelled as its nominal target (RFC-0253):
+/// the residual keeps the target's type arguments.
+///
+/// # Errors
+///
+/// Whatever `parse` returns.
+pub fn with_self_target<T>(
+    target: Option<&TypeExpr>,
+    parse: impl FnOnce() -> Result<T, MetelError>,
+) -> Result<T, MetelError> {
+    let named = match target {
+        Some(TypeExpr::Named(name, args, _)) => {
+            Some((name.split("::").map(str::to_string).collect(), args.clone()))
+        }
+        _ => None,
+    };
+    let previous = SELF_TARGET.with(|s| s.replace(named));
+    let result = parse();
+    SELF_TARGET.with(|s| *s.borrow_mut() = previous);
+    result
+}
+
+/// `Self` as a projection base inside a nominal `extend` block: its target's path and arguments.
+#[must_use]
+pub fn self_projection_base() -> Option<(Vec<String>, Vec<TypeExpr>)> {
+    SELF_TARGET.with(|s| s.borrow().clone())
 }

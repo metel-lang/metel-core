@@ -1760,8 +1760,13 @@ fn type_to_type_expr(ty: &Type) -> TypeExpr {
             args.iter().map(type_to_type_expr).collect(),
             Span::new(0, 0, "").into(),
         ),
-        Type::Residual { brand, fields } => TypeExpr::RecordProjection {
+        Type::Residual {
+            brand,
+            args,
+            fields,
+        } => TypeExpr::RecordProjection {
             path: vec![brand.clone()],
+            args: args.iter().map(type_to_type_expr).collect(),
             fields: fields.iter().map(|(name, _)| name.clone()).collect(),
             span: Span::new(0, 0, ""),
         },
@@ -2765,7 +2770,7 @@ fn typed_place_field_ty(
         // metel-core#1465: a residual reached through `&var` is only writable at
         // the fields it still has; widening back to the full brand needs the
         // owning binding, not a reference.
-        Type::Residual { brand, fields } => fields
+        Type::Residual { brand, fields, .. } => fields
             .iter()
             .find(|(name, _)| name == field)
             .map(|(_, ty)| ty.clone())

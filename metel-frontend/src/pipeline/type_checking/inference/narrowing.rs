@@ -21,21 +21,27 @@ use crate::pipeline::type_checking::type_engine::{
 impl InferContext {
     pub(crate) fn prepare_residual_binding(&mut self, name: &str, ty: InferType) -> InferType {
         let resolved = self.apply_cached_subst(&ty);
-        let InferType::Residual { brand, fields } = &resolved else {
+        let InferType::Residual {
+            brand,
+            args,
+            fields,
+        } = &resolved
+        else {
             return ty;
         };
         let id = self
             .registry()
             .resolve_type_id(self.current_module_path(), brand);
-        // Residuals do not carry erased nominal arguments. Never replace their
-        // surviving concrete field types with a generic declaration's raw variables.
+        // RFC-0253: a residual carries its instantiation's arguments. One whose arguments do not
+        // match the declaration's (none were recorded) keeps its residual type rather than widen
+        // to a declaration with unsubstituted variables.
         if id
             .and_then(|id| self.registry().struct_type_params_by_id(id))
-            .is_some_and(|parameters| !parameters.is_empty())
+            .is_some_and(|parameters| parameters.len() != args.len())
         {
             return ty;
         }
-        let Some(full) = self.resolve_infer_struct_row(brand, &[]) else {
+        let Some(full) = self.resolve_infer_struct_row(brand, args) else {
             return ty;
         };
         // Absences imported with a residual must participate in the same joins
@@ -52,7 +58,7 @@ impl InferContext {
         }
         InferType::Named(
             brand.clone(),
-            Vec::new(),
+            args.clone(),
             crate::data::types::NominalId::from(
                 self.registry()
                     .resolve_type_id(self.current_module_path(), brand),
@@ -86,11 +92,15 @@ impl InferContext {
             // A branded struct value narrows to a same-brand residual (RFC-0137).
             InferType::Named(brand, args, ..) => {
                 let row = self.resolve_infer_struct_row(brand, args)?;
-                filter_row(brand.clone(), &row, &moved_labels, Some(row.len()))
+                filter_row(brand.clone(), args, &row, &moved_labels, Some(row.len()))
             }
-            InferType::Residual { brand, fields } => {
-                let full = self.resolve_infer_struct_row(brand, &[]).map(|r| r.len());
-                filter_row(brand.clone(), fields, &moved_labels, full)
+            InferType::Residual {
+                brand,
+                args,
+                fields,
+            } => {
+                let full = self.resolve_infer_struct_row(brand, args).map(|r| r.len());
+                filter_row(brand.clone(), args, fields, &moved_labels, full)
             }
             // An anonymous `record` value narrows to the record type with the
             // moved labels removed (RFC-0117). A label is only dropped when its
@@ -246,9 +256,9 @@ impl InferContext {
                     None => return,
                 }
             }
-            InferType::Residual { brand, .. } => {
+            InferType::Residual { brand, args, .. } => {
                 let Some(l) = label else { return };
-                let Some(row) = self.resolve_infer_struct_row(brand, &[]) else {
+                let Some(row) = self.resolve_infer_struct_row(brand, args) else {
                     return;
                 };
                 match row.into_iter().find(|(name, _)| name == l) {
@@ -295,6 +305,7 @@ impl InferContext {
 
 fn filter_row(
     brand: String,
+    args: &[InferType],
     fields: &[(String, InferType)],
     moved_labels: &std::collections::HashSet<&str>,
     full_len: Option<usize>,
@@ -313,6 +324,7 @@ fn filter_row(
     remaining.sort_by(|(a, _), (b, _)| a.cmp(b));
     Some(InferType::Residual {
         brand,
+        args: args.to_vec(),
         fields: remaining,
     })
 }
@@ -348,8 +360,9 @@ fn infer_type_has_var(ty: &InferType) -> bool {
         | InferType::Dyn {
             type_args: args, ..
         } => args.iter().any(infer_type_has_var),
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
-            fields.iter().any(|(_, t)| infer_type_has_var(t))
+        InferType::Record(fields) => fields.iter().any(|(_, t)| infer_type_has_var(t)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(infer_type_has_var) || fields.iter().any(|(_, t)| infer_type_has_var(t))
         }
         InferType::Fun(params, ret, ..) => {
             params.iter().any(infer_type_has_var) || infer_type_has_var(ret)
