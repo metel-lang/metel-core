@@ -7,7 +7,7 @@ extend<..R> .{ R }: Tag where R: Copy { fun tag(&self) -> i64 { 2 } }
 
 fun row<R>(p: R) -> .{ ..R } { p }
 fun boxed<R>(p: R) -> Box<..R> { Box(value = p) }
-fun extended<R: !{ .extra }>(p: R) -> .{ .extra: i64, ..R } {
+fun extended<..R: !{ .extra }>(p: .{ R }) -> .{ .extra: i64, R } {
     .{ .extra = 11, ..p }
 }
 

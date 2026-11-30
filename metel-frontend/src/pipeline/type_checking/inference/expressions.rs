@@ -630,6 +630,25 @@ fn infer_expr_inner(
                     solved_spread_ty,
                     InferType::Reference(_) | InferType::MutReference(_)
                 );
+                // RFC-0254 section 2: an abstract `T` is never spread by value. Its bounds grant
+                // reading, not ownership, and the value's other fields are unknown here.
+                if !through_reference
+                    && let InferType::Var(tv) = &solved_spread_ty
+                    && let Some(param) = ctx
+                        .declared_type_param_name(*tv)
+                        .filter(|name| *name != "Self")
+                        .map(str::to_string)
+                {
+                    return Err(MetelError::type_error(
+                        TypeErrorCode::T0035,
+                        format!(
+                            "cannot spread a value of the type parameter `{param}`: its bounds grant \
+                             reading, not ownership of its fields; take an anonymous record through a \
+                             row binder (`<..R>`, `.{{ R }}`) to own them"
+                        ),
+                        spread_span,
+                    ));
+                }
                 let spread_ty = match solved_spread_ty {
                     InferType::Reference(inner) | InferType::MutReference(inner) => *inner,
                     other => other,
