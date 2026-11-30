@@ -1,5 +1,5 @@
 [options]
-spec = ["spec.types.generics.open-rows.legality-1", "spec.types.generics.open-rows.legality-3"]
+spec = ["spec.types.generics.row-bounds.legality-11"]
 
 [expect]
 status = "success"

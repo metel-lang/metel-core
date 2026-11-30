@@ -14,7 +14,7 @@ fun main() {
         Point { x, .. } => { assert(x == 1); },
     }
 
-    record Pair { a: i64, b: i64 }
+    struct Pair { pub a: i64, pub b: i64 }
     let q := Pair(a = 2, b = 3);
     match (q) {
         Pair { a, b } => { assert(a + b == 5); },

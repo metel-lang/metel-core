@@ -3,7 +3,7 @@
 // and the annotation `Session<{ extra: i64 }>` is accepted. The body is
 // `panic`, so the call is guarded: this checks the types, it never runs it.
 
-record Session<R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 
 fun authenticate<..R, ..Rest>(s: Session<R>) -> Session<Rest>
 where R = .{ .token: String, Rest } {

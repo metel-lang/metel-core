@@ -1334,26 +1334,9 @@ impl Checker<'_> {
             }
             _ => match self.abstract_has_aspect(ty, env, self.registry.implicit_aspect_name()) {
                 Ok(copy) => Ok(copy),
-                Err(reason)
-                    if reason.starts_with(UNDECIDED_NOMINAL) && self.is_nominal_record(ty) =>
-                {
-                    // The standard record `Copy` implementation is conditional
-                    // on its row. Without a proof a generic body may still
-                    // consume the record, so model this operation as a move.
-                    Ok(false)
-                }
                 Err(reason) => Err(reason),
             },
         }
-    }
-
-    fn is_nominal_record(&self, ty: &AbstractType) -> bool {
-        matches!(
-            ty,
-            AbstractType::Named { identity, .. }
-                if identity.get().and_then(|id| self.registry.visible_type_kind_by_id(id))
-                    == Some(crate::pipeline::type_checking::type_engine::VisibleTypeKind::Record)
-        )
     }
 
     fn abstract_items_copy<'a>(

@@ -1,6 +1,6 @@
 // Literal rows x closures x written function types (RFC-0180, RFC-0154): a written function
 // type whose parameter and return carry literal rows, implemented by an annotated closure.
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 
 fun apply<..R: !{ .host }>(
     r: Req<R>,

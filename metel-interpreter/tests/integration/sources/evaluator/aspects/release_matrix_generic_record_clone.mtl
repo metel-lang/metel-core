@@ -1,4 +1,4 @@
-record Box<T> { value: T }
+struct Box<T> derives Clone(T) { pub value: T }
 
 fun clone_box<T: Clone>(value: Box<T>) -> Box<T> {
     value.clone()

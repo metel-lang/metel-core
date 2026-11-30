@@ -1,6 +1,6 @@
 // RFC-0121: row extension permits the tail before newly-added fields.
-record Box<R> {
-    value: .{ ..R, .auth: String },
+struct Box<R> {
+    pub value: .{ ..R, .auth: String },
 }
 
 fun main() {

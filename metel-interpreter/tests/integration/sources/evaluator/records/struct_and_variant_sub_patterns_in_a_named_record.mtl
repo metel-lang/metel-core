@@ -1,9 +1,9 @@
-// RFC-0151 (metel-core#2054): a struct or bare-variant pattern after `.label:` over a named record is resolved against
+// RFC-0151 (metel-core#2054): a struct or bare-variant pattern after `.label:` over a struct is resolved against
 // the field's declared type, in a declaration and in a `match` arm.
 struct Tag { n: i64 }
 enum Shape { Dot, Disc { radius: i64 } }
-record Pair { first: Tag, second: i64 }
-record Scene { shape: Shape, count: i64 }
+struct Pair { pub first: Tag, pub second: i64 }
+struct Scene { pub shape: Shape, pub count: i64 }
 fun main() {
     let p := Pair(first = Tag(n = 1), second = 2);
     let .{ .first: Tag { n }, .second: _ } := p;

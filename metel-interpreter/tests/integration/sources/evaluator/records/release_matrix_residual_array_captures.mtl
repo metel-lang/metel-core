@@ -1,4 +1,4 @@
-record Counter { n: i64, label: String }
+struct Counter { pub n: i64, pub label: String }
 fun main() {
     let c := Counter(n = 1, label = "c");
     let .{ .label, ..rest } := c;

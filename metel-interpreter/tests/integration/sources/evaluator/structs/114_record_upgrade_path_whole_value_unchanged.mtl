@@ -1,16 +1,16 @@
-// RFC-0120 sec2/sec-declarations-records-legality-3: `struct` -> `record` changes
-// only row-visibility, nothing about whole-value use. Construction, field access,
-// and an ordinary (non-row-bounded) nominal-type parameter all typecheck and
-// evaluate identically regardless of which keyword declared the type.
+// RFC-0243 (metel-core#2138, records legality-4): writing `pub` on a struct's fields changes
+// only its row, nothing about whole-value use. Construction, field access, and an
+// ordinary (non-row-bounded) nominal-type parameter all typecheck and evaluate
+// identically whether the fields are private or public.
 
 copy struct StructPoint {
     x: f64,
     y: f64,
 }
 
-copy record RecordPoint {
-    x: f64,
-    y: f64,
+copy struct RecordPoint {
+    pub x: f64,
+    pub y: f64,
 }
 
 

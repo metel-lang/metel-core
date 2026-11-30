@@ -1,5 +1,5 @@
 // metel-core#1425: row tails are alias parameters, not free names after expansion.
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 type Row<R> := .{ ..R };
 type Tagged<T, R> := .{ .tag: T, ..R };
 type PacketAlias<R> := Packet<..R>;

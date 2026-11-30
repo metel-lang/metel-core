@@ -1,5 +1,5 @@
 // RFC-0225: an anonymous record type opens with `.{`; closed, open, empty, tail-only and nested.
-record Shell<R> { data: .{ ..R } }
+struct Shell<R> { pub data: .{ ..R } }
 fun closed(p: .{ .x: i64, .y: i64 }) -> .{ .x: i64 } { .{ .x = p.x } }
 fun empty() -> .{} { .{} }
 fun nested() -> .{ .point: .{ .x: i64 } } { .{ .point = .{ .x = 0 } } }

@@ -9,8 +9,7 @@ use crate::data::ast::{
     FunDecl, GenericParam, ImplBlock, ImportDecl, ImportPath, ImportTree, LetDecl, LetPatternDecl,
     Literal, MatchArm, MatchExpr, MutDecl, NativeBinding, Param, PathRoot, Pattern, Polarity,
     Program, ReceiverKind, ReturnExpr, RowBound, RowBoundField, RowEquation, RowTail, Span, Stmt,
-    StructDecl, StructKind, TypeExpr, UnaryOp, VariantDef, Visibility, WhereClause,
-    WhereConstraint, WhileStmt,
+    StructDecl, TypeExpr, UnaryOp, VariantDef, Visibility, WhereClause, WhereConstraint, WhileStmt,
 };
 use crate::data::error::{MetelError, ParseErrorCode};
 use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
@@ -347,16 +346,8 @@ fn parse_single_decl(
         Rule::let_decl => Ok(Decl::Let(parse_let_decl(inner, filename)?)),
         Rule::let_mut_decl => Ok(Decl::Mut(parse_mut_decl(inner, filename)?)),
         Rule::fun_decl => Ok(Decl::Fun(parse_fun_decl(inner, filename, false)?)),
-        Rule::struct_decl => Ok(Decl::Struct(parse_struct_decl(
-            inner,
-            filename,
-            StructKind::Struct,
-        )?)),
-        Rule::record_decl => Ok(Decl::Struct(parse_struct_decl(
-            inner,
-            filename,
-            StructKind::Record,
-        )?)),
+        Rule::struct_decl => Ok(Decl::Struct(parse_struct_decl(inner, filename)?)),
+        Rule::record_decl => Err(retired_record_declaration(inner, filename)),
         Rule::enum_decl => Ok(Decl::Enum(parse_enum_decl(inner, filename)?)),
         Rule::aspect_decl => Ok(Decl::Aspect(parse_aspect_decl(inner, filename)?)),
         Rule::type_alias => Ok(Decl::TypeAlias(parse_type_alias(inner, filename)?)),
@@ -615,7 +606,6 @@ fn empty_block(span: &Span) -> Block {
 fn parse_struct_decl(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
-    kind: StructKind,
 ) -> Result<StructDecl, MetelError> {
     let span = Span::of(&pair, filename);
     let mut inner = pair.into_inner().peekable();
@@ -650,38 +640,11 @@ fn parse_struct_decl(
             _ => {}
         }
     }
-    // RFC-0120 §5: a `record`'s declared row is its public interface, so every field
-    // is public by construction and carries no visibility modifier. A field is
-    // `Public` here only if `pub` was written (the unmarked default is `Private`),
-    // which is the one thing a record rejects; then the default is applied.
-    if kind == StructKind::Record {
-        if let Some(field) = fields.iter().find(|f| f.visibility == Visibility::Public) {
-            // The modifier is the field's first token, so its span is the field's own
-            // start, as wide as the keyword.
-            let mut modifier = field.span.clone();
-            modifier.end = modifier.start + "pub".len();
-            return Err(MetelError::parse(
-                ParseErrorCode::P0001,
-                format!(
-                    "`pub` is not written on field `{}` of `record {name}`: every \
-                     field of a record is public, so a record field takes no visibility \
-                     modifier -- remove `pub` (declare a `struct` instead if `{}` \
-                     should stay private)",
-                    field.name, field.name
-                ),
-                &modifier,
-            ));
-        }
-        for field in &mut fields {
-            field.visibility = Visibility::Public;
-        }
-    }
     let scope = row_binders::Scope::of(&generics);
     row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
     row_binders::lower_fields(&scope, &mut fields)?;
     Ok(StructDecl {
         visibility,
-        kind,
         name,
         generics,
         clauses,
@@ -4520,6 +4483,43 @@ fn row_uses_of<'i>(
         }
     }
     uses
+}
+
+/// RFC-0243 (records legality-1): `record X { … }` is not a declaration form. The error asks for a
+/// struct with every field public, and a row binder for each `record`-kinded parameter.
+fn retired_record_declaration(pair: pest::iterators::Pair<Rule>, filename: &str) -> MetelError {
+    let span = Span::of(&pair, filename);
+    let mut name = String::new();
+    let mut row_params = vec![];
+    for p in pair.into_inner() {
+        match p.as_rule() {
+            Rule::ident if name.is_empty() => name = p.as_str().to_string(),
+            Rule::generic_params => {
+                for param in p.into_inner() {
+                    let mut it = param.into_inner();
+                    if let (Some(kw), Some(ident)) = (it.next(), it.next())
+                        && matches!(kw.as_rule(), Rule::record_kw | Rule::row_kw)
+                    {
+                        row_params.push(format!("`<..{}>`", ident.as_str()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let params = if row_params.is_empty() {
+        String::new()
+    } else {
+        format!(", with {} for its row parameters", row_params.join(", "))
+    };
+    MetelError::parse(
+        ParseErrorCode::P0001,
+        format!(
+            "the `record` declaration is retired: declare `struct {name} {{ pub … }}` with every \
+             field public{params}; a struct meets row bounds through its public fields"
+        ),
+        &span,
+    )
 }
 
 /// RFC-0254: `record T` (and the older `row R`) as a generic parameter kind is retired.

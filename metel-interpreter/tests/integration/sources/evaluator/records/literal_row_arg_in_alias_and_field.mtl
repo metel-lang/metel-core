@@ -1,8 +1,8 @@
 // metel-core#1473 (RFC-0180): a literal row is an ordinary type argument inside an alias body
 // and in a record field's type.
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 type WithHost<R> := Req<..{ .host: String, ..R }>;
-record Wrapped<R> { inner: Req<..{ .id: i64, ..R }> }
+struct Wrapped<R> { pub inner: Req<..{ .id: i64, ..R }> }
 
 fun add<..R: !{ .host }>(r: Req<R>, h: String) -> WithHost<R> {
     Req(data = .{ .host = h, ..r.data })

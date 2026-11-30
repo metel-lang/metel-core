@@ -6,7 +6,7 @@ fun main() {
     let f := [s] || -> String { s.v };
     assert(f() == "a");
 
-    record Box<T> { x: T }
+    struct Box<T> { pub x: T }
     let mk := || -> Box<i64> { Box(x = 3) };
     let b := mk();
     assert(b.x == 3);

@@ -1,1 +1,1 @@
-pub record Packet<R> { data: .{ ..R } }
+pub struct Packet<R> { pub data: .{ ..R } }

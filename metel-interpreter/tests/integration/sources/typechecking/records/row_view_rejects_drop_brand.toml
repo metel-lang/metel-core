@@ -1,8 +1,8 @@
 [options]
-error = ["T0036"]
-spec = ["spec.types.generics.open-rows.legality-1"]
+error = ["T0012"]
+spec = ["spec.types.generics.open-rows.legality-7"]
 
 [expect]
 status = "typecheck_error"
-code = "T0036"
-contains = "record implementing `Drop`"
+code = "T0012"
+contains = "it implements `Drop`"

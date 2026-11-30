@@ -5,8 +5,8 @@
 
 use super::conversions::type_expr_to_infer_with_generics;
 use crate::data::ast::{
-    AspectMethod, AssocTypeDecl, EnumDecl, ReceiverKind, RowBound, Span, StructDecl, StructKind,
-    TypeExpr, Visibility,
+    AspectMethod, AssocTypeDecl, EnumDecl, ReceiverKind, RowBound, Span, StructDecl, TypeExpr,
+    Visibility,
 };
 use crate::data::error::MetelError;
 use crate::data::types::{
@@ -1496,10 +1496,9 @@ fn partial_move_mismatch_message(
             row(f1),
             row(f2)
         )),
-        // metel-core#1445: an anonymous record with exactly the fields of a branded
-        // residual is what a record rest pattern (`..rest`) binds -- the spec says the
-        // remainder loses the nominal brand -- so it never unifies with `T.{ .. }`.
-        // Say why, and how to keep the brand, instead of a bare structural mismatch.
+        // metel-core#1445; RFC-0243 (metel-core#2138): a residual and an anonymous record with the
+        // same fields never unify. The rest of a struct pattern (`..rest`) keeps the brand, and only
+        // an owned spread converts. Say so instead of a bare structural mismatch.
         (InferType::Residual { brand, fields, .. }, InferType::Record(record))
         | (InferType::Record(record), InferType::Residual { brand, fields, .. })
             if fields.len() == record.len()
@@ -1513,9 +1512,8 @@ fn partial_move_mismatch_message(
                 format!("{brand}.{{ {} }}", row(fields))
             };
             Some(format!(
-                "an anonymous record is not `{shape}`: a record rest pattern (`..rest`) \
-                 drops the nominal brand of what it destructures; move the fields out one at a \
-                 time (`let v := value.field;`) to keep the branded residual"
+                "`{shape}` is not an anonymous record: a residual keeps its brand, as the rest of a \
+                 struct pattern (`..rest`) does; convert it with an owned spread, `.{{ ..value }}`"
             ))
         }
         // No record-specific message: a narrowed anonymous record is just a
@@ -1794,31 +1792,7 @@ fn apply_constraint_with_coercion(
     let lhs = registry.resolve_row_views(module, &subst.apply(&constraint.lhs));
     let rhs = registry.resolve_row_views(module, &subst.apply(&constraint.rhs));
     let attempt = if constraint.found_then_expected {
-        if matches!(
-            (&lhs, &rhs),
-            (
-                InferType::Named(..),
-                InferType::Record(_) | InferType::RowView(_)
-            )
-        ) && registry.is_record_kinded(module, &lhs)
-            && let Some(fields) = registry.row_condition_fields(module, &lhs)
-            && let Ok(s) = match &rhs {
-                InferType::RowView(source) => unify(source, &InferType::Record(fields)),
-                _ => unify(&InferType::Record(fields), &rhs),
-            }
-        {
-            if registry.infer_type_satisfies_aspect(module, &lhs, "Drop", &AspectAssumptions::new())
-            {
-                return Err(MetelError::type_error(
-                    crate::data::error::TypeErrorCode::T0036,
-                    "cannot convert a record implementing `Drop` to an anonymous row",
-                    &constraint.span,
-                ));
-            }
-            Ok(s)
-        } else {
-            unify_expected(&lhs, &rhs)
-        }
+        unify_expected(&lhs, &rhs)
     } else {
         unify(&lhs, &rhs)
     };
@@ -3108,9 +3082,6 @@ pub type ArrayMethodSchemeVariant = (TypeScheme, Vec<TypeVar>, Option<String>);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VisibleTypeKind {
     Struct,
-    /// RFC-0120: a `struct` whose declaration keyword was `record` -- its row is
-    /// structurally visible (row bounds; row-conditional impls, RFC-0121).
-    Record,
     Enum,
 }
 
@@ -3250,11 +3221,6 @@ pub struct TypeDefinitionRegistry {
     /// [`resolve_type_position_id`](Self::resolve_type_position_id), the same
     /// shadowing-aware lookup `impl_aspect_env` already uses.
     struct_env: HashMap<SymbolId, Vec<FieldEntry>>,
-    /// RFC-0120: struct `SymbolId`s declared `record` rather than `struct` --
-    /// their row is structurally visible to row bounds and (RFC-0121, not yet
-    /// implemented) row-conditional impl resolution. A plain `struct`'s id is
-    /// simply absent here, at any row width (RFC-0137 §3's eligibility rule).
-    record_structs: HashSet<SymbolId>,
     /// struct `SymbolId` → declaring module path.
     struct_decl_modules: HashMap<SymbolId, Vec<String>>,
     /// struct/enum `SymbolId` → its declared short name, for the reverse
@@ -3462,7 +3428,6 @@ pub struct TypeDefinitionRegistry {
     /// and certify an unrestricted target rather than a concrete specialization.
     unconditional_ownership_impls: HashSet<(SymbolId, SymbolId)>,
     uncertain_ownership_impls: HashSet<(Option<SymbolId>, SymbolId)>,
-    uncertain_record_ownership_impls: HashSet<SymbolId>,
     ownership_rules: HashMap<(SymbolId, SymbolId), Vec<Option<ownership_rules::OwnershipRule>>>,
     /// RFC-0036 §2.2/§3.1: per-conditional-impl bound metadata.
     /// Key: `(target_type_id, aspect_name)`. Value: Vec of `(pos_bounds, neg_bounds)`
@@ -3835,12 +3800,11 @@ impl TypeDefinitionRegistry {
         current_module: &[String],
         type_name: &str,
     ) -> Option<VisibleTypeKind> {
-        if let Some(id) = self.resolve_struct_id_from_projection(current_module, type_name) {
-            return Some(if self.record_structs.contains(&id) {
-                VisibleTypeKind::Record
-            } else {
-                VisibleTypeKind::Struct
-            });
+        if self
+            .resolve_struct_id_from_projection(current_module, type_name)
+            .is_some()
+        {
+            return Some(VisibleTypeKind::Struct);
         }
         if self.resolve_enum_id(current_module, type_name).is_some() {
             return Some(VisibleTypeKind::Enum);
@@ -3856,11 +3820,7 @@ impl TypeDefinitionRegistry {
     /// to the block-local bare-name index after the declaring block has closed.
     pub(crate) fn visible_type_kind_by_id(&self, id: SymbolId) -> Option<VisibleTypeKind> {
         if self.struct_env.contains_key(&id) {
-            return Some(if self.record_structs.contains(&id) {
-                VisibleTypeKind::Record
-            } else {
-                VisibleTypeKind::Struct
-            });
+            return Some(VisibleTypeKind::Struct);
         }
         self.enum_env
             .contains_key(&id)
@@ -3885,7 +3845,6 @@ impl TypeDefinitionRegistry {
     pub fn new() -> Self {
         Self {
             struct_env: HashMap::new(),
-            record_structs: HashSet::new(),
             struct_decl_modules: HashMap::new(),
             type_decl_names: HashMap::new(),
             type_decl_ids: HashMap::new(),
@@ -3934,7 +3893,6 @@ impl TypeDefinitionRegistry {
             impl_aspect_env: HashMap::new(),
             unconditional_ownership_impls: HashSet::new(),
             uncertain_ownership_impls: HashSet::new(),
-            uncertain_record_ownership_impls: HashSet::new(),
             ownership_rules: HashMap::new(),
             conditional_impl_bounds: HashMap::new(),
             bare_impl_bounds: HashMap::new(),
@@ -4100,12 +4058,8 @@ impl TypeDefinitionRegistry {
         fields: Vec<FieldEntry>,
         declaring_module: Vec<String>,
         visibility: Visibility,
-        is_record: bool,
     ) {
         self.struct_env.insert(owner, fields);
-        if is_record {
-            self.record_structs.insert(owner);
-        }
         self.struct_decl_modules.insert(owner, declaring_module);
         self.struct_visibility.insert(owner, visibility);
         let shadowed_decl = self.type_decl_ids.insert(name.clone(), owner);
@@ -4129,19 +4083,11 @@ impl TypeDefinitionRegistry {
         fields: Vec<FieldEntry>,
         declaring_module: Vec<String>,
         visibility: Visibility,
-        is_record: bool,
         decl_span: Span,
     ) -> SymbolId {
         let owner = self.fresh_local_type_id();
         self.local_type_decl_spans.insert(owner, decl_span);
-        self.register_struct_fields(
-            owner,
-            name.clone(),
-            fields,
-            declaring_module,
-            visibility,
-            is_record,
-        );
+        self.register_struct_fields(owner, name.clone(), fields, declaring_module, visibility);
         let shadowed_local = self.local_type_decl_ids.insert(name.clone(), owner);
         if let Some(entry) = self
             .struct_scope_stack
@@ -4769,23 +4715,16 @@ impl TypeDefinitionRegistry {
             .push((pos_bounds, neg_bounds));
     }
 
-    /// Whether `ty` is a type a record-target impl can apply to: an anonymous record, a
-    /// residual, or a nominal `record` (never a `struct`).
-    pub(crate) fn is_record_kinded(&self, current_module: &[String], ty: &InferType) -> bool {
-        match ty {
+    /// Whether `ty` is a type a record-target impl can apply to: an anonymous row. RFC-0243
+    /// (metel-core#2138): no nominal value, a struct or a residual of one, ever matches.
+    pub(crate) fn is_record_kinded(ty: &InferType) -> bool {
+        matches!(
+            ty,
             InferType::Record(_)
-            | InferType::RowView(_)
-            | InferType::Residual { .. }
-            | InferType::RowExtend { .. }
-            | InferType::Concrete(Type::SymbolicRow { .. }) => true,
-            InferType::Named(name, _, id) => matches!(
-                id.get()
-                    .and_then(|symbol| self.visible_type_kind_by_id(symbol))
-                    .or_else(|| self.visible_type_kind(current_module, name)),
-                Some(VisibleTypeKind::Record)
-            ),
-            _ => false,
-        }
+                | InferType::RowView(_)
+                | InferType::RowExtend { .. }
+                | InferType::Concrete(Type::SymbolicRow { .. })
+        )
     }
 
     pub fn register_symbolic_named_aspects(&mut self, name: String, aspects: HashSet<String>) {
@@ -4882,14 +4821,6 @@ impl TypeDefinitionRegistry {
             .push(target_args);
     }
 
-    /// Whether the nominal type named `brand` is declared as a `record`.
-    pub(crate) fn brand_is_record(&self, current_module: &[String], brand: &str) -> bool {
-        matches!(
-            self.visible_type_kind(current_module, brand),
-            Some(VisibleTypeKind::Record)
-        )
-    }
-
     /// Whether the declaration of the nominal type `brand` grants `Copy` (derived, by `copy`, or conditionally for a
     /// generic type), whatever its arguments: the condition RFC-0211 rule 1 reads before looking at the fields.
     fn brand_grants_copy(&self, current_module: &[String], brand: &str) -> bool {
@@ -4916,11 +4847,7 @@ impl TypeDefinitionRegistry {
         aspect_name: &str,
         assumptions: &AspectAssumptions,
     ) -> Option<bool> {
-        if aspect_name == "Send"
-            || aspect_name == "Sync"
-            || aspect_name == "Drop"
-            || self.brand_is_record(current_module, brand)
-        {
+        if aspect_name == "Send" || aspect_name == "Sync" || aspect_name == "Drop" {
             return None;
         }
         let copy = self.implicit_aspect_name();
@@ -5337,9 +5264,6 @@ impl TypeDefinitionRegistry {
                     .then(Vec::new);
                 };
                 let fields = self.row_condition_fields(current_module, source)?;
-                if self.record_structs.contains(&id) {
-                    return Some(fields);
-                }
                 let public: Vec<&str> = self
                     .struct_fields_by_id(id)?
                     .iter()
@@ -5439,14 +5363,6 @@ impl TypeDefinitionRegistry {
         )
     }
 
-    /// Whether `identity` names a `record`, a nominal type whose aspects a row impl can also grant (RFC-0123).
-    #[must_use]
-    pub fn is_record_struct(&self, identity: &crate::data::types::NominalId) -> bool {
-        identity
-            .get()
-            .is_some_and(|id| self.record_structs.contains(&id))
-    }
-
     /// Retain argument-independent nominal ownership facts. Conditional
     /// candidates and negative overrides require a separate proof artifact;
     /// absence of a proof must not become a proof of absence.
@@ -5463,11 +5379,8 @@ impl TypeDefinitionRegistry {
             .uncertain_ownership_impls
             .contains(&(Some(id), aspect_id))
             || self.uncertain_ownership_impls.contains(&(None, aspect_id))
-            || (self.record_structs.contains(&id)
-                && self.uncertain_record_ownership_impls.contains(&aspect_id))
             || self.bare_impl_bounds.contains_key(aspect)
             || self.bare_neg_impl_bounds.contains_key(aspect)
-            || (self.record_structs.contains(&id) && self.record_impl_bounds.contains_key(aspect))
             || self.conditional_impl_bounds.contains_key(&key)
             || self.neg_conditional_impl_bounds.contains_key(&key)
             || self.neg_impl_env.contains_key(&key)
@@ -5509,10 +5422,6 @@ impl TypeDefinitionRegistry {
                 } else {
                     self.resolve_type_id(module, name)
                 }
-            }
-            TypeExpr::Record(_) | TypeExpr::OpenRecord(_, _) => {
-                self.uncertain_record_ownership_impls.insert(aspect_id);
-                return;
             }
             _ => return,
         };
@@ -5730,8 +5639,7 @@ impl TypeDefinitionRegistry {
         {
             return answer;
         }
-        if self.is_record_kinded(current_module, ty)
-            && !matches!(ty, InferType::Residual { brand, .. } if !self.brand_is_record(current_module, brand))
+        if Self::is_record_kinded(ty)
             && let Some(entries) = self.record_impl_bounds.get(aspect_name)
         {
             for (pos_bounds, neg_bounds) in entries {
@@ -6542,10 +6450,9 @@ impl TypeDefinitionRegistry {
         method_name: &str,
         receiver: &InferType,
     ) -> Option<&ArrayMethodSchemeVariant> {
-        // a `struct` is never a record receiver; a nominal `record` is
-        if !self.is_record_kinded(current_module, receiver)
-            && matches!(receiver, InferType::Named(..))
-        {
+        // RFC-0243 (metel-core#2138): a nominal value, a struct or a residual of one, is never a
+        // record receiver.
+        if matches!(receiver, InferType::Named(..) | InferType::Residual { .. }) {
             return None;
         }
         self.record_method_scheme_variants_for(method_name)
@@ -7154,8 +7061,6 @@ impl TypeDefinitionRegistry {
         // impl lookup just as the field table is. Imported nominal records must
         // remain eligible for record-target impls (including std::core's
         // field-wise Clone blanket impl).
-        self.record_structs
-            .extend(other.record_structs.iter().copied());
         for (k, v) in &other.struct_decl_modules {
             self.struct_decl_modules
                 .entry(*k)
@@ -7381,8 +7286,6 @@ impl TypeDefinitionRegistry {
             .extend(other.unconditional_ownership_impls.iter().copied());
         self.uncertain_ownership_impls
             .extend(other.uncertain_ownership_impls.iter().copied());
-        self.uncertain_record_ownership_impls
-            .extend(other.uncertain_record_ownership_impls.iter().copied());
         for (key, rules) in &other.ownership_rules {
             self.ownership_rules
                 .entry(*key)
@@ -7978,7 +7881,6 @@ impl InferContext {
             fields,
             self.current_module_path.clone(),
             sd.visibility.clone(),
-            sd.kind == StructKind::Record,
             sd.span.clone(),
         );
         self.registry
@@ -10442,7 +10344,6 @@ mod registry_identity_tests {
             vec![field("retries")],
             vec!["alpha".to_string()],
             Visibility::Public,
-            false,
         );
         reg.register_struct_fields(
             beta,
@@ -10450,7 +10351,6 @@ mod registry_identity_tests {
             vec![field("timeout")],
             vec!["beta".to_string()],
             Visibility::Public,
-            false,
         );
 
         let alpha_fields = reg.struct_fields_by_id(alpha).expect("alpha Config");
@@ -10474,7 +10374,6 @@ mod registry_identity_tests {
         name: &str,
         decl_at: usize,
         fields: &[&str],
-        is_record: bool,
     ) {
         let fields = fields
             .iter()
@@ -10489,7 +10388,6 @@ mod registry_identity_tests {
             fields,
             vec!["m".to_string()],
             Visibility::Public,
-            is_record,
             at(decl_at),
         );
     }
@@ -10499,8 +10397,8 @@ mod registry_identity_tests {
     #[test]
     fn an_archived_local_type_is_found_by_where_it_was_declared() {
         let mut reg = TypeDefinitionRegistry::new();
-        register_local(&mut reg, "P", 10, &["x"], true);
-        register_local(&mut reg, "P", 20, &["x"], true);
+        register_local(&mut reg, "P", 10, &["x"]);
+        register_local(&mut reg, "P", 20, &["x"]);
         let (first, second) = match reg.archived_local_type_ids("P") {
             [first, second] => (*first, *second),
             other => panic!("expected two archived types, got {other:?}"),
@@ -10530,8 +10428,8 @@ mod registry_identity_tests {
         // The case #1553's field-span lookup could not decide: nothing to compare but the type itself,
         // and a record with no fields is `Copy` while a struct with none is not.
         let mut reg = TypeDefinitionRegistry::new();
-        register_local(&mut reg, "E", 10, &[], true);
-        register_local(&mut reg, "E", 20, &[], false);
+        register_local(&mut reg, "E", 10, &[]);
+        register_local(&mut reg, "E", 20, &[]);
         let (record, strukt) = match reg.archived_local_type_ids("E") {
             [first, second] => (*first, *second),
             other => panic!("expected two archived types, got {other:?}"),
@@ -10552,8 +10450,8 @@ mod registry_identity_tests {
         // The same declaration registered again (a second pass over a body) matches both entries, so
         // neither is chosen and construction falls back to name and field names.
         let mut reg = TypeDefinitionRegistry::new();
-        register_local(&mut reg, "P", 10, &["x"], true);
-        register_local(&mut reg, "P", 10, &["x"], true);
+        register_local(&mut reg, "P", 10, &["x"]);
+        register_local(&mut reg, "P", 10, &["x"]);
         assert_eq!(reg.archived_local_type_id_declared_at("P", &at(10)), None);
     }
 
@@ -10562,10 +10460,10 @@ mod registry_identity_tests {
     fn closing_a_scope_restores_the_type_it_shadowed() {
         let mut reg = TypeDefinitionRegistry::new();
         reg.push_struct_scope();
-        register_local(&mut reg, "P", 10, &["x"], false);
+        register_local(&mut reg, "P", 10, &["x"]);
         let outer = reg.type_id_for_decl_name("P").unwrap();
         reg.push_struct_scope();
-        register_local(&mut reg, "P", 20, &["y"], false);
+        register_local(&mut reg, "P", 20, &["y"]);
         let inner = reg.type_id_for_decl_name("P").unwrap();
         assert_ne!(inner, outer);
         reg.pop_struct_scope();
@@ -10578,11 +10476,11 @@ mod registry_identity_tests {
     fn a_name_declared_twice_in_one_scope_unwinds_to_the_enclosing_scope() {
         let mut reg = TypeDefinitionRegistry::new();
         reg.push_struct_scope();
-        register_local(&mut reg, "P", 10, &["x"], false);
+        register_local(&mut reg, "P", 10, &["x"]);
         let outer = reg.type_id_for_decl_name("P").unwrap();
         reg.push_struct_scope();
-        register_local(&mut reg, "P", 20, &["y"], false);
-        register_local(&mut reg, "P", 30, &["z"], false);
+        register_local(&mut reg, "P", 20, &["y"]);
+        register_local(&mut reg, "P", 30, &["z"]);
         reg.pop_struct_scope();
         assert_eq!(reg.type_id_for_decl_name("P"), Some(outer));
     }
@@ -10609,7 +10507,6 @@ mod registry_identity_tests {
             vec![field("pad"), field("fd")],
             vec!["a".to_string()],
             Visibility::Public,
-            true,
             Span::new(0, 1, "decl.mtl"),
         );
 
@@ -10620,7 +10517,6 @@ mod registry_identity_tests {
             vec![field("name"), field("fd")],
             vec!["b".to_string()],
             Visibility::Public,
-            true,
             Span::new(0, 1, "decl.mtl"),
         );
 
@@ -10631,7 +10527,6 @@ mod registry_identity_tests {
             vec![field("label"), field("fd")],
             vec!["c".to_string()],
             Visibility::Public,
-            true,
             Span::new(0, 1, "decl.mtl"),
         );
 
@@ -10663,7 +10558,6 @@ mod registry_identity_tests {
             vec![field("retries")],
             vec!["alpha".to_string()],
             Visibility::Public,
-            false,
         );
 
         let mut reg = TypeDefinitionRegistry::new();
@@ -10673,7 +10567,6 @@ mod registry_identity_tests {
             vec![field("timeout")],
             vec!["beta".to_string()],
             Visibility::Public,
-            false,
         );
         reg.merge_from(&base);
 
@@ -10697,7 +10590,6 @@ mod registry_identity_tests {
             vec![field("x")],
             vec!["m".to_string()],
             Visibility::Private,
-            false,
             Span::new(0, 1, "decl.mtl"),
         );
         // Reachable by bare name inside the scope, via the strict resolver.

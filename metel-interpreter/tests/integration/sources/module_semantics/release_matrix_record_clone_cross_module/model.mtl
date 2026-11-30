@@ -1,1 +1,1 @@
-pub record Packet { id: i64, name: String }
+pub struct Packet derives Clone { pub id: i64, pub name: String }

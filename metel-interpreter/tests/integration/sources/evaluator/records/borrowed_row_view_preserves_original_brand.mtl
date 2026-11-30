@@ -1,17 +1,16 @@
-record P { x: String }
-
+// RFC-0243 (metel-core#2138): a borrowed row view takes anonymous records only, so a struct with
+// a destructor is read through a bounded `&T` instead. Reading through it leaves the value, its
+// brand and its destructor in place.
+struct P { pub x: String }
 extend P {
     fun brand(&self) -> i64 { 7 }
 }
-
 extend P: Drop {
     fun drop(&var self) { }
 }
-
-fun read<..R>(p: &.{ .x: String, R }) -> i64 {
+fun read<T: .{ .x: String, .. }>(p: &T) -> i64 {
     p.x.len() as i64
 }
-
 fun main() {
     let p := P(x = "Ada".to_string());
     assert(read(&p) == 3);

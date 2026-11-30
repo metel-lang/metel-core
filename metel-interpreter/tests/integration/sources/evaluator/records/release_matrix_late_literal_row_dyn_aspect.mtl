@@ -4,7 +4,7 @@ aspect Named {
     fun name(&self) -> String;
 }
 
-record Req<R> { data: .{ ..R } }
+struct Req<R> { pub data: .{ ..R } }
 
 extend<..R: .{ .host: String, .. }> Req<R>: Named {
     fun name(&self) -> String { self.data.host.clone() }

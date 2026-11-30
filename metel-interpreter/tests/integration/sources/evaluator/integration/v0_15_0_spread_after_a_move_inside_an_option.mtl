@@ -1,5 +1,5 @@
 // #1459 x Option: a record is spread after a field moved out, and the rest travels in an Option.
-record Item { name: String, qty: i64 }
+struct Item { pub name: String, pub qty: i64 }
 fun main() {
     let item := Item(name = "a", qty = 2);
     let n := item.name;

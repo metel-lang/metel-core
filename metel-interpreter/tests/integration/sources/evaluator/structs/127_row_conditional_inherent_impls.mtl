@@ -4,7 +4,7 @@
 // only for a receiver whose row satisfies it. Disjoint conditions may reuse a
 // method name; dispatch follows the receiver's own row.
 
-record Session<R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 
 extend<..R: .{ .token: String, .. }> Session<R> {
     fun with_token(self) -> i64 { self.id }

@@ -1,6 +1,6 @@
+// std's `Display` for an anonymous record holds only when every field is `Display`.
 struct Opaque { v: i64 }
-record Wrap { o: Opaque }
 fun main() {
-    let w := Wrap(o = Opaque(v = 1));
+    let w := .{ .o = Opaque(v = 1) };
     println("${w}"); // ERROR[T0012]
 }

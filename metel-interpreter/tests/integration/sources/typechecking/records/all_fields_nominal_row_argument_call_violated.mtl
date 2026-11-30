@@ -1,4 +1,4 @@
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 fun count<..R>(p: &Packet<R>) -> i64 where R: Copy { 1 }
 fun main() {
     let p := Packet(data = .{ .a = "s".to_string() });

@@ -1,4 +1,4 @@
-record Session<R> { data: .{ ..R } }
+struct Session<R> { pub data: .{ ..R } }
 extend<..R: !{ .token }> Session<R> {
     fun cleared(&self) -> i64 { 2 }
 }

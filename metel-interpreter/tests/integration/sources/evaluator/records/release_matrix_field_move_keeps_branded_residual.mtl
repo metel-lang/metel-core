@@ -1,4 +1,4 @@
-record Tok { value: String, id: i64, n: i64 }
+struct Tok { pub value: String, pub id: i64, pub n: i64 }
 fun take(t: Tok.{ .id, .n }) -> i64 { t.id + t.n }
 fun main() {
     let t := Tok(value = "x".to_string(), id = 1, n = 2);

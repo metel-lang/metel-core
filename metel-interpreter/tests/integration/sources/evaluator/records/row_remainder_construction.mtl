@@ -20,9 +20,9 @@ fun copy_row(r: &.{ .x: i64, .y: i64 }) -> .{ .x: i64, .y: i64 } {
     .{ ..r }
 }
 
-record PublicPair {
-    id: i64,
-    extra: i64,
+struct PublicPair {
+    pub id: i64,
+    pub extra: i64,
 }
 
 fun nominal_remainder(pair: PublicPair) -> i64 {

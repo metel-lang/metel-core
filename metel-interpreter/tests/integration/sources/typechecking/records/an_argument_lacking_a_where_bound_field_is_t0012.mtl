@@ -1,4 +1,4 @@
-record Builder<R> { name: String, data: .{ ..R } }
+struct Builder<R> { pub name: String, pub data: .{ ..R } }
 
 fun auth_of<..R>(b: Builder<R>) -> String where R = .{ .auth: String, .. } {
     b.data.auth

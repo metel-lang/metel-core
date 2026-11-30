@@ -5,7 +5,9 @@ extend Num: Show { fun show(&self) -> String { "num".to_string() } }
 fun show_all<T: Show>(xs: [T]) -> i64 { var n := 0; for (x in xs) { if (x.show().len() > 0) { n = n + 1; } } n }
 fun describe(d: &dyn Show) -> String { d.show() }
 fun pick<T: Copy>(o: Option<T>, d: T) -> T { match (o) { Option::Some { value } => value, None => d } }
-record Pt { x: i64, y: i64 }
+// A struct's `Clone` is derived and its `Display` written by hand (RFC-0243, metel-core#2138).
+struct Pt derives Clone { pub x: i64, pub y: i64 }
+extend Pt: Display { fun to_string(&self) -> String { "Pt { x: ${self.x}, y: ${self.y} }" } }
 fun main() {
     assert(show_all([Num(v = 1), Num(v = 2)]) == 2);
     assert(describe(&Num(v = 3)) == "num");

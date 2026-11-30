@@ -1,5 +1,5 @@
 enum Shape { Circle { r: i64, tag: String }, Square { s: i64, tag: String } }
-record Item { id: i64, shape: [i64; 2] }
+struct Item { pub id: i64, pub shape: [i64; 2] }
 fun area(s: Shape) -> i64 {
     match (s) {
         Shape::Circle { r, tag } => r * 3 + tag.len(),

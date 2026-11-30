@@ -1,12 +1,13 @@
 // RP x DY, RP x CO, ER x PM, ER x CO, AR x OW, AR x GA
 aspect Name { fun name(&self) -> String; }
-record User { id: i64, name: String, tags: [String; 2] }
+struct User { pub id: i64, pub name: String, pub tags: [String; 2] }
 extend<..R: .{ .name: String, .. }> .{ R }: Name { fun name(&self) -> String { self.name.clone() } }
 fun first<T: Copy>(xs: [T; 2]) -> T { xs[0] }
 fun main() {
     let u := User(id = 1, name = "ann", tags = ["a", "b"]);
     let .{ .id, ..rest } := u;
-    let d: &dyn Name := &rest;
+    let row := .{ ..rest };
+    let d: &dyn Name := &row;
     assert(d.name() == "ann");
     assert(id == 1);
     let users := [User(id = 2, name = "b", tags = ["x", "y"]), User(id = 3, name = "c", tags = ["p", "q"])];
@@ -20,5 +21,5 @@ fun main() {
     assert(name == "d");
     assert(first([5, 6]) == 5);
     let .{ .id: _, .name: _, .tags: _, ..empty } := User(id = 5, name = "e", tags = ["u", "v"]);
-    let _e: .{} := empty;
+    let _e: .{} := .{ ..empty };
 }

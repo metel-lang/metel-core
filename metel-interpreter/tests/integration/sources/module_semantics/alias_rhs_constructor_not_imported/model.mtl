@@ -1,2 +1,2 @@
-pub record Packet<R> { id: i64, data: .{ ..R } }
+pub struct Packet<R> { pub id: i64, pub data: .{ ..R } }
 pub type EmptyPacket := Packet<.{}>;

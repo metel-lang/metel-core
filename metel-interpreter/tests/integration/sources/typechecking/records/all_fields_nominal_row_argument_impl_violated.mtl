@@ -1,5 +1,5 @@
 aspect Mark { fun mark(&self) -> i64; }
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 extend<..R> Packet<R>: Mark where R: Copy { fun mark(&self) -> i64 { 1 } }
 fun main() {
     let p := Packet(data = .{ .a = "s".to_string() });

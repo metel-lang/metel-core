@@ -2,7 +2,7 @@
 // fixed for it, so the value stored has the field's, element's or variant field's own type. Floats
 // (`f32`), tuple elements, nested arrays and `Result` payloads follow the same path as `u8`.
 enum Shape { Dot { n: u8, w: f32 } }
-record Px { f: f32 }
+struct Px { pub f: f32 }
 
 fun main() {
     var s := Px(f = 0.5);

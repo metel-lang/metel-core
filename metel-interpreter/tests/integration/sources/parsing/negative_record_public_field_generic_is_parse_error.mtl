@@ -1,6 +1,0 @@
-// The rule applies to a generic record too, whatever the field's type (metel-core#1440).
-record Box<R> {
-    pub data: .{ ..R },
-}
-
-fun main() {}

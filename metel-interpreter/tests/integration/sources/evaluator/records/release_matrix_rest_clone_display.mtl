@@ -1,22 +1,24 @@
-record Item { id: i64, name: String, tags: [String; 2] }
-record Token { value: String }
+// The rest of a struct pattern is a residual (RFC-0243, metel-core#2138). Its owned spread is an
+// anonymous record, which std's row impls clone and print field by field.
+struct Item { pub id: i64, pub name: String, pub tags: [String; 2] }
+struct Token { pub value: String }
 fun clone_rest() {
     let it := Item(id = 1, name = "n", tags = ["a", "b"]);
     let .{ .id, ..rest } := it;
     assert(id == 1);
-    let c := rest.clone();
+    let row := .{ ..rest };
+    let c := row.clone();
     assert("${c}" == ".{ .name: n, .tags: [a, b] }");
-    assert(c.name == rest.name);
+    assert(c.name == row.name);
 }
-
 fun clone_empty() {
     let t := Token(value = "x");
     let .{ .value: _, ..rest } := t;
-    let c := rest.clone();
+    let row := .{ ..rest };
+    let c := row.clone();
     assert("${c}" == "()");
-    assert("${rest}" == "()");
+    assert("${row}" == "()");
 }
-
 fun main() {
     clone_rest();
     clone_empty();

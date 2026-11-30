@@ -1232,9 +1232,7 @@ pub(super) fn construct_expr(
             // so the clone is the copy the runtime performs. Inference has already rejected any other case.
             if method == "clone"
                 && args.is_empty()
-                && let residual @ Type::Residual { brand, .. } =
-                    peel_type_references(typed_receiver.ty())
-                && !ctx.registry.brand_is_record(ctx.current_module, brand)
+                && let residual @ Type::Residual { .. } = peel_type_references(typed_receiver.ty())
             {
                 let ty = residual.clone();
                 return Ok(TypedExpr::MethodCall {

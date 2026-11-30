@@ -4,7 +4,7 @@
 // equation the method's result row is derived from the receiver's. The
 // derived and reverse-extension bodies are executed, including an empty tail.
 
-record Session<R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 
 extend<..R> Session<R> {
     fun ident(self) -> i64 { self.id }
@@ -47,7 +47,10 @@ fun main() {
     let r := s3.authenticate();
     assert(r.data.extra == 2);
     assert(r.id == 7);
-    let annotated: Session<.{ .extra: i64 }> := bare.with_token("new").authenticate();
+    // A struct is not `Copy` unless declared so (RFC-0243, metel-core#2138): `ident` consumed
+    // `bare`, so a fresh session takes the next call.
+    let bare2: Session<.{ .extra: i64 }> := Session(id = 3, data = .{ .extra = 1 });
+    let annotated: Session<.{ .extra: i64 }> := bare2.with_token("new").authenticate();
     assert(annotated.id == 3);
     assert(annotated.data.extra == 1);
     let empty: Session<.{}> := Session(id = 9, data = .{});

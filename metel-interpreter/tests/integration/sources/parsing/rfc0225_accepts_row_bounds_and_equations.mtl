@@ -1,5 +1,5 @@
 // RFC-0225: positive and mixed row bounds, a whole-row negative bound `!{ ... }`, and a row equation.
-record Packet<R> { data: .{ ..R } }
+struct Packet<R> { pub data: .{ ..R } }
 fun positive<R: .{ .x: i64, .. }>(r: R) -> i64 { r.x }
 fun mixed<R: .{ .x: i64, !.token, .. }>(r: R) -> i64 { r.x }
 fun whole_row_negative<R: !{ .token }>(r: R) -> i64 { 1 }

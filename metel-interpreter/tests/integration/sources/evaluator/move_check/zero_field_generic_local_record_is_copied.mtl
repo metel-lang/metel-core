@@ -1,7 +1,8 @@
 // metel-core#1617 (v0.14.1 integration session): a generic block-local record with no fields is Copy whatever its argument (#1555 x #1556).
 
+// Since RFC-0243 (metel-core#2138) a struct's `Copy` is declared, `copy struct`, not taken from a row impl.
 fun a() -> i64 {
-    record Marker<T> {}
+    copy struct Marker<T> {}
     let m: Marker<i64> := Marker();
     let n := m;
     let o := m;

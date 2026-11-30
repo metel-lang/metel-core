@@ -1,6 +1,7 @@
-// #1350: records receive field-wise Clone when every field is Clone.
-record Inner { value: i64 }
-record Outer { name: String, inner: Inner, values: [i64] }
+// #1350: a struct derives field-wise Clone when every field is Clone (`derives Clone`, which
+// replaces the row impl a `record` matched, RFC-0243); an anonymous record still gets it.
+struct Inner derives Clone { pub value: i64 }
+struct Outer derives Clone { pub name: String, pub inner: Inner, pub values: [i64] }
 struct Custom { value: i64 }
 
 extend Custom: Clone {

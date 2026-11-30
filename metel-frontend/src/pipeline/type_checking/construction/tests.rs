@@ -1149,7 +1149,7 @@ fn an_annotation_naming_a_block_local_type_carries_its_declaration() {
     let typed = typecheck_source(
         "local_identity/main.mtl",
         "fun main() {
-            record Box<T> { v: T }
+            struct Box<T> { v: T }
             enum Mode { A, B }
             struct Plain { x: i64 }
             let b: Box<i64> := Box(v = 1);

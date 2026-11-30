@@ -1,9 +1,9 @@
-// metel-core#2056: a record pattern over a named record in a generic function is analysed (shape, field types, bound and
+// metel-core#2056: a record pattern over a struct in a generic function is analysed (shape, field types, bound and
 // discarded entries, the remainder), not given up on as I0011.
-record Pair { first: i64, second: i64 }
-record Wrap<U> { v: U, n: i64 }
+struct Pair { pub first: i64, pub second: i64 }
+struct Wrap<U> { pub v: U, pub n: i64 }
 struct Tag { n: i64 }
-record Holder { tag: Tag, other: i64 }
+struct Holder { pub tag: Tag, pub other: i64 }
 
 fun first<T>(p: Pair, unused: T) -> i64 {
     let .{ .first, .second: _ } := p;

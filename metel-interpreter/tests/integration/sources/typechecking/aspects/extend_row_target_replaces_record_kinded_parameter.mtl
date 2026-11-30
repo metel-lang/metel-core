@@ -1,15 +1,13 @@
-// metel-core#1241: the row-target spelling of the same blanket impl applies, to anonymous
-// records and nominal `record`s whose row carries the bound's fields.
+// metel-core#1241: the row-target spelling of a blanket impl applies to anonymous records whose
+// row carries the bound's fields. A struct reaches it as its owned spread (RFC-0243,
+// metel-core#2138).
 aspect A { fun f(self) -> i64; }
-
 extend<..R: .{ .x: f64, .. }> .{ R }: A {
     fun f(self) -> i64 { 1 }
 }
-
-record P { x: f64 }
-
+struct P { pub x: f64 }
 fun main() {
     assert(.{ .x = 1.0, .y = 2.0 }.f() == 1);
-    assert(P(x = 3.0).f() == 1);
+    assert(.{ ..P(x = 3.0) }.f() == 1);
     println("ok");
 }

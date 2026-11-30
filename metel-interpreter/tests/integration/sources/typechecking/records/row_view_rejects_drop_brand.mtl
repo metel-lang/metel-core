@@ -1,14 +1,10 @@
-// A row view transfers the fields and cannot bypass a branded destructor.
-record P { x: String }
-
+// RFC-0254 / RFC-0243 (metel-core#2138): converting a struct to its anonymous row cannot bypass
+// a branded destructor. An owned spread of a `Drop` type is rejected.
+struct P { pub x: String }
 extend P: Drop {
     fun drop(&var self) { }
 }
-
-fun row<R>(p: R) -> .{ ..R } { p }
-fun forward<R>(p: R) -> .{ ..R } { row(p) }
-
 fun main() {
     let p := P(x = "owned".to_string());
-    let _ := forward(p);
+    let _ := .{ ..p }; // ERROR
 }

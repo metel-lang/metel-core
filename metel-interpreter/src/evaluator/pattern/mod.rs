@@ -206,16 +206,19 @@ pub(super) fn match_pattern(
                     })
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect();
-                // The remainder is an anonymous record: a rest pattern drops the
-                // scrutinee's nominal brand (spec.expressions "Record rest patterns"),
-                // so it must not carry the brand's `type_id` or aspect dispatch on it
-                // would pick the nominal impl its static type no longer names (#1446).
+                // RFC-0243 (metel-core#2138): the rest of a struct keeps its brand, a residual
+                // of the struct's type, so it carries the brand's `type_id`; the rest of an
+                // anonymous record stays anonymous.
+                let type_id = match value {
+                    Value::Struct { type_id, .. } | Value::Record { type_id, .. } => *type_id,
+                    _ => None,
+                };
                 out.push((
                     name.clone(),
                     *local,
                     Value::Record {
                         fields: remainder,
-                        type_id: None,
+                        type_id,
                     },
                 ));
             }
