@@ -476,8 +476,8 @@ pub(super) fn infer_pattern(
             {
                 let record_fields = match &peeled {
                     InferType::Record(record_fields) => record_fields.clone(),
-                    InferType::Named(name, args, _) => {
-                        nominal_record_fields(name, args, pat_span, ctx)?
+                    InferType::Named(name, args, nominal) => {
+                        nominal_record_fields(name, args, nominal, pat_span, ctx)?
                     }
                     InferType::Residual {
                         brand,
@@ -633,7 +633,7 @@ pub(super) fn residual_pattern_fields(
     span: &Span,
     ctx: &InferContext,
 ) -> Result<Vec<(String, InferType)>, MetelError> {
-    nominal_record_fields(brand, args, span, ctx)?;
+    nominal_record_fields(brand, args, &crate::data::types::NominalId::NONE, span, ctx)?;
     Ok(fields.to_vec())
 }
 
@@ -652,8 +652,8 @@ fn collect_remainder_facts(
     let mut tail = None;
     let mut saw_decomposition = false;
     let mut current = match solved {
-        InferType::Named(name, args, _) => {
-            InferType::Record(nominal_record_fields(name, args, span, ctx)?)
+        InferType::Named(name, args, nominal) => {
+            InferType::Record(nominal_record_fields(name, args, nominal, span, ctx)?)
         }
         InferType::Residual {
             brand,
@@ -1005,18 +1005,24 @@ pub(super) fn hidden_remaining_field(
 pub(super) fn nominal_record_fields(
     name: &str,
     args: &[InferType],
+    nominal: &crate::data::types::NominalId,
     span: &Span,
     ctx: &InferContext,
 ) -> Result<Vec<(String, InferType)>, MetelError> {
-    use crate::pipeline::type_checking::type_engine::VisibleTypeKind;
-
     // RFC-0243 (metel-core#2138): a record pattern decomposes a struct where every one of its
     // fields is accessible, all of them inside the declaring module and the public ones elsewhere.
-    if !matches!(
-        ctx.registry()
-            .visible_type_kind(ctx.current_module_path(), name),
-        Some(VisibleTypeKind::Struct)
-    ) {
+    // The struct is found by the value's own identity first: its name need not be in scope here
+    // (a value returned from another module), and a block-local type is not found by name.
+    let registry = ctx.registry();
+    let id = nominal
+        .get()
+        .filter(|id| registry.struct_fields_by_id(*id).is_some())
+        .or_else(|| {
+            registry
+                .projection_struct_fields(ctx.current_module_path(), name)
+                .map(|(id, _, _)| id)
+        });
+    let Some((id, fields)) = id.and_then(|id| Some((id, registry.struct_fields_by_id(id)?))) else {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
             format!(
@@ -1024,17 +1030,9 @@ pub(super) fn nominal_record_fields(
             ),
             span,
         ));
-    }
-    let fields = ctx.get_struct_fields(name).ok_or_else(|| {
-        MetelError::type_error(
-            TypeErrorCode::T0012,
-            format!("cannot determine fields of struct `{name}`"),
-            span,
-        )
-    })?;
-    let home = ctx
-        .registry()
-        .struct_declaring_module(ctx.current_module_path(), name)
+    };
+    let home = registry
+        .struct_declaring_module_by_id(id)
         .is_none_or(|home| home.as_slice() == ctx.current_module_path());
     if !home
         && let Some(field) = fields
@@ -1050,8 +1048,8 @@ pub(super) fn nominal_record_fields(
             span,
         ));
     }
-    let params = ctx
-        .get_struct_type_params(name)
+    let params = registry
+        .struct_type_params_by_id(id)
         .cloned()
         .unwrap_or_default();
     let mut subst = super::Substitution::new();
@@ -1059,11 +1057,7 @@ pub(super) fn nominal_record_fields(
         subst.bind(*param, arg.clone());
     }
     let assumptions = ctx.current_aspect_assumptions();
-    let ty = InferType::Named(
-        name.to_string(),
-        args.to_vec(),
-        crate::data::types::NominalId::NONE,
-    );
+    let ty = InferType::Named(name.to_string(), args.to_vec(), nominal.clone());
     if ctx.registry().infer_type_satisfies_aspect(
         ctx.current_module_path(),
         &ty,

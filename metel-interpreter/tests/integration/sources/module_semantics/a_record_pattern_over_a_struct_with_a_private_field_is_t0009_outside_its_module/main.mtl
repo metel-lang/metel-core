@@ -1,0 +1,8 @@
+// RFC-0243 (metel-core#2138): a record pattern decomposes a struct only where every field is
+// accessible. Outside `Token`'s module its private `offset` makes the pattern an error, `..rest`
+// or not.
+import tok::token;
+
+fun main() {
+    let .{ .kind, ..rest } := token(); // ERROR[T0009]
+}

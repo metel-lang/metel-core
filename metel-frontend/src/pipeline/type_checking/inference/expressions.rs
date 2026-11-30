@@ -671,10 +671,16 @@ fn infer_expr_inner(
                     other => other,
                 };
                 let spread_ty = match spread_ty {
+                    // A struct, found by the value's own identity or by name (metel-core#2138: its
+                    // name need not be in scope, as for a value returned from another module).
                     InferType::Named(name, args, id)
-                        if ctx
-                            .registry()
-                            .visible_type_kind(ctx.current_module_path(), &name)
+                        if id
+                            .get()
+                            .and_then(|symbol| ctx.registry().visible_type_kind_by_id(symbol))
+                            .or_else(|| {
+                                ctx.registry()
+                                    .visible_type_kind(ctx.current_module_path(), &name)
+                            })
                             == Some(
                                 crate::pipeline::type_checking::type_engine::VisibleTypeKind::Struct,
                             ) =>
@@ -688,8 +694,8 @@ fn infer_expr_inner(
                             ctx,
                         )?)
                     }
-                    InferType::Named(name, args, _) => InferType::Record(
-                        super::patterns::nominal_record_fields(&name, &args, spread_span, ctx)?,
+                    InferType::Named(name, args, id) => InferType::Record(
+                        super::patterns::nominal_record_fields(&name, &args, &id, spread_span, ctx)?,
                     ),
                     // A `record` after some fields were moved out is its remaining fields, whose
                     // row is known: spreading it discards the brand like spreading the whole

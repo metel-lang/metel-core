@@ -1,7 +1,7 @@
 [options]
 move_check = true
 error = ["T0001"]
-spec = ["spec.expressions.record-rest-patterns.legality-1", "spec.ownership.narrowing.legality-4"]
+spec = ["spec.expressions.record-rest-patterns.legality-1", "spec.expressions.record-rest-patterns.legality-4", "spec.ownership.narrowing.legality-4"]
 
 [expect]
 status = "typecheck_error"
