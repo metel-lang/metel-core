@@ -649,6 +649,23 @@ fn infer_expr_inner(
                         spread_span,
                     ));
                 }
+                // RFC-0253 (open-rows legality-8): a value whose tail is opaque here, one anchored on
+                // a type with remaining fields this module cannot see, is never spread.
+                if let InferType::Var(tv) = peel_all_references(&solved_spread_ty)
+                    && let Some((brand, row)) = ctx.projection_tail_constraint_for_type_var(tv)
+                    && let Some(field) =
+                        super::patterns::hidden_remaining_field(&brand, &row, spread_span, ctx)
+                {
+                    return Err(MetelError::type_error(
+                        TypeErrorCode::T0009,
+                        format!(
+                            "cannot spread a value whose tail is opaque here: it binds `{brand}`'s \
+                             private field `{field}`; pass it on in another `{brand}.{{ … }}` \
+                             residual instead"
+                        ),
+                        spread_span,
+                    ));
+                }
                 let spread_ty = match solved_spread_ty {
                     InferType::Reference(inner) | InferType::MutReference(inner) => *inner,
                     other => other,

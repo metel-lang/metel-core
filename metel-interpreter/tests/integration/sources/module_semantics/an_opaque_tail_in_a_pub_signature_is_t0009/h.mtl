@@ -1,0 +1,7 @@
+pub struct Handle { pub name: String, fd: i64 }
+
+pub fun open(name: String) -> Handle { Handle(name = name, fd = 3) }
+
+// RFC-0253 (visibility legality-8): in a `pub` signature a tail binding a private field may be
+// mentioned only inside a residual anchored on the same type, never as `.{ R }`.
+pub fun leak<..R>(h: Handle.{ .name, R }) -> .{ R } { h.{ .fd } }

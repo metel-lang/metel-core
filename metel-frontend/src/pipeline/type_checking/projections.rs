@@ -245,6 +245,7 @@ impl Cx<'_> {
             &generics,
             local_types,
         )?;
+        self.opaque_tails(fun, public_api && fun.visibility == Visibility::Public)?;
         // RFC-0121 item 2 / #1381: an anonymous row argument (`Builder<..>`) is
         // allowed throughout a function's reusable type positions. Inference gives
         // each occurrence a fresh row variable; the marker is carried through the
@@ -756,6 +757,105 @@ impl Cx<'_> {
             // argument. It must name a declared `row`-kinded generic; once
             // bound, a row argument is an ordinary closed record type.
             TypeExpr::RowArg(tail) => Self::row_var_use(tail, generics, span),
+        }
+    }
+
+    /// RFC-0253 (open-rows legality-8, visibility legality-8): an open tail anchored on a named
+    /// type (`Handle.{ .name, R }`) binds every remaining field, private ones included. Where a
+    /// remaining field is not visible to this module, `R` is opaque, and in a `pub` signature it is
+    /// opaque whenever a remaining field is private: it is only inferred, and passed on only in
+    /// another residual anchored on the same type, never as `.{ R }`, as a row argument, or in a
+    /// `where` clause.
+    fn opaque_tails(&self, fun: &FunDecl, public: bool) -> Result<(), MetelError> {
+        let mut anchored: Vec<(String, String, bool)> = vec![];
+        for p in &fun.params {
+            if let Some(t) = &p.type_ann {
+                self.collect_anchored_tails(t, public, &mut anchored);
+            }
+        }
+        for (var, base, api_only) in &anchored {
+            let err = |span: &Span| {
+                let reason = if *api_only {
+                    format!("in the public function `{}`", fun.name)
+                } else {
+                    "outside its module".to_string()
+                };
+                MetelError::type_error(
+                    TypeErrorCode::T0009,
+                    format!(
+                        "`{var}` is an opaque tail of `{base}`: it binds fields of `{base}` that are \
+                         private {reason}, so it can only be passed on in another `{base}.{{ … }}` \
+                         residual, never as `.{{ {var} }}`, a row argument or in a `where` clause"
+                    ),
+                    span,
+                )
+            };
+            let mut types: Vec<(&TypeExpr, &Span)> = fun
+                .params
+                .iter()
+                .filter_map(|p| p.type_ann.as_ref().map(|t| (t, &p.span)))
+                .collect();
+            if let Some(ret) = &fun.return_type {
+                types.push((ret, &fun.span));
+            }
+            for (t, span) in types {
+                if mentions_tail_outside(t, var, base) {
+                    return Err(err(span));
+                }
+            }
+            if let Some(wc) = &fun.where_clause {
+                let in_where = wc.constraints.iter().any(|c| c.name == *var)
+                    || wc.field_wise.iter().any(|c| c.var == *var)
+                    || wc.row_equations.iter().any(|eq| {
+                        eq.var == *var
+                            || eq.tail.var.as_deref() == Some(var.as_str())
+                            || eq
+                                .fields
+                                .iter()
+                                .any(|(_, ty)| mentions_tail_outside(ty, var, base))
+                    });
+                if in_where {
+                    return Err(err(&fun.span));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The opaque anchored tails `(binder, base, opaque only for the API)` written in `te`.
+    fn collect_anchored_tails(
+        &self,
+        te: &TypeExpr,
+        public: bool,
+        out: &mut Vec<(String, String, bool)>,
+    ) {
+        match te {
+            TypeExpr::OpenRecordProjection {
+                path, fields, tail, ..
+            } => {
+                let Some(var) = tail.var.clone() else {
+                    return;
+                };
+                let name = path.join("::");
+                let Some((id, _, declared)) = self
+                    .registry
+                    .projection_struct_fields(self.current_module, &name)
+                else {
+                    return;
+                };
+                let home = self.registry.struct_declaring_module_by_id(id);
+                let foreign = home.is_some_and(|m| m.as_slice() != self.current_module);
+                let private_remainder = declared
+                    .iter()
+                    .any(|f| f.visibility != Visibility::Public && !fields.contains(&f.name));
+                if private_remainder && (foreign || public) {
+                    out.push((var, name, !foreign));
+                }
+            }
+            TypeExpr::Reference(inner) | TypeExpr::MutReference(inner) => {
+                self.collect_anchored_tails(inner, public, out);
+            }
+            _ => {}
         }
     }
 
@@ -1555,5 +1655,53 @@ impl Cx<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether `te` mentions the row binder `var` anywhere other than as the tail of a residual
+/// anchored on `base`.
+fn mentions_tail_outside(te: &TypeExpr, var: &str, base: &str) -> bool {
+    let named = |tail: &crate::data::ast::RowTail| tail.var.as_deref() == Some(var);
+    match te {
+        TypeExpr::OpenRecordProjection {
+            path, tail, args, ..
+        } => {
+            (named(tail) && path.join("::") != base)
+                || args.iter().any(|a| mentions_tail_outside(a, var, base))
+        }
+        TypeExpr::RecordProjection { args, .. } => {
+            args.iter().any(|a| mentions_tail_outside(a, var, base))
+        }
+        TypeExpr::OpenRecord(fields, tail) => {
+            named(tail)
+                || fields
+                    .iter()
+                    .any(|(_, ty)| mentions_tail_outside(ty, var, base))
+        }
+        TypeExpr::RowArg(tail) => named(tail),
+        TypeExpr::Named(name, args, _) => {
+            name == var || args.iter().any(|a| mentions_tail_outside(a, var, base))
+        }
+        TypeExpr::Record(fields) => fields
+            .iter()
+            .any(|(_, ty)| mentions_tail_outside(ty, var, base)),
+        TypeExpr::RowArgLiteral(inner)
+        | TypeExpr::Array(inner)
+        | TypeExpr::SizedArray(inner, _)
+        | TypeExpr::Reference(inner)
+        | TypeExpr::MutReference(inner)
+        | TypeExpr::ImplAspect { bound: inner, .. }
+        | TypeExpr::DynAspect { bound: inner, .. }
+        | TypeExpr::Projection { base: inner, .. } => mentions_tail_outside(inner, var, base),
+        TypeExpr::Fun {
+            params,
+            return_type,
+            ..
+        } => {
+            params.iter().any(|p| mentions_tail_outside(p, var, base))
+                || return_type
+                    .as_ref()
+                    .is_some_and(|r| mentions_tail_outside(r, var, base))
+        }
     }
 }

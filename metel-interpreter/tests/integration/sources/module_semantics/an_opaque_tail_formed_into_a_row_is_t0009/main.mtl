@@ -1,0 +1,6 @@
+// RFC-0253 (open-rows legality-8): an opaque tail cannot be formed into `.{ R }`.
+import h::Handle;
+
+fun rest<..R>(h: Handle.{ .name, R }, other: .{ R }) -> i64 { 1 }
+
+fun main() {}
