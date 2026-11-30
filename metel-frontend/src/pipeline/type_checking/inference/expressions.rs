@@ -654,13 +654,38 @@ fn infer_expr_inner(
                     other => other,
                 };
                 let spread_ty = match spread_ty {
+                    InferType::Named(name, args, id)
+                        if ctx
+                            .registry()
+                            .visible_type_kind(ctx.current_module_path(), &name)
+                            == Some(
+                                crate::pipeline::type_checking::type_engine::VisibleTypeKind::Struct,
+                            ) =>
+                    {
+                        InferType::Record(super::patterns::struct_spread_fields(
+                            &name,
+                            &args,
+                            id.get(),
+                            through_reference,
+                            spread_span,
+                            ctx,
+                        )?)
+                    }
                     InferType::Named(name, args, _) => InferType::Record(
                         super::patterns::nominal_record_fields(&name, &args, spread_span, ctx)?,
                     ),
                     // A `record` after some fields were moved out is its remaining fields, whose
                     // row is known: spreading it discards the brand like spreading the whole
                     // record does (metel-core#1459).
-                    InferType::Residual { fields, .. } => InferType::Record(fields),
+                    InferType::Residual { brand, fields } => InferType::Record(
+                        super::patterns::residual_spread_fields(
+                            &brand,
+                            fields,
+                            through_reference,
+                            spread_span,
+                            ctx,
+                        )?,
+                    ),
                     other => other,
                 };
                 // RFC-0191: each written label is judged against the spread's row. A label the row proves

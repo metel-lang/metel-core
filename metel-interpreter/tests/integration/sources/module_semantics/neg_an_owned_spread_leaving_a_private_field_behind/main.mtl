@@ -1,0 +1,9 @@
+// RFC-0254 (open-rows legality-7): an owned spread moves the fields it reaches; outside `Session`'s
+// module the private `user` would remain behind, so it is rejected.
+import model::Session;
+import model::open;
+
+fun main() {
+    let session := open("u".to_string());
+    let s2 := .{ ..session, .id = 2 };
+}
