@@ -1,25 +1,25 @@
-record Session<record R> { id: i64, data: .{ ..R } }
-extend<record R: .{ .token: String, .. }> Session<..R> {
+record Session<R> { id: i64, data: .{ ..R } }
+extend<R: .{ .token: String, .. }> Session<..R> {
     fun kind(self) -> i64 { 1 }
 }
-extend<record R: !{ .token }> Session<..R> {
+extend<R: !{ .token }> Session<..R> {
     fun kind(self) -> i64 { 2 }
 }
 aspect Mark { fun mark(&self) -> i64; }
-extend<record R> .{ ..R }: Mark where ..R: Copy {
+extend<R> .{ ..R }: Mark where ..R: Copy {
     fun mark(&self) -> i64 { 7 }
 }
-fun marked<record R>(value: &.{ ..R }) -> i64 where ..R: Copy {
+fun marked<R>(value: &.{ ..R }) -> i64 where ..R: Copy {
     value.mark()
 }
-fun remove_token<record R, record Rest>(session: Session<..R>) -> Session<..Rest>
+fun remove_token<R, Rest>(session: Session<..R>) -> Session<..Rest>
 where R = .{ .token: String, ..Rest } {
     let .{ .id, .data } := session;
     let .{ .token: _, ..rest } := data;
     let cleared: Session<..Rest> := Session(id = id, data = rest);
     cleared
 }
-fun has_token<record R: .{ .token: String, .. }>(session: Session<..R>) -> i64 {
+fun has_token<R: .{ .token: String, .. }>(session: Session<..R>) -> i64 {
     session.kind()
 }
 fun main() {

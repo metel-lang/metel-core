@@ -20,17 +20,17 @@ extend Counter {
 
 pub enum Event { Sample { id: i64, level: i64 }, Idle }
 
-record Frame<record R> { seq: i64, data: .{ ..R } }
+record Frame<R> { seq: i64, data: .{ ..R } }
 
-extend<record R: .{ .tag: i64, !.drop, .. }> Frame<..R> {
+extend<R: .{ .tag: i64, !.drop, .. }> Frame<..R> {
     fun kind(&self) -> i64 { 1 }
 }
 
-extend<record R: .{ !.tag, .. }> Frame<..R> {
+extend<R: .{ !.tag, .. }> Frame<..R> {
     fun kind(&self) -> i64 { 2 }
 }
 
-fun clamp<record R: .{ .level: i64, !.secret, .. }>(r: R) -> i64 { r.level }
+fun clamp<R: .{ .level: i64, !.secret, .. }>(r: R) -> i64 { r.level }
 
 fun describe(e: Event) -> i64 {
     match (e) {

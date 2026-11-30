@@ -1072,7 +1072,7 @@ pub(crate) fn impl_defers_method_bodies(ib: &crate::data::ast::ImplBlock) -> boo
 }
 
 /// RFC-0123: a `where ..R: ..` on an `extend` must name the row tail of a record
-/// target (`extend<record R> { ..R }: A where ..R: B`), the only impl shape with a row to
+/// target (`extend<R> { ..R }: A where ..R: B`), the only impl shape with a row to
 /// walk; anywhere else it would be silently ignored.
 fn check_impl_field_wise_constraints(
     ib: &crate::data::ast::ImplBlock,
@@ -1115,7 +1115,7 @@ fn check_impl_field_wise_constraints(
 }
 
 /// Whether `ib`'s target is a nominal type taking the declared `row` generic `var` as a row
-/// argument (`extend<record R> Packet<..R>: A`), the other impl shape with a row for
+/// argument (`extend<R> Packet<..R>: A`), the other impl shape with a row for
 /// `where ..R: ..` to walk (metel-core#1444).
 fn impl_target_row_arg_names(ib: &crate::data::ast::ImplBlock, var: &str) -> bool {
     use crate::data::ast::TypeExpr;
@@ -1189,7 +1189,7 @@ pub(crate) fn reject_unregisterable_impl_target(
 ) -> Result<(), crate::data::error::MetelError> {
     use crate::data::ast::TypeExpr;
     check_impl_field_wise_constraints(ib)?;
-    // `extend<record T: { x, .. }> T: A`: a blanket impl over a record-kinded type parameter
+    // `extend<T: { x, .. }> T: A`: a blanket impl over a record-kinded type parameter
     // would never apply (its receiver is a bare type variable, which no method lookup
     // reaches), so it is rejected rather than accepted and inert (metel-core#1241). The
     // supported spelling of the same impl is a row target.
@@ -1202,7 +1202,7 @@ pub(crate) fn reject_unregisterable_impl_target(
             format!(
                 "cannot `extend` the record-kinded type parameter `{name}`: this block's methods \
                  could never be found. To fix it, write the target as a row, \
-                 `extend<record R: {{ .. }}> {{ ..R }}: Aspect` (the bound moves onto `R`)"
+                 `extend<R: {{ .. }}> {{ ..R }}: Aspect` (the bound moves onto `R`)"
             ),
             &ib.span,
         ));
@@ -1232,7 +1232,7 @@ pub(crate) fn reject_unregisterable_impl_target(
             crate::data::error::TypeErrorCode::T0003,
             format!(
                 "undefined row variable `{var}` -- declare it as a generic parameter \
-                 (`extend<record {var}> {{ ..{var} }}: Aspect`)"
+                 (`extend<..{var}> .{{ {var} }}: Aspect`)"
             ),
             &tail.span,
         ));

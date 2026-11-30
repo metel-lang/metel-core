@@ -1,8 +1,8 @@
 // v0.16.0 integration: negative row-bound entries x derivation arguments x the copy function-type qualifier.
 copy struct Id { n: i64 }
 struct Wrapper<T> derives Clone(T), Copy(T) { value: T }
-fun describe<record R: .{ .id: Id, .name: String, !.secret, .. }>(r: R) -> i64 { r.id.n }
-fun bump<record R: .{ .f: copy |i64| -> i64, !.secret, .. }>(r: R, x: i64) -> i64 { (r.f)(x) }
+fun describe<R: .{ .id: Id, .name: String, !.secret, .. }>(r: R) -> i64 { r.id.n }
+fun bump<R: .{ .f: copy |i64| -> i64, !.secret, .. }>(r: R, x: i64) -> i64 { (r.f)(x) }
 fun main() {
     let w := Wrapper(value = 3);
     let w2 := w;

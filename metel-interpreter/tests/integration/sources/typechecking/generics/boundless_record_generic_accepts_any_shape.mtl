@@ -1,6 +1,6 @@
-// `<record T>` with no row bound at all accepts a record of any shape --
+// `<T>` with no row bound at all accepts a record of any shape --
 // the `record` marker alone establishes the parameter's kind.
-fun keep<record T>(value: T) -> T { value }
+fun keep<T>(value: T) -> T { value }
 
 fun main() {
     let a := keep(.{ .x = 1 });

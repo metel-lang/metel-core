@@ -913,7 +913,7 @@ impl BodyFreezer<'_, '_> {
                     .iter()
                     .all(|label| fields.iter().any(|(name, _)| name == label))
             {
-                // A `<record T: { x, .. }>` bound establishes the selected
+                // A `<T: { x, .. }>` bound establishes the selected
                 // fields but not an independently nameable remainder. Retain
                 // that unknown tail as T itself. Only a trailing `..` may
                 // discard it: a bound does not establish an independently

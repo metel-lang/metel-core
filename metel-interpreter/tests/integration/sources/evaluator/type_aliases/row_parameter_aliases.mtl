@@ -1,11 +1,11 @@
 // metel-core#1425: row tails are alias parameters, not free names after expansion.
-record Packet<record R> { data: .{ ..R } }
-type Row<record R> := .{ ..R };
-type Tagged<T, record R> := .{ .tag: T, ..R };
-type PacketAlias<record R> := Packet<..R>;
-type Nested<record R> := (Row<..R>, PacketAlias<..R>);
-fun identity<record R>(value: Row<..R>) -> Row<..R> { value }
-fun tagged<T, record R>(tag: T, value: Row<..R>) -> Tagged<T, ..R>
+record Packet<R> { data: .{ ..R } }
+type Row<R> := .{ ..R };
+type Tagged<T, R> := .{ .tag: T, ..R };
+type PacketAlias<R> := Packet<..R>;
+type Nested<R> := (Row<..R>, PacketAlias<..R>);
+fun identity<R>(value: Row<..R>) -> Row<..R> { value }
+fun tagged<T, R>(tag: T, value: Row<..R>) -> Tagged<T, ..R>
 where R: !{.tag} { .{ .tag = tag, ..value } }
 fun main() {
     let empty: Row<.{}> := identity(.{});

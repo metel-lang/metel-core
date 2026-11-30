@@ -345,7 +345,7 @@ pub(super) fn infer_pattern(
                 .as_ref()
                 .map(|_| infer_record_remainder(&named_fields, scrutinee_ty, pat_span, ctx))
                 .transpose()?;
-            // #646: an abstract, row-bounded generic type parameter (`<record T:
+            // #646: an abstract, row-bounded generic type parameter (`<T:
             // { x: f64, .. }>`) has no concrete field count for `unify`'s exact-match
             // `InferType::Record` arm to check against -- resolve it the same way
             // `resolve_row_bound_field` already does for field access, instead of
@@ -893,7 +893,7 @@ pub(super) fn peel_all_references(ty: &InferType) -> InferType {
 }
 
 /// Resolve `field` against `tv`'s row bound(s), for an abstract, row-bounded generic
-/// type parameter (`<record T: { x: f64, .. }>`) — the read and write sides of field
+/// type parameter (`<T: { x: f64, .. }>`) — the read and write sides of field
 /// access share this exact lookup, mirroring how `MethodCall`'s slow path resolves a
 /// method against an aspect bound instead of a concrete receiver type.
 ///

@@ -3,8 +3,8 @@
 // the same parameter; the two positions compose. Also exercises §2a (a bound
 // field, `x`, may omit its type) and §2 (a negative where-clause bound is
 // enforced, not just parsed).
-fun f<record T: .{ .x, .y: i64, .. }>(value: T) -> i64
-where record T: !{ .z } {
+fun f<T: .{ .x, .y: i64, .. }>(value: T) -> i64
+where T: !{ .z } {
     value.y
 }
 

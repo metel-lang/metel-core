@@ -1,2 +1,2 @@
-fun f<record R: { .x: i64, .. }>(r: R) { }
+fun f<R: { .x: i64, .. }>(r: R) { }
 fun main() { }

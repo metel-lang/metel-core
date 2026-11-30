@@ -4393,14 +4393,13 @@ fn parse_where_clause(
             field_wise.push(FieldWiseConstraint { var, bounds, span });
             continue;
         }
-        let mut is_record = false;
-        let name_pair = if first.as_rule() == Rule::record_kw {
-            is_record = true;
-            it.next()
-                .ok_or_else(|| MetelError::internal("where_constraint: expected param name"))?
-        } else {
-            first
-        };
+        let is_record = false;
+        if first.as_rule() == Rule::record_kw {
+            let span = Span::of(&first, filename);
+            let written = it.next().map_or("T", |name| name.as_str()).to_string();
+            return Err(retired_parameter_kind("record", &written, &span));
+        }
+        let name_pair = first;
         let name = name_pair.as_str().to_string();
         let bounds = it
             .next()
@@ -4452,6 +4451,19 @@ fn row_uses_of<'i>(
     uses
 }
 
+/// RFC-0254: `record T` (and the older `row R`) as a generic parameter kind is retired.
+fn retired_parameter_kind(kw: &str, name: &str, span: &Span) -> MetelError {
+    MetelError::parse(
+        ParseErrorCode::P0001,
+        format!(
+            "the `{kw}` parameter kind is retired; a parameter's kind follows its use: write \
+             `<..{name}>` with `.{{ {name} }}` for a row, or `<{name}>` with a row bound \
+             (`{name}: .{{ .x: i64, .. }}`) to keep the argument's type"
+        ),
+        span,
+    )
+}
+
 fn parse_generic_params(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
@@ -4475,21 +4487,13 @@ fn parse_generic_params(
                     it.next()
                         .ok_or_else(|| MetelError::internal("generic_param: expected name"))?
                 }
-                Rule::record_kw => {
-                    is_record = true;
-                    it.next()
-                        .ok_or_else(|| MetelError::internal("generic_param: expected name"))?
-                }
-                Rule::row_kw => {
+                Rule::record_kw | Rule::row_kw => {
+                    // RFC-0254: the `record` parameter kind is retired (and `row` before it); a
+                    // parameter's kind follows its use.
                     let span = Span::of(&first, filename);
+                    let kw = first.as_str().to_string();
                     let written = it.next().map_or("R", |name| name.as_str()).to_string();
-                    return Err(MetelError::parse(
-                        ParseErrorCode::P0001,
-                        format!(
-                            "the `row` kind was removed (RFC-0186); declare `record {written}`"
-                        ),
-                        &span,
-                    ));
+                    return Err(retired_parameter_kind(&kw, &written, &span));
                 }
                 _ => first,
             };
@@ -4506,7 +4510,7 @@ fn parse_generic_params(
                 .transpose()?
                 .unwrap_or_default();
             // RFC-0254: a row bound on a plain parameter (`<T: .{ .x: f64, .. }>`) makes it
-            // record-kinded, as `<record T: …>` was.
+            // record-kinded, as `<T: …>` was.
             if !is_row && bounds.iter().any(|b| b.row_bound().is_some()) {
                 is_record = true;
             }

@@ -1036,7 +1036,7 @@ pub(super) fn infer_fun_decl(
     // desugars to its own anonymous, record-kinded, row-bounded `TypeVar` --
     // fold its bound/record-kind entries in *before* registration below, so
     // every call site checks it exactly as it would a declared
-    // `<record T: { x: f64, .. }>` parameter.
+    // `<T: { x: f64, .. }>` parameter.
     let (
         open_record_param_vars,
         open_record_bounds,
@@ -1933,7 +1933,7 @@ pub(super) fn infer_impl_method(
         struct_tvars_ordered.push(tv);
     }
 
-    // RFC-0121 item 2: an `extend<record R, record Rest> Session<..R>` block names its own
+    // RFC-0121 item 2: an `extend<R, Rest> Session<..R>` block names its own
     // row generics. A row splice in the target (`..R`) is the struct's param at that
     // position, whatever the impl calls it; a row generic the target doesn't splice
     // (`Rest`) is an extra var, pinned at a call by its decomposition equation.

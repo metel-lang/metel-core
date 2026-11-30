@@ -1,2 +1,2 @@
-fun f<record R>(p: { ..R }) { }
+fun f<R>(p: { ..R }) { }
 fun main() { }

@@ -1,13 +1,13 @@
 record P { x: i64, name: String }
 record Point { x: i64 }
-record Box<record R> { value: .{ ..R } }
+record Box<R> { value: .{ ..R } }
 aspect Tag { fun tag(&self) -> i64; }
 extend Point: Tag { fun tag(&self) -> i64 { 1 } }
-extend<record R> .{ ..R }: Tag where ..R: Copy { fun tag(&self) -> i64 { 2 } }
+extend<R> .{ ..R }: Tag where ..R: Copy { fun tag(&self) -> i64 { 2 } }
 
-fun row<record R>(p: R) -> .{ ..R } { p }
-fun boxed<record R>(p: R) -> Box<..R> { Box(value = p) }
-fun extended<record R: !{ .extra }>(p: R) -> .{ .extra: i64, ..R } {
+fun row<R>(p: R) -> .{ ..R } { p }
+fun boxed<R>(p: R) -> Box<..R> { Box(value = p) }
+fun extended<R: !{ .extra }>(p: R) -> .{ .extra: i64, ..R } {
     .{ .extra = 11, ..p }
 }
 

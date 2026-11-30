@@ -223,7 +223,7 @@ fn ann_to_infer(te: &TypeExpr, ctx: &mut InferContext) -> InferType {
 }
 
 /// Give every anonymous row splice in a body annotation its own inference
-/// variable.  Unlike a named `<record R>` argument, `..` is intentionally fresh at
+/// variable.  Unlike a named `<R>` argument, `..` is intentionally fresh at
 /// each occurrence, including return/local annotations and nested reusable types.
 fn freshen_anonymous_row_args(ty: InferType, ctx: &mut InferContext) -> InferType {
     match ty {
@@ -546,7 +546,7 @@ fn mentions_type_param(ty: &TypeExpr, params: &std::collections::HashSet<&str>) 
         }
         // RFC-0121 item 2 (metel-core#1310), representation-only slice:
         // `Session<..R>` -- unlike `OpenRecord`/`OpenRecordProjection`, this
-        // *can* appear in an impl block's target type (`impl<record R>
+        // *can* appear in an impl block's target type (`impl<R>
         // Session<..R>: Aspect`), parsed before `projections::check` gets a
         // chance to reject it. Mirrors the `Named` case above: the spliced
         // row variable "mentions" a param exactly when it names one.
@@ -1175,7 +1175,7 @@ pub(super) fn collect_fun_type_var_record_kinds(
 /// bound/record-kind entries the caller must merge into the function's own
 /// bound tables *before* registering them (`ctx.register_fun_bounds`/
 /// `register_fun_record_kinds`), so every call site checks them exactly as
-/// it would a declared `<record T: { x: f64, .. }>` parameter. Shared between
+/// it would a declared `<T: { x: f64, .. }>` parameter. Shared between
 /// `infer_fun_decl`'s real inference pass and `hoist_fun_decls`'s provisional
 /// forward-reference pre-registration, both of which build `param_types` from
 /// `fun.params` directly and must agree on this desugaring.
@@ -1233,7 +1233,7 @@ fn check_row_var(tail: &RowTail, generics: &[GenericParam]) -> Result<(), MetelE
             TypeErrorCode::T0003,
             format!(
                 "undefined row variable `{name}` -- declare it as a generic \
-                 parameter (`<record {name}>`)"
+                 row parameter (`<..{name}>`)"
             ),
             &tail.span,
         )),

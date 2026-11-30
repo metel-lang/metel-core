@@ -2,7 +2,7 @@
 // the last element of a pair leaves the one-element tuple, a middle element leaves a row with a gap that a row-bounded
 // parameter accepts.
 fun keep_one(t: (String,)) -> String { t.0 }
-fun first_label<record R: .{ .0: String, .. }>(t: R) -> String { t.0 }
+fun first_label<R: .{ .0: String, .. }>(t: R) -> String { t.0 }
 
 fun main() {
     let pair := ("a", "b");
