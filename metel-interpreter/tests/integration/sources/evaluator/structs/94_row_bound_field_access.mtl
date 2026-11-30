@@ -2,19 +2,19 @@
 // row-bounded generic type parameter — both closed and open bounds, typed and untyped
 // field forms, and writing through a mutable reference.
 
-fun get_x<record T: .{ .x: f64 }>(p: T) -> f64 {
+fun get_x<T: .{ .x: f64 }>(p: T) -> f64 {
     p.x
 }
 
-fun squared_magnitude<record T: .{ .x: f64, .y: f64, .. }>(p: T) -> f64 {
+fun squared_magnitude<T: .{ .x: f64, .y: f64, .. }>(p: T) -> f64 {
     p.x * p.x + p.y * p.y
 }
 
-fun get_name<record T: .{ .name, .. }>(p: T) -> i64 {
+fun get_name<T: .{ .name, .. }>(p: T) -> i64 {
     p.name
 }
 
-fun bump<record T: .{ .count: i64, .. }>(p: &var T) {
+fun bump<T: .{ .count: i64, .. }>(p: &var T) {
     p.count += 1;
 }
 

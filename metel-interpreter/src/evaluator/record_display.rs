@@ -1,4 +1,4 @@
-//! `Display` for a record, the built-in body of `extend<record R> { ..R }: Display where ..R:
+//! `Display` for a record, the built-in body of `extend<R> { ..R }: Display where ..R:
 //! Display` in `std::core` (RFC-0123, metel-core#1338).
 //!
 //! A host function cannot walk a row generically in Metel itself, so this stands in for the

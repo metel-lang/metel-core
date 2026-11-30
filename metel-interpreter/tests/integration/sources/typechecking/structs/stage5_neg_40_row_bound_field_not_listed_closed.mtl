@@ -1,4 +1,4 @@
-fun get_z<record T: .{ .x: f64 }>(p: T) -> f64 {
+fun get_z<T: .{ .x: f64 }>(p: T) -> f64 {
     p.z
 }
 

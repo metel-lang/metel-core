@@ -1226,7 +1226,7 @@ impl Cx<'_> {
                 TypeErrorCode::T0003,
                 format!(
                     "undefined row variable `{name}` -- declare it as a generic \
-                     parameter (`<record {name}>`)"
+                     row parameter (`<..{name}>`)"
                 ),
                 span,
             ));
@@ -1235,7 +1235,7 @@ impl Cx<'_> {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0012,
                 format!(
-                    "`{name}` is not a row parameter; declare it `<record {name}>`, \
+                    "`{name}` is not a row parameter; declare it `<..{name}>`, \
                      not `<{name}>`"
                 ),
                 &tail.span,

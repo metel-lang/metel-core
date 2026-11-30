@@ -6,8 +6,8 @@ struct Wrapper<T> derives Clone(T), Copy(T) { value: T }
 struct Tagged<T> derives Clone(..), Copy(..) { n: i64, value: T }
 
 fun scale(by: i64, x: i64) -> i64 { by * x }
-fun apply<record R: .{ .f: copy |i64| -> i64, !.secret, .. }>(r: R, x: i64) -> i64 { (r.f)(x) }
-fun first<record R: .{ .0: i64, !.secret, .. }>(r: R) -> i64 { r.0 }
+fun apply<R: .{ .f: copy |i64| -> i64, !.secret, .. }>(r: R, x: i64) -> i64 { (r.f)(x) }
+fun first<R: .{ .0: i64, !.secret, .. }>(r: R) -> i64 { r.0 }
 fun regen<T: Copy>(b: Boxed<T>, r: .{ .k: i64 }) -> i64 {
     let a := .{ ..r, .b = b };
     let c := .{ ..r, .b = b };

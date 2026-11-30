@@ -146,7 +146,7 @@ pub(super) fn synth_generics_for_impl(
 }
 
 /// RFC-0121 item 5: an impl's own generics, with each row generic that the target
-/// splices (`extend<record Q: { .. }> Session<..Q>`) renamed to the struct's own
+/// splices (`extend<Q: { .. }> Session<..Q>`) renamed to the struct's own
 /// parameter at that position, so `synth_generics_for_impl`'s by-name lookup finds
 /// its bounds whatever the impl calls it. A rename that would collide with another
 /// impl generic is skipped.
@@ -191,7 +191,7 @@ fn bare_target_generic_name(ib: &crate::data::ast::ImplBlock) -> Option<&str> {
 /// The row condition an `extend` on a record target imposes on its receiver
 /// (RFC-0121 §3, `spec.types.generics.row-conditional-impls`): a closed record target
 /// (`extend { x: f64, y: f64 }: A`) matches exactly that row, a row-tailed one
-/// (`extend<record R: { x: f64, .. }> { ..R }: A`) every row carrying its named fields plus
+/// (`extend<R: { x: f64, .. }> { ..R }: A`) every row carrying its named fields plus
 /// whatever the tail variable's own bound, `where` bound or `where R = { .. }`
 /// decomposition requires. `None` for any other target.
 pub(crate) fn record_target_row(ib: &crate::data::ast::ImplBlock) -> Option<RowConstraint> {
@@ -254,7 +254,7 @@ pub(crate) fn record_target_row(ib: &crate::data::ast::ImplBlock) -> Option<RowC
 }
 
 /// RFC-0123 `where ..R: Aspect` on an `extend` whose target is a nominal type taking the
-/// declared `row` generic `R` as a row argument (`extend<record R> Packet<..R>: A`): every
+/// declared `row` generic `R` as a row argument (`extend<R> Packet<..R>: A`): every
 /// field of that row satisfies each aspect (metel-core#1444). Pairs each constrained row
 /// variable with its bound.
 pub(crate) fn impl_nominal_row_arg_all_fields(
@@ -1164,7 +1164,7 @@ fn register_generic_impl_method_schemes(
         .cloned()
         .zip(type_params.iter().copied())
         .collect();
-    // RFC-0121 item 2: an `extend<record R, record Rest> Session<..R>` block names its own
+    // RFC-0121 item 2: an `extend<R, Rest> Session<..R>` block names its own
     // row generics. A row splice in the target (`..R`) is the struct's param at that
     // position, whatever the impl calls it; a row generic the target doesn't splice
     // (`Rest`) is an extra quantified var, pinned later by its decomposition equation.

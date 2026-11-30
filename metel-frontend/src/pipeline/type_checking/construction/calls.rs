@@ -1505,9 +1505,7 @@ pub(super) fn check_record_kind_requirement(
     if has_row_bound && !record_kind {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
-            format!(
-                "row bound requires a record-kinded type parameter in `{fun_name}`; add `record` before the type parameter"
-            ),
+            format!("row bound requires a record-kinded type parameter in `{fun_name}`"),
             span,
         ));
     }
@@ -1950,7 +1948,7 @@ pub(super) fn check_type_satisfies_bounds(
                     return Err(MetelError::type_error(
                         TypeErrorCode::T0012,
                         format!(
-                            "`{concrete}` does not implement `{aspect}` (required by `{fun_name}`)\n       hint: an anonymous record satisfies the auto-derived aspects field-wise, and an aspect only through an `extend` on a record target whose row it has (`extend<record R: {{ .. }}> {{ ..R }}: {aspect}`); otherwise declare a `struct` and implement `{aspect}` there"
+                            "`{concrete}` does not implement `{aspect}` (required by `{fun_name}`)\n       hint: an anonymous record satisfies the auto-derived aspects field-wise, and an aspect only through an `extend` on a record target whose row it has (`extend<R: {{ .. }}> {{ ..R }}: {aspect}`); otherwise declare a `struct` and implement `{aspect}` there"
                         ),
                         span,
                     ));

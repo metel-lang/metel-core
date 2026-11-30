@@ -1,2 +1,2 @@
-fun f<record R: !.{ .token: i64 }>(r: R) { }
+fun f<R: !.{ .token: i64 }>(r: R) { }
 fun main() { }

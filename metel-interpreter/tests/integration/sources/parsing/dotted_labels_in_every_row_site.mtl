@@ -2,9 +2,9 @@
 // record pattern, a record type, a row bound and a projection list; selection is unchanged.
 struct Handle { fd: i64, name: i64 }
 
-fun norm<record R: .{ .x: i64, .. }>(v: R) -> i64 { v.x }
+fun norm<R: .{ .x: i64, .. }>(v: R) -> i64 { v.x }
 
-fun read<record R>(h: Handle.{ .fd, ..R }) -> i64 { h.fd }
+fun read<R>(h: Handle.{ .fd, ..R }) -> i64 { h.fd }
 
 fun sum(p: .{ .x: i64, .y: i64 }) -> i64 {
     match (p) {

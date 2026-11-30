@@ -8,7 +8,7 @@
 struct Handle { fd: i64 }
 
 extend Handle {
-    fun add<record T: .{ .x: i64, .. }>(self, t: T) -> i64 { self.fd + t.x }
+    fun add<T: .{ .x: i64, .. }>(self, t: T) -> i64 { self.fd + t.x }
 }
 
 fun main() {

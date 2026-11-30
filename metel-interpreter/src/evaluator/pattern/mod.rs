@@ -151,7 +151,7 @@ pub(super) fn match_pattern(
         },
 
         // #646: `rest` (`..`) allows the record to carry more fields than the pattern
-        // names -- the runtime value for a row-bounded generic parameter (`<record T:
+        // names -- the runtime value for a row-bounded generic parameter (`<T:
         // { x: f64, .. }>`) is an ordinary `Value::Record` like any other, so the same
         // subset-match `Pattern::Struct` already does above applies here verbatim.
         TypedPattern::Record {

@@ -1,17 +1,17 @@
 // RFC-0189 (metel-core#1866): a row bound may carry negative entries, `!.x` (no such label) and
 // `!.x: T` (no such label of that type), in the braces of the positive ones.
-record Session<record R> { id: i64, data: .{ ..R } }
+record Session<R> { id: i64, data: .{ ..R } }
 
-extend<record R: .{ .token: String, !.id, .. }> Session<..R> {
+extend<R: .{ .token: String, !.id, .. }> Session<..R> {
     fun kind(&self) -> i64 { 1 }
 }
-extend<record R: .{ !.token, .. }> Session<..R> {
+extend<R: .{ !.token, .. }> Session<..R> {
     fun kind(&self) -> i64 { 2 }
 }
 
-fun route<record R: .{ .path: String, !.token, !.session: u64, .. }>(r: R) -> String { r.path }
-fun only_open<record R: .{ !.token, .. }>(r: R) -> i64 { 7 }
-fun not_a_u8<record R: .{ .x, !.x: u8, .. }>(r: R) -> i64 { 1 }
+fun route<R: .{ .path: String, !.token, !.session: u64, .. }>(r: R) -> String { r.path }
+fun only_open<R: .{ !.token, .. }>(r: R) -> i64 { 7 }
+fun not_a_u8<R: .{ .x, !.x: u8, .. }>(r: R) -> i64 { 1 }
 
 fun main() {
     assert(route(.{ .path = "p", .other = 1 }) == "p");

@@ -4,13 +4,13 @@
 // positively-row-bounded type parameter (reusing RFC-0118/0120's existing
 // structural row-bound checking unchanged) -- so it accepts any value whose
 // current row has at least the named fields, open, exactly like an explicit
-// `<record T: { x: f64, .. }>` parameter already does. `R` itself carries no
+// `<T: { x: f64, .. }>` parameter already does. `R` itself carries no
 // value yet in this installment (not usable in a `where` equation or elsewhere
 // in the signature).
 
 record Point { x: f64, y: f64 }
 
-fun get_x<record R>(p: .{ .x: f64, ..R }) -> f64 { p.x }
+fun get_x<R>(p: .{ .x: f64, ..R }) -> f64 { p.x }
 
 fun main() {
     let anon := .{ .x = 3.0, .y = 4.0 };

@@ -95,7 +95,7 @@ pub fn lower_generics_and_where(
         for mut c in std::mem::take(&mut wc.constraints) {
             if !scope.binders.contains(&c.name) {
                 // RFC-0254: a row bound in `where` on a plain parameter makes it record-kinded,
-                // as `where record T: …` did.
+                // as `where T: …` did.
                 if c.bounds.iter().any(|b| b.row_bound().is_some()) {
                     c.is_record = true;
                     if let Some(g) = generics.iter_mut().find(|g| g.name == c.name && !g.is_row) {

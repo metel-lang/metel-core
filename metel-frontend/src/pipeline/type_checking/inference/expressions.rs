@@ -3634,7 +3634,7 @@ fn infer_field_access(
     if let Some(result) = infer_row_extend_field(ctx, &peeled, field, span) {
         return result;
     }
-    // Abstract, row-bounded generic type parameter (`<record T: { x: f64, .. }>`):
+    // Abstract, row-bounded generic type parameter (`<T: { x: f64, .. }>`):
     // resolve `field` against the row bound the same way MethodCall's slow path
     // (below) resolves a method against an aspect bound, instead of falling
     // through to the nominal-struct path, which can't name a struct for a bare

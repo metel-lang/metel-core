@@ -1,4 +1,4 @@
-fun price_of<T, record R: .{ .price: T, .. }>(r: R, v: T) -> i64 {
+fun price_of<T, R: .{ .price: T, .. }>(r: R, v: T) -> i64 {
     1
 }
 

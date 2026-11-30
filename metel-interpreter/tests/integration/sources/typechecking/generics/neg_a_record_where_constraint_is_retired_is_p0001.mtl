@@ -1,0 +1,4 @@
+// RFC-0254: `where record T: …` is retired with the `record` parameter kind.
+fun get_x<T>(p: T) -> i64 where record T: .{ .x: i64, .. } { p.x }
+
+fun main() {}

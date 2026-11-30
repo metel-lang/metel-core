@@ -3306,7 +3306,7 @@ pub struct TypeDefinitionRegistry {
     /// standing for a function's open-row-tailed *parameters*
     /// (`{ x, ..R }` / `Handle.{ fd, ..R }`). Deliberately a dedicated set,
     /// not inferred from `fun_record_kinds` + a `Row` bound: an explicitly
-    /// declared `<record T: { x, .. }>` parameter shares that shape but can
+    /// declared `<T: { x, .. }>` parameter shares that shape but can
     /// be taken by reference, where narrowing needs no `Copy` restriction.
     /// An open-row-tailed parameter's type is grammar-restricted to the
     /// top level of a `fun_decl_param` (never under `&`), so it is always
@@ -3338,7 +3338,7 @@ pub struct TypeDefinitionRegistry {
     array_method_env: HashMap<String, InferType>,
     array_method_receiver_env: HashMap<String, ReceiverKind>,
     /// Variant list for impls whose target is a record type (`extend { x: f64 }: A`,
-    /// `extend<record R: { x, .. }> { ..R }: A`): every candidate for a method name, each
+    /// `extend<R: { x, .. }> { ..R }: A`): every candidate for a method name, each
     /// scheme's first quantified var standing for the receiver and carrying the impl's
     /// row condition as its bound, so a receiver is matched by the ordinary bound check.
     record_method_scheme_variants: HashMap<String, Vec<ArrayMethodSchemeVariant>>,
@@ -3408,7 +3408,7 @@ pub struct TypeDefinitionRegistry {
     /// Bare-parameter blanket impl metadata (`impl<T> Aspect for T`), keyed by
     /// aspect name alone because the target has no nominal head to resolve.
     bare_impl_bounds: HashMap<String, Vec<ConditionalImplBoundEntry>>,
-    /// Conditions of impls whose target is a record type (`extend<record R> { ..R }: Aspect`),
+    /// Conditions of impls whose target is a record type (`extend<R> { ..R }: Aspect`),
     /// keyed by aspect. Unlike `bare_impl_bounds` they apply only to a record-kinded type --
     /// an anonymous record, a residual, or a nominal `record` -- never to a `struct`.
     record_impl_bounds: HashMap<String, Vec<ConditionalImplBoundEntry>>,

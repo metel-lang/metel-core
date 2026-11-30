@@ -1,4 +1,4 @@
-fun take<record R>(a: .{ .x: i64, ..R }, b: .{ .y: i64, ..R }) -> .{ ..R } {
+fun take<R>(a: .{ .x: i64, ..R }, b: .{ .y: i64, ..R }) -> .{ ..R } {
     let .{ .x: _, ..rest } := a;
     rest
 }

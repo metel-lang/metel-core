@@ -2,14 +2,14 @@
 // introducer `..{` and the whole-row negative bound `!{` are four different forms and parse in one
 // program; a projection has a preceding path, an anonymous record has none.
 struct Point { x: i64, y: i64 }
-record Req<record R> { data: .{ ..R } }
+record Req<R> { data: .{ ..R } }
 
 fun narrow(p: Point) -> i64 {
     let just_x := p.{ .x };
     just_x.x
 }
 
-fun add<record R: !{ .tag }>(r: Req<..R>) -> Req<..{ .tag: i64, ..R }> {
+fun add<R: !{ .tag }>(r: Req<..R>) -> Req<..{ .tag: i64, ..R }> {
     Req(data = .{ .tag = 1, ..r.data })
 }
 

@@ -1,5 +1,5 @@
 // RFC-0191: a replaced field is overwritten, so a generic body may read it after the spread.
-fun bump<record R: .{ .n: i64, .. }>(r: .{ ..R }) -> .{ ..R } { .{ ..r, .n = r.n + 1 } }
+fun bump<R: .{ .n: i64, .. }>(r: .{ ..R }) -> .{ ..R } { .{ ..r, .n = r.n + 1 } }
 
 fun main() {
     let b := bump(bump(.{ .n = 1, .tag = 9 }));

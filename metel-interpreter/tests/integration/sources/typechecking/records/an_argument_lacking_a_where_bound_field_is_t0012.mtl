@@ -1,6 +1,6 @@
-record Builder<record R> { name: String, data: .{ ..R } }
+record Builder<R> { name: String, data: .{ ..R } }
 
-fun auth_of<record R>(b: Builder<..R>) -> String where R = .{ .auth: String, .. } {
+fun auth_of<R>(b: Builder<..R>) -> String where R = .{ .auth: String, .. } {
     b.data.auth
 }
 
