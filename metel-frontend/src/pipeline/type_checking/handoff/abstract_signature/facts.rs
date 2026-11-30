@@ -246,7 +246,9 @@ impl FactFreezer<'_> {
                     .collect::<Result<_, MetelError>>()?,
                 open: row.open,
             },
-            GenericBound::AllFields { aspects, except } => AbstractBound::AllFields {
+            GenericBound::AllFields {
+                aspects, except, ..
+            } => AbstractBound::AllFields {
                 aspects: aspects
                     .iter()
                     .map(|aspect| self.aspect(aspect, index, polarity))

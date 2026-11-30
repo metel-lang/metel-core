@@ -2573,6 +2573,9 @@ pub enum GenericBound {
     AllFields {
         aspects: Vec<String>,
         except: Vec<String>,
+        /// RFC-0254: `where ..T: A` on a type parameter used as a type walks `T`'s extracted
+        /// (interface) row, its public fields; an open-row tail walks the argument's own fields.
+        interface: bool,
     },
 }
 
@@ -4925,7 +4928,9 @@ impl TypeDefinitionRegistry {
                         GenericBound::Row(row) => {
                             self.row_condition_holds(current_module, arg, row, false)
                         }
-                        GenericBound::AllFields { aspects, except } => {
+                        GenericBound::AllFields {
+                            aspects, except, ..
+                        } => {
                             self.all_fields_hold(current_module, arg, aspects, except, assumptions)
                         }
                     };
@@ -5226,6 +5231,69 @@ impl TypeDefinitionRegistry {
         }
     }
 
+    /// RFC-0254 (row-extraction legality-1): `..T` of a known type. A struct's row is its public
+    /// fields in every module (a `record`'s, all of them, until #2138); a reference's, its
+    /// referent's; a primitive's, an enum's, an array's or a function's, empty. `None` while the
+    /// source is still unknown.
+    fn extracted_row_fields(
+        &self,
+        current_module: &[String],
+        source: &InferType,
+    ) -> Option<Vec<(String, InferType)>> {
+        match source {
+            InferType::Reference(inner) | InferType::MutReference(inner) => {
+                self.extracted_row_fields(current_module, inner)
+            }
+            InferType::Concrete(ty) if ty.is_numeric() => Some(Vec::new()),
+            InferType::Never
+            | InferType::Fun(..)
+            | InferType::Array(_)
+            | InferType::SizedArray(..)
+            | InferType::Concrete(
+                Type::Boolean
+                | Type::Str
+                | Type::Char
+                | Type::Never
+                | Type::Array(_)
+                | Type::SizedArray(..)
+                | Type::Fun(..),
+            ) => Some(Vec::new()),
+            InferType::Named(name, _, nominal) => {
+                let id = nominal
+                    .get()
+                    .filter(|id| self.struct_fields_by_id(*id).is_some())
+                    .or_else(|| {
+                        self.projection_struct_fields(current_module, name)
+                            .map(|(id, _, _)| id)
+                    });
+                let Some(id) = id else {
+                    return matches!(
+                        self.visible_type_kind(current_module, name),
+                        Some(VisibleTypeKind::Enum)
+                    )
+                    .then(Vec::new);
+                };
+                let fields = self.row_condition_fields(current_module, source)?;
+                if self.record_structs.contains(&id) {
+                    return Some(fields);
+                }
+                let public: Vec<&str> = self
+                    .struct_fields_by_id(id)?
+                    .iter()
+                    .filter(|f| f.visibility == Visibility::Public)
+                    .map(|f| f.name.as_str())
+                    .collect();
+                Some(
+                    fields
+                        .into_iter()
+                        .filter(|(label, _)| public.contains(&label.as_str()))
+                        .collect(),
+                )
+            }
+            _ => self.row_condition_fields(current_module, source),
+        }
+    }
+
     /// Resolve row projections only after their source record is known.
     pub(crate) fn resolve_row_views(&self, module: &[String], ty: &InferType) -> InferType {
         let resolve = |ty: &InferType| self.resolve_row_views(module, ty);
@@ -5240,7 +5308,7 @@ impl TypeDefinitionRegistry {
                 {
                     return type_to_infer(ty);
                 }
-                self.row_condition_fields(module, &source)
+                self.extracted_row_fields(module, &source)
                     .map_or_else(|| InferType::RowView(Box::new(source)), InferType::Record)
             }
             InferType::Fun(args, ret, call, usage, mutation) => InferType::Fun(
@@ -5899,6 +5967,7 @@ impl TypeDefinitionRegistry {
                         GenericBound::AllFields {
                             aspects,
                             except,
+                            ..
                         } => self.all_fields_bound_entailed(
                             current_module,
                             aspects,
@@ -5915,10 +5984,12 @@ impl TypeDefinitionRegistry {
                         GenericBound::AllFields {
                             aspects,
                             except,
+                            ..
                         } => declared_negative.iter().any(|candidate| {
                             matches!(candidate, GenericBound::AllFields {
                                 aspects: declared_aspects,
                                 except: declared_except,
+                                ..
                             } if declared_aspects == aspects && declared_except == except)
                         }),
                     });
@@ -6580,6 +6651,7 @@ impl TypeDefinitionRegistry {
             let GenericBound::AllFields {
                 aspects: declared_aspects,
                 except: declared_except,
+                ..
             } = bound
             else {
                 return false;

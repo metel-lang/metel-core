@@ -1067,6 +1067,8 @@ pub(super) fn collect_fun_type_var_bounds(
             map.entry(tv).or_default().push(GenericBound::AllFields {
                 aspects,
                 except: vec![],
+                // RFC-0254: on a type parameter used as a type, its extracted (public) row.
+                interface: generic_used_as_type(fun, &constraint.var),
             });
         }
         for constraint in &wc.constraints {
@@ -1141,7 +1143,12 @@ pub(super) fn collect_fun_type_var_record_kinds(
 ) -> HashMap<TypeVar, bool> {
     let mut map: HashMap<TypeVar, bool> = HashMap::new();
     for gp in &fun.generics {
-        if (gp.is_record || gp.is_row)
+        // A row binder, or a parameter only ever a row, stands for a row; a row bound asks for a
+        // record (#2138 lets structs meet it). A whole `T` that is also written `..T` is neither:
+        // `..T` extracts whatever `T` is.
+        let row_kinded = gp.is_row && (gp.row_binder || !generic_used_as_type(fun, &gp.name))
+            || gp.bounds.iter().any(|b| b.row_bound().is_some());
+        if (gp.is_record || row_kinded)
             && let Some(&tv) = generic_map.get(&gp.name)
         {
             map.insert(tv, true);
@@ -1321,7 +1328,11 @@ fn field_wise_bounds(
             }
         }
         consumed.push(index);
-        out.push(GenericBound::AllFields { aspects, except });
+        out.push(GenericBound::AllFields {
+            aspects,
+            except,
+            interface: false,
+        });
     }
     Ok(out)
 }
@@ -1349,7 +1360,21 @@ fn field_wise_names_nominal_row_arg(fun: &FunDecl, index: usize) -> bool {
         .iter()
         .filter_map(|param| param.type_ann.as_ref())
         .chain(fun.return_type.as_ref())
-        .any(|ty| type_names_row_arg(ty, &constraint.var))
+        .any(|ty| {
+            type_names_row_arg(ty, &constraint.var)
+                // RFC-0254: `where ..T: A` on a type parameter used as a type extracts its row.
+                || crate::pipeline::parsing::row_binders::mentions_as_type(ty, &constraint.var)
+        })
+}
+
+/// RFC-0254: whether a type parameter is used as a type in `fun`'s signature, so `..T` extracts
+/// the row of whatever it is, rather than making `T` record-kinded.
+pub(super) fn generic_used_as_type(fun: &FunDecl, name: &str) -> bool {
+    fun.params
+        .iter()
+        .filter_map(|param| param.type_ann.as_ref())
+        .chain(fun.return_type.as_ref())
+        .any(|ty| crate::pipeline::parsing::row_binders::mentions_as_type(ty, name))
 }
 
 /// Whether `ty` contains `Nominal<.., ..R, ..>` for the row variable `var`.

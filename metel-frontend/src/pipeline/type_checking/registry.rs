@@ -282,6 +282,7 @@ pub(crate) fn impl_nominal_row_arg_all_fields(
                         .filter_map(|b| b.aspect_name().map(str::to_string))
                         .collect(),
                     except: vec![],
+                    interface: false,
                 },
             )
         })
@@ -308,6 +309,7 @@ pub(crate) fn record_target_all_fields(ib: &crate::data::ast::ImplBlock) -> Vec<
                 .filter_map(|b| b.aspect_name().map(str::to_string))
                 .collect(),
             except: fields.iter().map(|(label, _)| label.clone()).collect(),
+            interface: false,
         })
         .collect()
 }

@@ -284,12 +284,18 @@ fn check_forwarded_variable_bounds(
                 GenericBound::AllFields {
                     aspects: left_aspects,
                     except: left_except,
+                    interface: left_interface,
                 },
                 GenericBound::AllFields {
                     aspects: right_aspects,
                     except: right_except,
+                    interface: right_interface,
                 },
-            ) => left_aspects == right_aspects && left_except == right_except,
+            ) => {
+                left_aspects == right_aspects
+                    && left_except == right_except
+                    && left_interface == right_interface
+            }
             _ => false,
         })
     };

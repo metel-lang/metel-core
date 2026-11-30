@@ -335,7 +335,9 @@ pub fn check_row_only_params(
     Ok(())
 }
 
-fn mentions_as_type(t: &TypeExpr, name: &str) -> bool {
+/// Whether `name` occurs in `t` as a type (not only under `..`).
+#[must_use]
+pub fn mentions_as_type(t: &TypeExpr, name: &str) -> bool {
     match t {
         TypeExpr::Named(n, args, _) => n == name || args.iter().any(|a| mentions_as_type(a, name)),
         TypeExpr::Record(fields) | TypeExpr::OpenRecord(fields, _) => {
