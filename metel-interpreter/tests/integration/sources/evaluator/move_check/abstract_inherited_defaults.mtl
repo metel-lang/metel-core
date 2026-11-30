@@ -10,7 +10,7 @@ struct Box<T> { pub value: T }
 struct Other<T> { pub value: T }
 extend<T> Box<T>: Echo {}
 extend<T> Other<T>: Echo {}
-extend<R> .{ ..R }: Echo {}
+extend<..R> .{ R }: Echo {}
 extend<T: Copy> Box<T>: Repeat<T> {}
 
 fun main() {

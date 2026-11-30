@@ -4,8 +4,8 @@ record Session<R> { data: .{ ..R } }
 struct Host {}
 
 extend Host {
-    fun read_removed<R, Rest>(value: Session<..Rest>) -> String
-    where R = .{ .token: String, ..Rest } {
+    fun read_removed<..R, ..Rest>(value: Session<Rest>) -> String
+    where R = .{ .token: String, Rest } {
         value.data.token // ERROR[T0003]
     }
 }

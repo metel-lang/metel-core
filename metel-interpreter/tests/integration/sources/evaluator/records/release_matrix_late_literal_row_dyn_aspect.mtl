@@ -6,12 +6,12 @@ aspect Named {
 
 record Req<R> { data: .{ ..R } }
 
-extend<R: .{ .host: String, .. }> Req<..R>: Named {
+extend<..R: .{ .host: String, .. }> Req<R>: Named {
     fun name(&self) -> String { self.data.host.clone() }
 }
 
-extend<R: !{ .host }> Req<..R> {
-    fun host(self, h: String) -> Req<..{ .host: String, ..R }> {
+extend<..R: !{ .host }> Req<R> {
+    fun host(self, h: String) -> Req<..{ .host: String, R }> {
         Req { data = .{ .host = h, ..self.data } }
     }
 }

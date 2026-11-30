@@ -1,7 +1,7 @@
 struct NotClone {}
 
-fun clone_head<R>(value: .{ .fixed: NotClone, ..R })
-where ..R: Clone {
+fun clone_head<..R>(value: .{ .fixed: NotClone, R })
+where R: Clone {
     value.clone() // ERROR[T0035]
 }
 

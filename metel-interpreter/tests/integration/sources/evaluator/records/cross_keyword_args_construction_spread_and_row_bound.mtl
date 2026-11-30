@@ -1,6 +1,6 @@
 // #1945: ordinary function keyword arguments and record updates remain independent.
 struct Line { price: i64, qty: i64 }
-fun discount<R: .{ .price: i64, .. }>(line: .{ ..R }, pct: i64) -> .{ ..R } {
+fun discount<..R: .{ .price: i64, .. }>(line: .{ R }, pct: i64) -> .{ R } {
     .{ ..line, .price = line.price * (100 - pct) / 100 }
 }
 fun total(l: Line) -> i64 { l.price * l.qty }

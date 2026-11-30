@@ -1,5 +1,5 @@
-fun strip_two<R, Mid, Rest>(d: .{ ..R }) -> .{ ..Rest }
-where R = .{ .token: String, ..Mid }, Mid = .{ .user: i64, ..Rest } {
+fun strip_two<..R, ..Mid, ..Rest>(d: .{ R }) -> .{ Rest }
+where R = .{ .token: String, Mid }, Mid = .{ .user: i64, Rest } {
     let .{ .token: _, .user: _, ..rest } := d;
     rest
 }

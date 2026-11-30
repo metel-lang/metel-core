@@ -7,22 +7,22 @@ aspect Describe { fun describe(self) -> i64; }
 
 record Session<R> { id: i64, data: .{ ..R } }
 
-extend<R: .{ .token: String, .. }> Session<..R>: Describe {
+extend<..R: .{ .token: String, .. }> Session<R>: Describe {
     fun describe(self) -> i64 { 1 }
 }
 
-extend<R: !{ .token }> Session<..R>: Describe {
+extend<..R: !{ .token }> Session<R>: Describe {
     fun describe(self) -> i64 { 2 }
 }
 
 // `a: i64` and `a: String` cannot both hold of one row, so these are disjoint too.
 aspect Tag { fun tag(self) -> i64; }
 
-extend<R: .{ .a: i64, .. }> Session<..R>: Tag {
+extend<..R: .{ .a: i64, .. }> Session<R>: Tag {
     fun tag(self) -> i64 { 10 }
 }
 
-extend<R: .{ .a: String, .. }> Session<..R>: Tag {
+extend<..R: .{ .a: String, .. }> Session<R>: Tag {
     fun tag(self) -> i64 { 20 }
 }
 

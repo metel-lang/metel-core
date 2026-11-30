@@ -3,6 +3,6 @@
 
 struct Wrapper<T> { v: T }
 
-fun foo<R>(w: Wrapper<..R>) -> i64 { 0 }
+fun foo<..R>(w: Wrapper<R>) -> i64 { 0 }
 
 fun main() {}

@@ -4,7 +4,7 @@ record Req<R> { data: .{ ..R } }
 type WithHost<R> := Req<..{ .host: String, ..R }>;
 record Wrapped<R> { inner: Req<..{ .id: i64, ..R }> }
 
-fun add<R: !{ .host }>(r: Req<..R>, h: String) -> WithHost<..R> {
+fun add<..R: !{ .host }>(r: Req<R>, h: String) -> WithHost<R> {
     Req(data = .{ .host = h, ..r.data })
 }
 

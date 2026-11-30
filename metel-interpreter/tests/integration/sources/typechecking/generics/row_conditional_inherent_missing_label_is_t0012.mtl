@@ -3,7 +3,7 @@
 
 record Session<R> { id: i64, data: .{ ..R } }
 
-extend<R: .{ .token: String, .. }> Session<..R> {
+extend<..R: .{ .token: String, .. }> Session<R> {
     fun with_token(self) -> i64 { self.id }
 }
 

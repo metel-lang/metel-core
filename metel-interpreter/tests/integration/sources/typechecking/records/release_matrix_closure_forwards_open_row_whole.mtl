@@ -1,8 +1,8 @@
 // RFC-0179: a closure that captures an open-row parameter and passes it on forgets nothing, so
 // no `where ..R: Copy` is needed.
 type Callback := once || -> i64;
-fun head<R>(value: .{ .id: i64, ..R }) -> i64 { value.id }
-fun accepted<R>(value: .{ .id: i64, ..R }) -> i64 {
+fun head<..R>(value: .{ .id: i64, R }) -> i64 { value.id }
+fun accepted<..R>(value: .{ .id: i64, R }) -> i64 {
     let callback: Callback := [value] once || {
         head(value)
     };

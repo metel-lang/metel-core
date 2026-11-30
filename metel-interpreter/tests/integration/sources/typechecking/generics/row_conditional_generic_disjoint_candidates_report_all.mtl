@@ -2,14 +2,14 @@
 
 aspect Label { fun label(self) -> String; }
 
-extend<R: .{ .tag: i64, .. }> .{ ..R }: Label {
+extend<..R: .{ .tag: i64, .. }> .{ R }: Label {
     fun label(self) -> String { "integer" }
 }
 
-extend<R: .{ .tag: String, .. }> .{ ..R }: Label {
+extend<..R: .{ .tag: String, .. }> .{ R }: Label {
     fun label(self) -> String { "text" }
 }
 
-fun use<R>(value: .{ ..R }) -> String {
+fun use<..R>(value: .{ R }) -> String {
     value.label() // ERROR[T0035]
 }

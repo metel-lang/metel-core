@@ -4,10 +4,10 @@
 aspect Mark {}
 aspect Label { fun label(&self) -> String; }
 
-extend<R> .{ ..R }: Label where ..R: Mark {
+extend<..R> .{ R }: Label where R: Mark {
     fun label(&self) -> String { "marked".to_string() }
 }
 
-fun use<R>(value: .{ ..R }) -> String where ..R: Mark {
+fun use<..R>(value: .{ R }) -> String where R: Mark {
     value.label()
 }

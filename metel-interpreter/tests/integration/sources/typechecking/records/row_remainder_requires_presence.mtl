@@ -1,4 +1,4 @@
-fun bad<R>(r: .{ ..R }) -> i64 {
+fun bad<..R>(r: .{ R }) -> i64 {
     match (r) {
         .{ .id, ..rest } => id // ERROR[T0012]
     }

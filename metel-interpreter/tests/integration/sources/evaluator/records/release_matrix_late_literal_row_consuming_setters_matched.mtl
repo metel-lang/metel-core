@@ -2,8 +2,8 @@
 // destructured field by field.
 record Req<R> { data: .{ ..R } }
 
-extend<R: !{ .host }> Req<..R> {
-    fun host(self, h: String) -> Req<..{ .host: String, ..R }> {
+extend<..R: !{ .host }> Req<R> {
+    fun host(self, h: String) -> Req<..{ .host: String, R }> {
         Req { data = .{ .host = h, ..self.data } }
     }
 }

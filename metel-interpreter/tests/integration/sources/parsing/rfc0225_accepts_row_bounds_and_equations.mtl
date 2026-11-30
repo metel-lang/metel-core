@@ -3,8 +3,8 @@ record Packet<R> { data: .{ ..R } }
 fun positive<R: .{ .x: i64, .. }>(r: R) -> i64 { r.x }
 fun mixed<R: .{ .x: i64, !.token, .. }>(r: R) -> i64 { r.x }
 fun whole_row_negative<R: !{ .token }>(r: R) -> i64 { 1 }
-fun strip<R, Rest>(value: Packet<..R>) -> Packet<..Rest>
-where R = .{ .token: String, ..Rest } {
+fun strip<..R, ..Rest>(value: Packet<R>) -> Packet<Rest>
+where R = .{ .token: String, Rest } {
     let .{ .token: _, ..rest } := value.data;
     Packet(data = rest)
 }

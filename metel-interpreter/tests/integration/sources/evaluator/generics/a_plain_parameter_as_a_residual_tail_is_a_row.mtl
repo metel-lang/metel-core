@@ -2,7 +2,7 @@
 // row parameter, as `record R` used that way was.
 record Handle { fd: i64, name: String }
 
-fun get_fd<R>(h: Handle.{ .fd, ..R }) -> i64 { h.fd }
+fun get_fd<..R>(h: Handle.{ .fd, R }) -> i64 { h.fd }
 
 fun main() {
     assert(get_fd(Handle(fd = 3, name = "x".to_string())) == 3);

@@ -2,10 +2,10 @@
 // `!.x: T` (no such label of that type), in the braces of the positive ones.
 record Session<R> { id: i64, data: .{ ..R } }
 
-extend<R: .{ .token: String, !.id, .. }> Session<..R> {
+extend<..R: .{ .token: String, !.id, .. }> Session<R> {
     fun kind(&self) -> i64 { 1 }
 }
-extend<R: .{ !.token, .. }> Session<..R> {
+extend<..R: .{ !.token, .. }> Session<R> {
     fun kind(&self) -> i64 { 2 }
 }
 

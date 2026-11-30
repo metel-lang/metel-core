@@ -9,7 +9,7 @@ fun narrow(p: Point) -> i64 {
     just_x.x
 }
 
-fun add<R: !{ .tag }>(r: Req<..R>) -> Req<..{ .tag: i64, ..R }> {
+fun add<..R: !{ .tag }>(r: Req<R>) -> Req<..{ .tag: i64, R }> {
     Req(data = .{ .tag = 1, ..r.data })
 }
 

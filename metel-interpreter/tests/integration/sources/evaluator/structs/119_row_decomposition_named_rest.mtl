@@ -7,8 +7,8 @@
 // `row`-kinded generic but carries no further value yet, mirroring sec1's
 // own treatment of a bare row variable.
 
-fun split<R, Rest>(p: .{ .token: i64, ..R }) -> i64
-where R = .{ .extra: i64, ..Rest }
+fun split<..R, ..Rest>(p: .{ .token: i64, R }) -> i64
+where R = .{ .extra: i64, Rest }
 {
     p.token + p.extra
 }

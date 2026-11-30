@@ -1,4 +1,4 @@
-fun head<R>(v: .{ .xs: [i64; 3], ..R }) -> i64 where ..R: Copy {
+fun head<..R>(v: .{ .xs: [i64; 3], R }) -> i64 where R: Copy {
     let w := v;
     v.xs[0] + w.xs[1]
 }

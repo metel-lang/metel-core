@@ -1,5 +1,5 @@
-fun take_id<R, Rest>(r: .{ .id: i64, ..R }) -> i64
-where R = .{ .extra: i64, ..Rest }
+fun take_id<..R, ..Rest>(r: .{ .id: i64, R }) -> i64
+where R = .{ .extra: i64, Rest }
 {
     let var .{ .id, ..rest } := r;
     id = id + 1;
@@ -12,7 +12,7 @@ fun take_extra(r: .{ .id: i64, .extra: i64 }) -> i64 {
     extra
 }
 
-fun add_auth<R: !{ .auth }>(r: .{ ..R }, auth: i64) -> .{ ..R, .auth: i64 } {
+fun add_auth<..R: !{ .auth }>(r: .{ R }, auth: i64) -> .{ R, .auth: i64 } {
     .{ ..r, .auth = auth }
 }
 

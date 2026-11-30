@@ -1278,21 +1278,26 @@ fn resolve_decomposed_fields(
 fn field_wise_bounds(
     tail: &RowTail,
     explicit: &[String],
-    decomposed: &[(String, TypeExpr)],
     where_clause: Option<&WhereClause>,
     consumed: &mut Vec<usize>,
 ) -> Result<Vec<GenericBound>, MetelError> {
     let (Some(name), Some(where_clause)) = (&tail.var, where_clause) else {
         return Ok(vec![]);
     };
-    let remainder = where_clause
-        .row_equation_for(name)
-        .and_then(|equation| equation.tail.var.as_deref());
+    // Every equation on the tail (`where R = .{ .a: T, ..A }, R = .{ .b: U, ..B }`) has its own
+    // remainder, which excludes that equation's labels.
+    let remainder_of = |var: &str| {
+        where_clause
+            .row_equations
+            .iter()
+            .filter(|equation| equation.var == *name)
+            .find(|equation| equation.tail.var.as_deref() == Some(var))
+    };
     let mut out = vec![];
     for (index, constraint) in where_clause.field_wise.iter().enumerate() {
         let mut except: Vec<String> = explicit.to_vec();
-        if remainder == Some(constraint.var.as_str()) {
-            except.extend(decomposed.iter().map(|(label, _)| label.clone()));
+        if let Some(equation) = remainder_of(&constraint.var) {
+            except.extend(equation.fields.iter().map(|(label, _)| label.clone()));
         } else if constraint.var != *name {
             continue;
         }
@@ -1445,7 +1450,6 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             param_bounds.extend(field_wise_bounds(
                 tail,
                 &explicit,
-                &decomposed,
                 fun.where_clause.as_ref(),
                 &mut consumed_field_wise,
             )?);
@@ -1463,7 +1467,6 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             // width-subtyping check.
             let decomposed =
                 resolve_decomposed_fields(tail, fun.where_clause.as_ref(), &fun.generics)?;
-            let projection_decomposed = decomposed.clone();
             let tv = fresh_type_var();
             let row = RowConstraint {
                 fields: fields
@@ -1487,7 +1490,6 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             let field_wise = field_wise_bounds(
                 tail,
                 fields,
-                &projection_decomposed,
                 fun.where_clause.as_ref(),
                 &mut consumed_field_wise,
             )?;

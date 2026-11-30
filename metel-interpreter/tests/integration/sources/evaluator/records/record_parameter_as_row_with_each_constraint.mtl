@@ -3,14 +3,14 @@
 // parameter with the remainder anonymous; `each` stays an ordinary identifier elsewhere.
 record Point { x: i64, name: i64 }
 
-fun get_x<R>(p: .{ .x: i64, ..R }) -> i64 { p.x }
+fun get_x<..R>(p: .{ .x: i64, R }) -> i64 { p.x }
 
-fun rest_of<R>(p: .{ .x: i64, ..R }) -> R {
+fun rest_of<..R>(p: .{ .x: i64, R }) -> .{ R } {
     let .{ .x, ..rest } := p;
     rest
 }
 
-fun twice<R>(p: .{ .x: i64, ..R }) -> (.{ ..R }, R) where ..R: Copy {
+fun twice<..R>(p: .{ .x: i64, R }) -> (.{ R }, .{ R }) where R: Copy {
     let .{ .x, ..rest } := p;
     (rest, rest)
 }

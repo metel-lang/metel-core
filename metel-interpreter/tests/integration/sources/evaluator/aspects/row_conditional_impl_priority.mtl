@@ -10,7 +10,7 @@ extend Session<.{ .token: String }>: Describe {
     fun describe(self) -> i64 { 1 }
 }
 
-extend<R: .{ .token: String, .. }> Session<..R>: Describe {
+extend<..R: .{ .token: String, .. }> Session<R>: Describe {
     fun describe(self) -> i64 { 2 }
 }
 

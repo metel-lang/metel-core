@@ -6,7 +6,7 @@ aspect Describe { fun describe(self) -> i64; }
 
 record Session<R> { id: i64, data: .{ ..R } }
 
-extend<R: .{ .token: String, .. }> Session<..R>: Describe {
+extend<..R: .{ .token: String, .. }> Session<R>: Describe {
     fun describe(self) -> i64 { self.id }
 }
 
