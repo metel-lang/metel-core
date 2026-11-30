@@ -798,6 +798,141 @@ fn build_remainder_type(
     })
 }
 
+/// RFC-0254 (open-rows legality-6, -7): a struct value spread is shorthand for the field accesses it
+/// stands for, written where it is: it reaches every field field access reaches there (all of them
+/// inside the declaring module, the public ones elsewhere). A borrowed source keeps its value (its
+/// reached fields are copied; the caller checks they are `Copy`). An owned source has its reached
+/// fields moved, so it must reach every one, and the value is consumed with its brand forgotten:
+/// the explicit conversion to an anonymous record. An owned spread of a `Drop` type would break up
+/// a value its destructor needs, and is rejected.
+pub(super) fn struct_spread_fields(
+    name: &str,
+    args: &[InferType],
+    nominal_id: Option<crate::identity::symbols::SymbolId>,
+    through_reference: bool,
+    span: &Span,
+    ctx: &InferContext,
+) -> Result<Vec<(String, InferType)>, MetelError> {
+    let declared: Vec<String> = nominal_id
+        .and_then(|id| ctx.registry().struct_fields_by_id(id))
+        .or_else(|| ctx.get_struct_fields(name))
+        .map(|fields| fields.iter().map(|f| f.name.clone()).collect())
+        .ok_or_else(|| {
+            MetelError::type_error(
+                TypeErrorCode::T0012,
+                format!("cannot determine the fields of `{name}`"),
+                span,
+            )
+        })?;
+    let mut reached = Vec::new();
+    let mut left_behind = Vec::new();
+    let mut type_params = None;
+    for field in &declared {
+        let (entry, declaring_module, visibility, params) =
+            super::resolve_struct_field_by_identity(ctx, nominal_id, name, field, span)?;
+        type_params = type_params.or(params);
+        if super::check_field_visibility(
+            &entry,
+            name,
+            ctx.current_module_path(),
+            declaring_module.as_ref(),
+            visibility.as_ref(),
+            span,
+            "spread",
+        )
+        .is_ok()
+        {
+            reached.push((entry.name.clone(), entry.ty.clone()));
+        } else {
+            left_behind.push(entry.name.clone());
+        }
+    }
+    if !through_reference {
+        if let Some(field) = left_behind.first() {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0009,
+                format!(
+                    "spreading an owned `{name}` here would leave its private field `{field}` behind; \
+                     spread a borrow, `.{{ ..&value }}`, to copy the fields reachable here"
+                ),
+                span,
+            ));
+        }
+        let ty = InferType::Named(
+            name.to_string(),
+            args.to_vec(),
+            crate::data::types::NominalId::NONE,
+        );
+        if ctx.registry().infer_type_satisfies_aspect(
+            ctx.current_module_path(),
+            &ty,
+            "Drop",
+            &ctx.current_aspect_assumptions(),
+        ) {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0012,
+                format!(
+                    "cannot spread an owned `{name}`: it implements `Drop`, whose destructor needs \
+                     the whole value; spread a borrow, `.{{ ..&value }}`, to copy its fields"
+                ),
+                span,
+            ));
+        }
+    }
+    let mut subst = super::Substitution::new();
+    for (param, arg) in type_params.unwrap_or_default().iter().zip(args) {
+        subst.bind(*param, arg.clone());
+    }
+    let mut fields: Vec<(String, InferType)> = reached
+        .into_iter()
+        .map(|(label, ty)| (label, subst.apply(&ty)))
+        .collect();
+    fields.sort_by(|(left, _), (right, _)| crate::data::types::label_cmp(left, right));
+    Ok(fields)
+}
+
+/// RFC-0254 (open-rows legality-6, -7): a residual's spread reaches its present fields that field
+/// access reaches here; an owned one must reach them all, as for a whole struct.
+pub(super) fn residual_spread_fields(
+    brand: &str,
+    fields: Vec<(String, InferType)>,
+    through_reference: bool,
+    span: &Span,
+    ctx: &InferContext,
+) -> Result<Vec<(String, InferType)>, MetelError> {
+    let mut reached = Vec::new();
+    for (label, ty) in fields {
+        let visible = match super::resolve_struct_field_by_identity(ctx, None, brand, &label, span)
+        {
+            Ok((entry, declaring_module, visibility, _)) => super::check_field_visibility(
+                &entry,
+                brand,
+                ctx.current_module_path(),
+                declaring_module.as_ref(),
+                visibility.as_ref(),
+                span,
+                "spread",
+            )
+            .is_ok(),
+            // A record brand (or one this module cannot name) keeps its present fields.
+            Err(_) => true,
+        };
+        if visible {
+            reached.push((label, ty));
+        } else if !through_reference {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0009,
+                format!(
+                    "spreading an owned `{brand}` here would leave its private field `{label}` \
+                     behind; spread a borrow, `.{{ ..&value }}`, to copy the fields reachable here"
+                ),
+                span,
+            ));
+        }
+    }
+    Ok(reached)
+}
+
 pub(super) fn nominal_record_fields(
     name: &str,
     args: &[InferType],

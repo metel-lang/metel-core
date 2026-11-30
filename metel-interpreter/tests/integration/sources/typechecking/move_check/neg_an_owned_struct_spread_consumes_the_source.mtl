@@ -1,0 +1,8 @@
+// RFC-0254 (open-rows legality-7): an owned spread that reaches every field consumes the source.
+struct Ledger { total: i64, owner: String }
+
+fun main() {
+    let ledger := Ledger(total = 3, owner = "a".to_string());
+    let row := .{ ..ledger };
+    let again := ledger.owner;
+}

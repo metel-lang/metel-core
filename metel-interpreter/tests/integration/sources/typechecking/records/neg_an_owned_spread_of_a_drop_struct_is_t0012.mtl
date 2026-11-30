@@ -1,0 +1,12 @@
+// RFC-0254 (open-rows legality-7): an owned spread of a `Drop` type would break up the value its
+// destructor needs.
+struct File { fd: i64 }
+
+extend File: Drop {
+    fun drop(&var self) {}
+}
+
+fun main() {
+    let f := File(fd = 3);
+    let row := .{ ..f };
+}

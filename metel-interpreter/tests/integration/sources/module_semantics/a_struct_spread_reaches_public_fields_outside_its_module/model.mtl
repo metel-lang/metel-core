@@ -1,0 +1,3 @@
+pub struct Session { pub token: i64, pub id: i32, user: String }
+
+pub fun open(user: String) -> Session { Session(token = 7, id = 1, user = user) }
