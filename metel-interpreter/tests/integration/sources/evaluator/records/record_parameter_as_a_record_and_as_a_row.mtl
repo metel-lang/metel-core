@@ -4,7 +4,7 @@ fun both<R: .{ .x: i64, .. }>(p: R) -> .{ ..R } { p }
 
 fun split<R: .{ .x: i64, .. }>(p: R) -> (i64, .{ ..R }) { (p.x, p) }
 
-fun with_token<R: !{ .token }>(p: R, t: i64) -> .{ .token: i64, ..R } {
+fun with_token<..R: !{ .token }>(p: .{ R }, t: i64) -> .{ .token: i64, R } {
     .{ .token = t, ..p }
 }
 
