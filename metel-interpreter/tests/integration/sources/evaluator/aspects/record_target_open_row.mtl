@@ -6,11 +6,11 @@
 aspect Describe { fun describe(&self) -> String; }
 aspect Area { fun area(&self) -> i64; }
 
-extend<R> .{ ..R }: Describe {
+extend<..R> .{ R }: Describe {
     fun describe(&self) -> String { "a record".to_string() }
 }
 
-extend<R: .{ .w: i64, .h: i64, .. }> .{ ..R }: Area {
+extend<..R: .{ .w: i64, .h: i64, .. }> .{ R }: Area {
     fun area(&self) -> i64 { self.w * self.h }
 }
 

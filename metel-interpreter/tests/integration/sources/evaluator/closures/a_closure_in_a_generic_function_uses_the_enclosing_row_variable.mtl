@@ -1,13 +1,13 @@
 // Inside a generic function a closure's annotations may name the enclosing function's row variable,
 // in the parameter position, the return position or both. A closure nested in a closure, and a
 // return type left to inference, are their own fixture.
-fun keep<R>(r: .{ .x: i64, ..R }) -> i64 {
-    let f := |p: .{ .x: i64, ..R }| -> .{ .x: i64, ..R } { p };
+fun keep<..R>(r: .{ .x: i64, R }) -> i64 {
+    let f := |p: .{ .x: i64, R }| -> .{ .x: i64, R } { p };
     return f(r).x;
 }
 
-fun param_only<R>(r: .{ .x: i64, ..R }) -> i64 {
-    let g := |p: .{ .x: i64, ..R }| -> i64 { p.x + 1 };
+fun param_only<..R>(r: .{ .x: i64, R }) -> i64 {
+    let g := |p: .{ .x: i64, R }| -> i64 { p.x + 1 };
     return g(r);
 }
 

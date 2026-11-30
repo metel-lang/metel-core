@@ -2,8 +2,8 @@
 // conditional impl takes an open-row parameter whose remainder holds a String.
 record Cfg<R> { data: .{ ..R } }
 
-extend<R: .{ .port: i64, .. }> Cfg<..R> {
-    fun with<Q>(self, extra: .{ .n: i64, ..Q }) -> i64 { self.data.port + extra.n }
+extend<..R: .{ .port: i64, .. }> Cfg<R> {
+    fun with<..Q>(self, extra: .{ .n: i64, Q }) -> i64 { self.data.port + extra.n }
 }
 
 fun main() {

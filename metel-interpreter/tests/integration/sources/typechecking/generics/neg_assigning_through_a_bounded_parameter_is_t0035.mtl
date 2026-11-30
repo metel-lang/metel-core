@@ -1,0 +1,7 @@
+// RFC-0254 (row-bounds legality-11): a bound describes fields the body may see, not fields it
+// owns; it never grants a write, even through `&var T`.
+fun bump<T: .{ .count: i64, .. }>(p: &var T) {
+    p.count += 1;
+}
+
+fun main() {}

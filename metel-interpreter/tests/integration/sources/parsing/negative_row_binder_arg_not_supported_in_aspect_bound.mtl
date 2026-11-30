@@ -1,0 +1,13 @@
+// A row binder written as an aspect's own type argument is the same row splice as `..R`, and is
+// rejected the same way.
+aspect Bar<T> {
+    fun bar(self) -> i64;
+}
+
+struct Foo { x: i64 }
+
+extend<..R> Foo: Bar<R> {
+    fun bar(self) -> i64 { self.x }
+}
+
+fun main() {}

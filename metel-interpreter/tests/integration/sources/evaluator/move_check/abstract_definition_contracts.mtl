@@ -18,18 +18,18 @@ extend<T: Copy> Holder<T> { fun touch(&self) -> i64 { 1 } }
 extend<T: !Copy> Holder<T> { fun touch(self) -> i64 { 2 } }
 fun borrowed<T: Copy>(value: Holder<T>) -> i64 { value.touch() + value.touch() }
 
-fun strip<R, Rest>(value: .{ ..R }) -> .{ ..Rest }
-where R = .{ .token: String, ..Rest } {
+fun strip<..R, ..Rest>(value: .{ R }) -> .{ Rest }
+where R = .{ .token: String, Rest } {
     let .{ .token: _, ..rest } := value;
     rest
 }
-fun strip_two<R, Mid, Rest>(value: .{ ..R }) -> .{ ..Rest }
-where R = .{ .token: String, ..Mid }, Mid = .{ .count: i64, ..Rest } {
+fun strip_two<..R, ..Mid, ..Rest>(value: .{ R }) -> .{ Rest }
+where R = .{ .token: String, Mid }, Mid = .{ .count: i64, Rest } {
     let .{ .token: _, .count: _, ..rest } := value;
     rest
 }
-fun alternate<R, A, B>(value: .{ ..R }) -> .{ ..B }
-where R = .{ .a: i64, ..A }, R = .{ .b: i64, ..B } {
+fun alternate<..R, ..A, ..B>(value: .{ R }) -> .{ B }
+where R = .{ .a: i64, A }, R = .{ .b: i64, B } {
     let .{ .b, ..rest } := value;
     rest
 }

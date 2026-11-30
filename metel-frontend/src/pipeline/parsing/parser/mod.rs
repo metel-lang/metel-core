@@ -422,7 +422,9 @@ fn parse_opt_type_then_expr(
         .ok_or_else(|| MetelError::internal("expected type annotation or expression"))?;
     match next.as_rule() {
         Rule::type_expr => {
-            let type_ann = Some(parse_type_expr(next, filename)?);
+            let mut ty = parse_type_expr(next, filename)?;
+            row_binders::lower_body_type(&mut ty)?;
+            let type_ann = Some(ty);
             let expr_pair = inner
                 .next()
                 .ok_or_else(|| MetelError::internal("expected expression after type annotation"))?;
@@ -548,7 +550,11 @@ fn parse_fun_decl(
             Rule::where_clause => where_clause = Some(parse_where_clause(p, filename)?),
             Rule::fun_decl_param_list => params = parse_param_list(p, filename)?,
             Rule::type_expr => return_type = Some(parse_type_expr(p, filename)?),
-            Rule::block => body = Some(parse_block(p, filename)?),
+            Rule::block => {
+                body = Some(row_binders::with_body_scope(&generics, || {
+                    parse_block(p, filename)
+                })?);
+            }
             _ => {}
         }
     }
@@ -582,6 +588,8 @@ fn parse_fun_decl(
     };
     row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
     row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
+    let signature: Vec<&TypeExpr> = params.iter().filter_map(|p| p.type_ann.as_ref()).collect();
+    row_binders::check_row_only_params(&generics, where_clause.as_ref(), &signature, &span)?;
     Ok(FunDecl {
         visibility,
         name,
@@ -949,7 +957,10 @@ fn parse_extend_impl_block(
                         Rule::assoc_type_def => {
                             assoc_type_defs.push(parse_assoc_type_def(inner, filename)?);
                         }
-                        Rule::fun_decl => methods.push(parse_fun_decl(inner, filename, true)?),
+                        Rule::fun_decl => methods
+                            .push(row_binders::with_body_scope(&generics, || {
+                                parse_fun_decl(inner, filename, true)
+                            })?),
                         _ => {}
                     }
                 }
@@ -968,8 +979,21 @@ fn parse_extend_impl_block(
     for (_, _, args) in &mut aspects {
         for a in args {
             row_binders::lower_type(&scope, a, true)?;
+            // As for `..R` above: a row binder as an aspect's own type argument is a row splice.
+            if matches!(a, TypeExpr::RowArg(_)) {
+                return Err(MetelError::parse(
+                    ParseErrorCode::P0001,
+                    "a row splice (`..R`) is not supported in an aspect's own type argument list",
+                    &span,
+                ));
+            }
         }
     }
+    let mut determining: Vec<&TypeExpr> = vec![&target_type];
+    for (_, _, args) in &aspects {
+        determining.extend(args.iter());
+    }
+    row_binders::check_row_only_params(&generics, where_clause.as_ref(), &determining, &span)?;
     for m in &mut methods {
         let method_scope = scope.with(&m.generics);
         row_binders::lower_generics_and_where(&method_scope, &mut m.generics, &mut m.where_clause)?;

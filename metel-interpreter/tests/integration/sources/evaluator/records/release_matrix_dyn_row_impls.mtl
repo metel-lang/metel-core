@@ -1,9 +1,9 @@
 aspect Describe { fun describe(&self) -> String; }
 record Point { x: i64, y: i64 }
 extend Point: Describe { fun describe(&self) -> String { "point".to_string() } }
-extend<R> .{ ..R }: Describe where ..R: Copy { fun describe(&self) -> String { "copy-row".to_string() } }
+extend<..R> .{ R }: Describe where R: Copy { fun describe(&self) -> String { "copy-row".to_string() } }
 record Packet<R> { data: .{ ..R } }
-extend<R> Packet<..R>: Describe { fun describe(&self) -> String { "packet".to_string() } }
+extend<..R> Packet<R>: Describe { fun describe(&self) -> String { "packet".to_string() } }
 fun show(d: &dyn Describe) -> String { d.describe() }
 fun main() {
     let p := Point(x = 1, y = 2);

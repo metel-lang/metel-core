@@ -1,0 +1,12 @@
+// RFC-0208: a row binder is in scope in the body too: `Wrap<R>` in a `let` annotation passes its
+// row, as in the signature.
+struct Wrap<..R> { data: .{ R } }
+
+fun rewrap<..R>(w: Wrap<R>) -> Wrap<R> {
+    let again: Wrap<R> := w;
+    again
+}
+
+fun main() {
+    assert(rewrap(Wrap(data = .{ .x = 1 })).data.x == 1);
+}

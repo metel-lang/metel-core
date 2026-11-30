@@ -3,8 +3,8 @@
 
 record Session<R> { id: i64, data: .{ ..R } }
 
-fun authenticate<R, Rest>(s: Session<..R>) -> Session<..Rest>
-where R = .{ .token: String, ..Rest } {
+fun authenticate<..R, ..Rest>(s: Session<R>) -> Session<Rest>
+where R = .{ .token: String, Rest } {
     panic("unimplemented")
 }
 

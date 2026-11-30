@@ -10,16 +10,16 @@ extend f64: Tag { fun tag(self) -> i64 { 2 } }
 
 record Item { id: i64, weight: f64 }
 
-fun id_of<R>(p: .{ .id: i64, ..R }) -> i64 where ..R: Tag { p.id }
+fun id_of<..R>(p: .{ .id: i64, R }) -> i64 where R: Tag { p.id }
 
-fun token_of<R, Rest>(p: .{ ..R }) -> i64
-where R = .{ .token: i64, ..Rest }, ..Rest: Copy
+fun token_of<..R, ..Rest>(p: .{ R }) -> i64
+where R = .{ .token: i64, Rest }, Rest: Copy
 {
     p.token
 }
 
-fun whole<R, Rest>(p: .{ ..R }) -> i64
-where R = .{ .token: i64, ..Rest }, ..R: Tag
+fun whole<..R, ..Rest>(p: .{ R }) -> i64
+where R = .{ .token: i64, Rest }, R: Tag
 {
     p.token
 }

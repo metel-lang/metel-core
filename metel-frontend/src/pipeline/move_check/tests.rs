@@ -110,7 +110,7 @@ struct Box<T> { pub value: T }
 struct Other<T> { pub value: T }
 extend<T> Box<T>: Echo {}
 extend<T> Other<T>: Echo {}
-extend<R> .{ ..R }: Echo {}
+extend<..R> .{ R }: Echo {}
 aspect Repeat<A> {
     fun repeat(self, value: A) { let first := value; let second := value; }
 }
@@ -142,18 +142,18 @@ fun main() {}
 fn abstract_ownership_retains_equation_destructuring_shapes() {
     let report = move_report_for_source_with(
         r#"
-fun strip<R, Rest>(value: .{ ..R }) -> .{ ..Rest }
-where R = .{ .token: String, ..Rest } {
+fun strip<..R, ..Rest>(value: .{ R }) -> .{ Rest }
+where R = .{ .token: String, Rest } {
     let .{ .token: _, ..rest } := value;
     rest
 }
-fun strip_two<R, Mid, Rest>(value: .{ ..R }) -> .{ ..Rest }
-where R = .{ .token: String, ..Mid }, Mid = .{ .count: i64, ..Rest } {
+fun strip_two<..R, ..Mid, ..Rest>(value: .{ R }) -> .{ Rest }
+where R = .{ .token: String, Mid }, Mid = .{ .count: i64, Rest } {
     let .{ .token: _, .count: _, ..rest } := value;
     rest
 }
-fun alternate<R, A, B>(value: .{ ..R }) -> .{ ..B }
-where R = .{ .a: i64, ..A }, R = .{ .b: i64, ..B } {
+fun alternate<..R, ..A, ..B>(value: .{ R }) -> .{ B }
+where R = .{ .a: i64, A }, R = .{ .b: i64, B } {
     let .{ .b, ..rest } := value;
     rest
 }
@@ -225,39 +225,33 @@ fn abstract_ownership_retains_structural_method_remainder_facts() {
     let report = move_report_for_source_with(
         r#"
 aspect Strip { fun strip(self); }
-extend<R, Rest> .{ ..R }: Strip where R = .{ .token: String, ..Rest } {
+extend<..R, ..Rest> .{ R }: Strip where R = .{ .token: String, Rest } {
     fun strip(self) {
         let .{ .token: _, ..rest } := self;
-        let remainder: .{ ..Rest } := rest;
+        let remainder: .{ Rest } := rest;
     }
 }
 aspect StripCopy { fun strip_copy(self); }
-extend<R: Copy, Rest> .{ ..R }: StripCopy where R = .{ .count: i64, ..Rest } {
+extend<..R: Copy, ..Rest> .{ R }: StripCopy where R = .{ .count: i64, Rest } {
     fun strip_copy(self) {
         let .{ .count: _, ..rest } := self;
         let first := rest;
     }
 }
 aspect StripTemporary { fun strip_temporary(self); }
-extend<R, Rest> .{ ..R }: StripTemporary where R = .{ .token: String, ..Rest } {
+extend<..R, ..Rest> .{ R }: StripTemporary where R = .{ .token: String, Rest } {
     fun strip_temporary(self) {
         let .{ .token: _, ..rest } := identity(self);
     }
 }
 fun identity<T>(value: T) -> T { value }
-fun safe<S: !Drop + .{ .token: String }>(value: S) {
+fun strip_row<..R, ..Rest>(value: .{ R }) where R = .{ .token: String, Rest } {
     let .{ .token: _, ..rest } := value;
-}
-fun ambiguous<S: .{ .token: String }>(value: S) {
-    let .{ .token: _, ..rest } := value;
-}
-fun strip_row<R, Rest>(value: .{ ..R }) where R = .{ .token: String, ..Rest } {
-    let .{ .token: _, ..rest } := value;
-    let remainder: .{ ..Rest } := rest;
+    let remainder: .{ Rest } := rest;
     let first := remainder;
     let second := remainder;
 }
-fun strip_copy_row<R: Copy, Rest>(value: .{ ..R }) where R = .{ .count: i64, ..Rest } {
+fun strip_copy_row<..R: Copy, ..Rest>(value: .{ R }) where R = .{ .count: i64, Rest } {
     let .{ .count: _, ..rest } := value;
     let first := rest;
     let second := rest;
@@ -270,11 +264,11 @@ fun main() {}
             }
         },
     );
-    // RFC-0254: `ambiguous`'s row bound makes `S` record-kinded without the `record` marker, so its
-    // body is checked too.
+    // RFC-0254: destructuring a bounded `S` with a remainder (the old `safe` and `ambiguous`) is a
+    // type error now (row-bounds legality-7), so those bodies are gone.
     assert_eq!(
         report.checked_abstract_generic_bodies.len(),
-        8,
+        6,
         "{report:#?}"
     );
     assert_eq!(report.violations.len(), 1, "{report:#?}");
@@ -300,7 +294,7 @@ fn abstract_ownership_keeps_aspect_names_when_impl_parameters_are_renamed() {
         r#"
 aspect R {}
 aspect EchoBound { fun echo<R>(&self, value: R) -> R; }
-extend<R: R> .{ ..R }: EchoBound {
+extend<..R: R> .{ R }: EchoBound {
     fun echo<R>(&self, value: R) -> R { value }
 }
 fun main() {}
@@ -329,17 +323,17 @@ aspect Copied { fun copied(self); }
 extend .{ .count: i64 }: ReadCount {
     fun read(&self) -> i64 { self.count + self.count }
 }
-extend<R> .{ ..R }: Consume where R: Copy {
+extend<..R> .{ R }: Consume where R: Copy {
     fun consume(self) { let first := self; let second := self; }
     fun other<R>(&self, value: R) { let first := value; let second := value; }
 }
-extend<R> .{ ..R }: Copied where ..R: Copy {
+extend<..R> .{ R }: Copied where R: Copy {
     fun copied(self) { let first := self; let second := self; }
 }
 aspect Absent { fun no_token(&self); }
 aspect Caller { fun absent(&self); }
-extend<Q: !{ .token }> .{ ..Q }: Absent { fun no_token(&self) {} }
-extend<R> .{ ..R }: Caller where R: !{ .token } {
+extend<..Q: !{ .token }> .{ Q }: Absent { fun no_token(&self) {} }
+extend<..R> .{ R }: Caller where R: !{ .token } {
     fun absent(&self) { self.no_token(); }
 }
 fun main() {}
@@ -365,8 +359,8 @@ fn abstract_ownership_retains_body_only_method_row_equations() {
         r#"
 struct Holder {}
 extend Holder {
-    fun check<R: Copy, Rest>() where R = .{ .count: i64, ..Rest } {
-        let repeat := [] |value: .{ ..Rest }| { let one := value; let two := value; };
+    fun check<R: Copy, ..Rest>() where R = .{ .count: i64, Rest } {
+        let repeat := [] |value: .{ Rest }| { let one := value; let two := value; };
     }
 }
 fun main() {}
@@ -686,7 +680,7 @@ fun closed<T: .{ .x: f64 }>(value: T) -> f64 {
     match (value) { .{ .x, .. } => x }
 }
 fun exact<T: .{ .x: f64, .y: f64 }>(value: T) -> f64 {
-    match (value) { .{ .x, .y } => x + y }
+    match (value) { .{ .x, .y, .. } => x + y }
 }
 fun main() {}
 "#,
@@ -711,7 +705,7 @@ fn abstract_ownership_checks_nominal_row_record_patterns_without_reconstruction(
     let report = move_report_for_source_with(
         r#"
 record Packet<R> { id: i64, data: .{ ..R } }
-extend<R> Packet<..R> {
+extend<..R> Packet<R> {
     fun packet_id(self) -> i64 {
         let .{ .id, .. } := self;
         id
@@ -739,8 +733,8 @@ fn abstract_ownership_consumes_unproved_nominal_record_copy_without_granting_it(
     let report = move_report_for_source_with(
         r#"
 record Packet<R> { id: i64, data: .{ ..R } }
-fun consume<R>(value: Packet<..R>) { let moved := value; }
-fun duplicate<R>(value: Packet<..R>) {
+fun consume<..R>(value: Packet<R>) { let moved := value; }
+fun duplicate<..R>(value: Packet<R>) {
     let first := value;
     let second := value;
 }
@@ -978,12 +972,12 @@ fun main() {}
 fn abstract_ownership_reads_compound_targets_without_duplicate_errors() {
     let report = move_report_for_source_with(
         r#"
-fun moved<R: .{ .n: i64, .. }>(value: R) {
+fun moved<..R>(value: .{ .n: i64, R }) {
     var target := value;
     let gone := target;
     target.n += 1;
 }
-fun partial<R: .{ .n: i64, .payload: String, .. }>(value: R) {
+fun partial<..R>(value: .{ .n: i64, .payload: String, R }) {
     var target := value;
     let gone := target.payload;
     target.n += 1;
@@ -1025,7 +1019,7 @@ fun tupled<T>(values: &var [(i64, i64); 2], value: T) {
     values[choose(value)].0 *= 2;
     value;
 }
-fun projected<R: .{ .n: i64, .. }>(values: &var [R; 2]) {
+fun projected<..R>(values: &var [.{ .n: i64, R }; 2]) {
     values[0u64].n -= 1;
 }
 fun main() {}
@@ -1855,8 +1849,8 @@ fun main() {}
 fn abstract_ownership_distinguishes_unknown_and_copy_row_tails() {
     let report = move_report_for_source(
         r#"
-fun repeated<R>(value: .{ ..R }) { let first := value; let second := value; }
-fun copied<R>(value: .{ ..R }) where ..R: Copy { let first := value; let second := value; }
+fun repeated<..R>(value: .{ R }) { let first := value; let second := value; }
+fun copied<..R>(value: .{ R }) where R: Copy { let first := value; let second := value; }
 fun main() {}
 "#,
     );
@@ -2242,10 +2236,10 @@ fun main() {}
 fn abstract_ownership_closed_rows_preserve_noncopy_and_mixed_head_controls() {
     let report = move_report_for_source(
         r#"
-fun copied<R: .{ .count: i64 }>(r: .{ ..R }) { let first := r; let second := r; }
-fun owned<R: .{ .payload: String }>(r: .{ ..R }) { let first := r; let second := r; }
-fun mixed<R: .{ .count: i64 }>(r: .{ .payload: String, ..R }) { let first := r; let second := r; }
-fun mixed_copy<R: .{ .count: i64 }>(r: .{ .header: i64, ..R }) { let first := r; let second := r; }
+fun copied<..R: .{ .count: i64 }>(r: .{ R }) { let first := r; let second := r; }
+fun owned<..R: .{ .payload: String }>(r: .{ R }) { let first := r; let second := r; }
+fun mixed<..R: .{ .count: i64 }>(r: .{ .payload: String, R }) { let first := r; let second := r; }
+fun mixed_copy<..R: .{ .count: i64 }>(r: .{ .header: i64, R }) { let first := r; let second := r; }
 fun branded<T: .{ .count: i64 }>(r: T) { let first := r; let second := r; }
 fun main() {}
 "#,
@@ -2535,7 +2529,7 @@ fn abstract_ownership_checks_explicit_call_bound_forwarding() {
         "[T0004]",
     );
     assert_typecheck_error_contains(
-        "fun absent<R: !{.token}>(values: [.{..R}]) -> i64 { values.len() } fun caller<T>() -> i64 { absent::<T>([]) } fun main() {}",
+        "fun absent<..R: !{.token}>(values: [.{R}]) -> i64 { values.len() } fun caller<T>() -> i64 { absent::<T>([]) } fun main() {}",
         "[T0012]",
     );
     let report = move_report_for_source_with(
@@ -2562,8 +2556,8 @@ fn abstract_ownership_checks_array_view_receivers_without_reconstruction() {
 extend<T> [T] { fun width(self) -> i64 { self.len() } }
 fun value_receiver<T>(value: [T; 2]) { value.width(); value.width(); let owner := value; }
 fun borrowed_receiver<T>(value: &[T; 2]) { value.width(); let again := value; }
-fun absent<R: !{.token}>(values: [.{..R}]) -> i64 { values.len() }
-fun forwarded<R: !{.token}>(values: [.{..R}]) -> i64 { absent::<R>(values) }
+fun absent<..R: !{.token}>(values: [.{R}]) -> i64 { values.len() }
+fun forwarded<..R: !{.token}>(values: [.{R}]) -> i64 { absent::<R>(values) }
 fun main() {}
 "#,
         |graph| {
@@ -2741,12 +2735,12 @@ fun main() {}
 fn abstract_ownership_inherits_fieldwise_copy_through_row_remainders() {
     let report = move_report_for_source_with(
         r#"
-fun copied<R, Rest>(source: .{ ..R }, rest: .{ ..Rest })
-where R = .{ .token: i64, ..Rest }, ..R: Copy {
+fun copied<..R, ..Rest>(source: .{ R }, rest: .{ Rest })
+where R = .{ .token: i64, Rest }, R: Copy {
     let first := rest; let second := rest;
 }
-fun chained<R, Mid, Rest>(source: .{ ..R }, rest: .{ ..Rest })
-where R = .{ .token: i64, ..Mid }, Mid = .{ .count: i64, ..Rest }, ..R: Copy {
+fun chained<..R, ..Mid, ..Rest>(source: .{ R }, rest: .{ Rest })
+where R = .{ .token: i64, Mid }, Mid = .{ .count: i64, Rest }, R: Copy {
     let first := rest; let second := rest;
 }
 fun main() {}
@@ -2770,12 +2764,12 @@ fun main() {}
 fn abstract_ownership_does_not_reverse_row_remainder_copy_grants() {
     let report = move_report_for_source_with(
         r#"
-fun source<R, Rest>(value: .{ ..R }, rest: .{ ..Rest })
-where R = .{ .token: String, ..Rest }, ..Rest: Copy {
+fun source<..R, ..Rest>(value: .{ R }, rest: .{ Rest })
+where R = .{ .token: String, Rest }, Rest: Copy {
     let first := value; let second := value;
 }
-fun unbounded<R, Rest>(rest: .{ ..Rest })
-where R = .{ .token: i64, ..Rest } {
+fun unbounded<R, ..Rest>(rest: .{ Rest })
+where R = .{ .token: i64, Rest } {
     let first := rest; let second := rest;
 }
 fun main() {}
@@ -2801,12 +2795,12 @@ fn abstract_ownership_remainder_copy_requires_every_exception_removed() {
     // Exceptions are internal retained facts, not a separate surface syntax.
     let report = move_report_for_source_with(
         r#"
-fun covered<R, Rest>(source: .{ ..R }, rest: .{ ..Rest })
-where R = .{ .token: i64, ..Rest }, ..R: Copy {
+fun covered<..R, ..Rest>(source: .{ R }, rest: .{ Rest })
+where R = .{ .token: i64, Rest }, R: Copy {
     let first := rest; let second := rest;
 }
-fun uncovered<R, Rest>(source: .{ ..R }, rest: .{ ..Rest })
-where R = .{ .token: i64, ..Rest }, ..R: Copy {
+fun uncovered<..R, ..Rest>(source: .{ R }, rest: .{ Rest })
+where R = .{ .token: i64, Rest }, R: Copy {
     let first := rest; let second := rest;
 }
 fun main() {}
@@ -3046,10 +3040,10 @@ fun main() {}
 fn abstract_ownership_preserves_empty_rows_and_pattern_identities_without_guessing_open_shapes() {
     let report = move_report_for_source_with(
         r#"
-fun copied<R>(value: .{ .payload: String, ..R }) where ..R: Copy {
+fun copied<..R>(value: .{ .payload: String, R }) where R: Copy {
     let .{ .payload: _, ..rest } := value; let first := rest; let again := rest;
 }
-fun owned<R>(value: .{ .payload: String, ..R }) {
+fun owned<..R>(value: .{ .payload: String, R }) {
     let .{ .payload: _, ..rest } := value; let first := rest; let again := rest;
 }
 fun empty<T>(value: .{ .payload: T }) {
@@ -3058,7 +3052,7 @@ fun empty<T>(value: .{ .payload: T }) {
 fun shadow<T>(payload: T, value: .{ .payload: T }) {
     let .{ .payload } := value; let first := payload; let again := payload;
 }
-fun preserved<T, R>(value: .{ .payload: T, ..R }) {
+fun preserved<T, ..R>(value: .{ .payload: T, R }) {
     let .{ .payload, .. } := value; let first := payload; let again := payload;
 }
 fun main() {}
@@ -3082,24 +3076,24 @@ fun main() {}
 fn abstract_ownership_composes_row_heads_and_copy_tails() {
     let report = move_report_for_source_with(
         r#"
-fun copied<R, Tail>(value: .{ ..R })
-where R = .{ .count: i64, ..Tail }, ..Tail: Copy {
+fun copied<..R, ..Tail>(value: .{ R })
+where R = .{ .count: i64, Tail }, Tail: Copy {
     let first := value; let again := value;
 }
-fun chained<R, Rest, Tail>(rest: .{ ..Rest })
-where R = .{ .token: String, ..Rest }, Rest = .{ .count: i64, ..Tail }, ..Tail: Copy {
+fun chained<R, ..Rest, ..Tail>(rest: .{ Rest })
+where R = .{ .token: String, Rest }, Rest = .{ .count: i64, Tail }, Tail: Copy {
     let first := rest; let again := rest;
 }
-fun owned<R, Tail>(value: .{ ..R })
-where R = .{ .token: String, ..Tail }, ..Tail: Copy {
+fun owned<..R, ..Tail>(value: .{ R })
+where R = .{ .token: String, Tail }, Tail: Copy {
     let first := value; let again := value;
 }
-fun alternatives<T, R, A, B: Copy>(value: .{ ..R })
-where R = .{ .a: T, ..A }, R = .{ .b: i64, ..B }, ..A: Copy {
+fun alternatives<T, ..R, ..A, ..B: Copy>(value: .{ R })
+where R = .{ .a: T, A }, R = .{ .b: i64, B }, A: Copy {
     let first := value; let again := value;
 }
-fun closed_alternative<T, R: .{ .a: T, .b: i64 }, B: Copy>(value: .{ ..R })
-where R = .{ .b: i64, ..B } {
+fun closed_alternative<T, ..R: .{ .a: T, .b: i64 }, ..B: Copy>(value: .{ R })
+where R = .{ .b: i64, B } {
     let first := value; let again := value;
 }
 fun main() {}
@@ -3124,20 +3118,20 @@ fun main() {}
 fn abstract_ownership_derives_closed_remainder_ownership_without_samples() {
     let report = move_report_for_source_with(
         r#"
-fun copied<R: .{ .token: String, .count: i64 }, Rest>(rest: .{ ..Rest })
-where R = .{ .token: String, ..Rest } {
+fun copied<R: .{ .token: String, .count: i64 }, ..Rest>(rest: .{ Rest })
+where R = .{ .token: String, Rest } {
     let first := rest; let again := rest;
 }
-fun owned<R: .{ .token: i64, .payload: String }, Rest>(rest: .{ ..Rest })
-where R = .{ .token: i64, ..Rest } {
+fun owned<R: .{ .token: i64, .payload: String }, ..Rest>(rest: .{ Rest })
+where R = .{ .token: i64, Rest } {
     let first := rest; let again := rest;
 }
-fun empty<R: .{ .token: String }, Rest>(rest: .{ ..Rest })
-where R = .{ .token: String, ..Rest } {
+fun empty<R: .{ .token: String }, ..Rest>(rest: .{ Rest })
+where R = .{ .token: String, Rest } {
     let first := rest; let again := rest;
 }
-fun chain<R: .{ .token: String, .payload: String, .count: i64 }, Rest, Tail>(tail_value: .{ ..Tail })
-where R = .{ .token: String, ..Rest }, Rest = .{ .payload: String, ..Tail } {
+fun chain<R: .{ .token: String, .payload: String, .count: i64 }, ..Rest, ..Tail>(tail_value: .{ Tail })
+where R = .{ .token: String, Rest }, Rest = .{ .payload: String, Tail } {
     let first := tail_value; let again := tail_value;
 }
 fun main() {}
@@ -3162,12 +3156,12 @@ fun main() {}
 fn abstract_ownership_checks_parameter_backed_record_pattern_consumption() {
     let report = move_report_for_source_with(
         r#"
-fun whole<R>(value: .{ .payload: String, ..R }) where ..R: Copy {
+fun whole<..R>(value: .{ .payload: String, R }) where R: Copy {
     let .{ .payload: _, ..rest } := value;
     let first := rest; let again := rest;
     let invalid := value;
 }
-fun fields<R>(value: .{ .payload: String, .count: i64, ..R }) {
+fun fields<..R>(value: .{ .payload: String, .count: i64, R }) {
     let .{ .payload: _, .. } := value;
     let count := value.count;
     let invalid := value.payload;
@@ -3193,11 +3187,11 @@ fun main() {}
 fn abstract_ownership_checks_explicit_open_record_pattern_remainders() {
     let report = move_report_for_source_with(
         r#"
-fun copied<T, R: !{ .payload }>(payload: T, tail_value: .{ ..R }) where ..R: Copy {
+fun copied<T, ..R: !{ .payload }>(payload: T, tail_value: .{ R }) where R: Copy {
     let .{ .payload: _, ..rest } := .{ .payload = payload, ..tail_value };
     let first := rest; let again := rest;
 }
-fun owned<T, R: !{ .payload }>(payload: T, tail_value: .{ ..R }) {
+fun owned<T, ..R: !{ .payload }>(payload: T, tail_value: .{ R }) {
     let .{ .payload: _, ..rest } := .{ .payload = payload, ..tail_value };
     let first := rest; let again := rest;
 }
@@ -3329,10 +3323,10 @@ fn move_warnings_for_source(source: &str) -> Vec<String> {
 #[test]
 fn symbolic_row_forwarding_closure_is_checked_without_skipping() {
     let source = r#"
-fun add<R: !{.token}>(r: .{ ..R }) -> .{ .token: String, ..R } {
+fun add<..R: !{.token}>(r: .{ R }) -> .{ .token: String, R } {
     .{ ..r, .token = "secret" }
 }
-fun test<R: !{.token}>(r: .{ ..R }) -> i64 where ..R: Copy {
+fun test<..R: !{.token}>(r: .{ R }) -> i64 where R: Copy {
     let f := [r] once || {
         let added := add(r);
         let copy := r;
@@ -3355,11 +3349,11 @@ fun main() { assert(test(.{ .n = 1 }) == 7); assert(test(.{}) == 7); }
 fn symbolic_row_without_all_copy_is_still_move_only() {
     assert_has_violation(
         r#"
-fun add<R: !{.token}>(r: .{ ..R }) -> .{ .token: String, ..R } {
+fun add<..R: !{.token}>(r: .{ R }) -> .{ .token: String, R } {
     .{ ..r, .token = "secret" }
 }
 
-fun test<R: !{.token}>(r: .{ ..R }) -> i64 {
+fun test<..R: !{.token}>(r: .{ R }) -> i64 {
     let f := [r] once || {
         let added := add(r);
         let again := r;
@@ -3376,7 +3370,7 @@ fun main() {}
 #[test]
 fn symbolic_row_known_copy_head_and_unknown_tail_are_distinct() {
     let source = r#"
-fun duplicate<R: .{ .count: i64, .. }>(r: .{ ..R }) -> i64 where ..R: Copy {
+fun duplicate<..R: .{ .count: i64, .. }>(r: .{ R }) -> i64 where R: Copy {
     let copy := r;
     let again := r;
     7
@@ -3404,7 +3398,7 @@ fun main() { let out: [i64] := wrapper(); }
 #[test]
 fn symbolic_row_closed_bound_has_no_unknown_tail() {
     let source = r#"
-fun duplicate<R: .{ .count: i64 }>(r: .{ ..R }) -> i64 {
+fun duplicate<..R: .{ .count: i64 }>(r: .{ R }) -> i64 {
     let copy := r;
     let again := r;
     7

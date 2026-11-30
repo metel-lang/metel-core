@@ -1,9 +1,9 @@
 pub record LeftPacket<R> { data: .{ ..R } }
 pub aspect LeftRead { fun read(&self) -> i64; }
-extend<R: .{ .count: i64, .. }> LeftPacket<..R>: LeftRead {
+extend<..R: .{ .count: i64, .. }> LeftPacket<R>: LeftRead {
     fun read(&self) -> i64 { self.data.count }
 }
-pub fun inspect_left<R: .{ .count: i64, .. }>(packet: &LeftPacket<..R>) -> i64 {
+pub fun inspect_left<..R: .{ .count: i64, .. }>(packet: &LeftPacket<R>) -> i64 {
     packet.read()
 }
-pub fun identity_left<R>(packet: LeftPacket<..R>) -> LeftPacket<..R> { packet }
+pub fun identity_left<..R>(packet: LeftPacket<R>) -> LeftPacket<R> { packet }

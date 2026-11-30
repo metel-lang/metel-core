@@ -48,6 +48,8 @@ pub enum MoveViolationKind {
     BorrowedArrayElementMove,
     MovedMutReferenceWithoutReborrow,
     MoveOutOfReference,
+    /// RFC-0254: a non-`Copy` field moved out of a declared, row-bounded type parameter.
+    MoveOutOfBoundedParameter,
 }
 
 /// Whether a whole-value use of `root`, at a *narrowed* type `ty` (a
@@ -2570,6 +2572,12 @@ fn violation_message(violation: &MoveViolation) -> String {
         MoveViolationKind::MoveOutOfReference => format!(
             "cannot move `{}` out of a reference: a reference only grants access to the \
              value it points at, never ownership of it",
+            format_place(&violation.use_place),
+        ),
+        MoveViolationKind::MoveOutOfBoundedParameter => format!(
+            "cannot move `{}` out of a value of a bounded type parameter: its bounds grant \
+             reading, copying and shared borrows only; clone the field, or take an anonymous \
+             record through a row binder (`<..R>`) to own its fields",
             format_place(&violation.use_place),
         ),
     }

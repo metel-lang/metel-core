@@ -3,10 +3,10 @@ type PairAlias := Pair;
 type Restore := once var || -> PairAlias;
 
 aspect State { fun state(&self) -> i64; }
-extend<R: .{ .right: String, .. }> .{ ..R }: State {
+extend<..R: .{ .right: String, .. }> .{ R }: State {
     fun state(&self) -> i64 { 1 }
 }
-extend<R: !{ .right }> .{ ..R }: State {
+extend<..R: !{ .right }> .{ R }: State {
     fun state(&self) -> i64 { 0 }
 }
 

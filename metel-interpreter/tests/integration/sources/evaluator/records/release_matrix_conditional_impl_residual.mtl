@@ -1,6 +1,6 @@
 record Session<R> { id: i64, data: .{ ..R } }
-extend<R: .{ .token: String, .. }> Session<..R> { fun kind(&self) -> i64 { 1 } }
-extend<R: !{ .token }> Session<..R> { fun kind(&self) -> i64 { 2 } }
+extend<..R: .{ .token: String, .. }> Session<R> { fun kind(&self) -> i64 { 1 } }
+extend<..R: !{ .token }> Session<R> { fun kind(&self) -> i64 { 2 } }
 fun after_rest() {
     let s := Session(id = 1, data = .{ .token = "t", .n = 5 });
     assert(s.kind() == 1);

@@ -1,0 +1,9 @@
+[options]
+move_check = true
+error = ["T0019"]
+spec = ["spec.types.generics.row-bounds.legality-11"]
+
+[expect]
+status = "typecheck_error"
+code = "T0019"
+contains = "cannot move `v.name` out of a value of a bounded type parameter"

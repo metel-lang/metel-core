@@ -1,0 +1,7 @@
+// RFC-0254 section 2 (row-bounds legality-11): an abstract `T` is never spread by value; its bounds
+// grant reading, not ownership, and its other fields are unknown here.
+fun take_row<..R>(v: .{ .name: String, R }) -> String { v.name }
+
+fun launder<T: .{ .name: String, .. }>(v: T) -> String { take_row(.{ ..v }) }
+
+fun main() {}

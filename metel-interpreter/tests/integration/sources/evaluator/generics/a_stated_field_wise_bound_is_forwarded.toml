@@ -1,0 +1,5 @@
+[options]
+spec = ["spec.types.generics.row-extraction.legality-2"]
+
+[expect]
+status = "success"

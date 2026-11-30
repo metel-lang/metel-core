@@ -1,4 +1,4 @@
-fun bad<R>(r: .{ ..R }) -> i64 {
+fun bad<..R>(r: .{ R }) -> i64 {
     let .{ .id: _, ..rest } := r; // ERROR[T0012]
     0
 }

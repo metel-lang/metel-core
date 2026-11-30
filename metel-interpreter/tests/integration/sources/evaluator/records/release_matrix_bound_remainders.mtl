@@ -1,5 +1,5 @@
-fun duplicate_rest<R, Rest>(value: .{ ..R }) -> (.{ ..Rest }, .{ ..Rest })
-where R = .{ .token: String, ..Rest }, ..Rest: Copy {
+fun duplicate_rest<..R, ..Rest>(value: .{ R }) -> (.{ Rest }, .{ Rest })
+where R = .{ .token: String, Rest }, Rest: Copy {
     let .{ .token: _, ..rest } := value;
     let first := rest;
     let second := rest;

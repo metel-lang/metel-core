@@ -1,0 +1,5 @@
+// RFC-0254 (row-extraction legality-3): `T` appears only under `..`, so no argument determines it;
+// many types share one row. The fix is a row binder, `<..T>` with `.{ T }`.
+fun count<T>(v: .{ .n: i64, ..T }) -> i64 { v.n }
+
+fun main() {}

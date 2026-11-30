@@ -3,7 +3,7 @@
 
 record Builder<R> { data: .{ ..R } }
 
-fun auth_of<R>(b: Builder<..R>) -> String where R = .{ .auth: String, .. } {
+fun auth_of<..R>(b: Builder<R>) -> String where R = .{ .auth: String, .. } {
     b.data.auth
 }
 

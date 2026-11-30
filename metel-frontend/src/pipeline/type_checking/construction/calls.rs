@@ -1451,6 +1451,47 @@ pub(super) fn row_bound_error_prefix(bound: &GenericBound) -> String {
 /// `check_record_kind_requirement` has already rejected anything ineligible,
 /// so `None` here just means "no row bound to check," never "unsoundly
 /// skipped."
+/// RFC-0254 (row-extraction legality-1): the extracted row of a concrete type, `..T`. A struct's
+/// is its public fields in every module (a `record`'s, every field, until #2138 retires it); a
+/// reference's is its referent's; an anonymous record's or residual's, its fields; any other
+/// type's is empty.
+fn extracted_row(
+    concrete: &Type,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+    span: &Span,
+) -> Vec<(String, Type)> {
+    match concrete {
+        Type::Reference(inner) | Type::MutReference(inner) => {
+            extracted_row(inner, registry, current_module, span)
+        }
+        Type::Named(name, ..) => {
+            let fields = structural_fields_for_row_check(concrete, registry, current_module, span)
+                .unwrap_or_default();
+            if registry.is_record_kinded(current_module, &type_to_infer(concrete)) {
+                return fields;
+            }
+            let public: Vec<&str> = registry
+                .projection_struct_fields(current_module, name)
+                .and_then(|(id, _, _)| registry.struct_fields_by_id(id))
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter(|f| f.visibility == crate::data::ast::Visibility::Public)
+                        .map(|f| f.name.as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            fields
+                .into_iter()
+                .filter(|(label, _)| public.contains(&label.as_str()))
+                .collect()
+        }
+        _ => structural_fields_for_row_check(concrete, registry, current_module, span)
+            .unwrap_or_default(),
+    }
+}
+
 fn structural_fields_for_row_check(
     concrete: &Type,
     registry: &TypeDefinitionRegistry,
@@ -1846,6 +1887,25 @@ pub(super) fn check_type_satisfies_bounds(
         registry,
         current_module,
     )?;
+    // RFC-0254: `where ..T: A` on a type parameter used as a type walks `T`'s extracted row.
+    for bound in bounds {
+        if let GenericBound::AllFields {
+            aspects,
+            except,
+            interface: true,
+        } = bound
+        {
+            check_all_fields(
+                &extracted_row(concrete, registry, current_module, span),
+                aspects,
+                except,
+                fun_name,
+                span,
+                registry,
+                current_module,
+            )?;
+        }
+    }
     if let Some(record_fields) =
         structural_fields_for_row_check(concrete, registry, current_module, span)
     {
@@ -1859,7 +1919,11 @@ pub(super) fn check_type_satisfies_bounds(
                     current_module,
                     generic_types_by_name,
                 )?,
-                GenericBound::AllFields { aspects, except } => check_all_fields(
+                GenericBound::AllFields {
+                    aspects,
+                    except,
+                    interface: false,
+                } => check_all_fields(
                     &record_fields,
                     aspects,
                     except,
@@ -1868,7 +1932,11 @@ pub(super) fn check_type_satisfies_bounds(
                     registry,
                     current_module,
                 )?,
-                GenericBound::Aspect(_) => {}
+                // Interface bounds were checked against the extracted row above.
+                GenericBound::Aspect(_)
+                | GenericBound::AllFields {
+                    interface: true, ..
+                } => {}
             }
         }
     }

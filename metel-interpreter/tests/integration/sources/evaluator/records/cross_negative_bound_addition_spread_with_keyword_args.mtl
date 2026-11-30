@@ -1,4 +1,4 @@
-fun priced<R: !{ .price }>(line: .{ ..R }, price: i64) -> .{ ..R, .price: i64 } {
+fun priced<..R: !{ .price }>(line: .{ R }, price: i64) -> .{ R, .price: i64 } {
     .{ ..line, .price = price }
 }
 fun main() {

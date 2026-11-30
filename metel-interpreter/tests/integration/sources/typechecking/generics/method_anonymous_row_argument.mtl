@@ -2,7 +2,7 @@
 // independently, just as free-function parameters do.
 record Session<R> { id: i64, data: .{ ..R } }
 
-extend<R> Session<..R> {
+extend<..R> Session<R> {
     fun total(self, left: Session<..>, right: Session<..>) -> i64 {
         self.id + left.id + right.id
     }

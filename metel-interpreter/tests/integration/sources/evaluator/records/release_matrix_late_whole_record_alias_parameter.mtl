@@ -2,7 +2,7 @@
 // alias spells the open-row parameter, and a record with a String remainder is passed whole.
 type Wide<R> := .{ .x: i64, ..R };
 
-fun take<R>(p: Wide<..R>) -> i64 { p.x }
+fun take<..R>(p: Wide<R>) -> i64 { p.x }
 
 fun main() {
     let r := .{ .x = 1, .name = "n".to_string() };

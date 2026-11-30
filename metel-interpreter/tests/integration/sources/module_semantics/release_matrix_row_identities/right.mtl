@@ -1,9 +1,9 @@
 pub record RightPacket<R> { data: .{ ..R } }
 pub aspect RightRead { fun read(&self) -> i64; }
-extend<R: .{ .count: i64, .. }> RightPacket<..R>: RightRead {
+extend<..R: .{ .count: i64, .. }> RightPacket<R>: RightRead {
     fun read(&self) -> i64 { self.data.count + 100 }
 }
-pub fun inspect_right<R: .{ .count: i64, .. }>(packet: &RightPacket<..R>) -> i64 {
+pub fun inspect_right<..R: .{ .count: i64, .. }>(packet: &RightPacket<R>) -> i64 {
     packet.read()
 }
-pub fun identity_right<R>(packet: RightPacket<..R>) -> RightPacket<..R> { packet }
+pub fun identity_right<..R>(packet: RightPacket<R>) -> RightPacket<R> { packet }

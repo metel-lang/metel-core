@@ -4,11 +4,11 @@
 
 aspect Describe { fun describe(&self) -> String; }
 
-extend<R: .{ .w: i64, .. }> .{ ..R }: Describe {
+extend<..R: .{ .w: i64, .. }> .{ R }: Describe {
     fun describe(&self) -> String { "a".to_string() }
 }
 
-extend<R: .{ .h: i64, .. }> .{ ..R }: Describe {
+extend<..R: .{ .h: i64, .. }> .{ R }: Describe {
     fun describe(&self) -> String { "b".to_string() }
 }
 

@@ -2,9 +2,9 @@
 // it. That is reported where `forward` is written, not as an internal error at its first call.
 record Req<R> { data: .{ ..R } }
 
-fun id_of<R>(r: Req<..R>) -> i64 where ..R: Copy { 1 }
+fun id_of<..R>(r: Req<R>) -> i64 where R: Copy { 1 }
 
-fun forward<R>(r: Req<..R>) -> i64 {
+fun forward<..R>(r: Req<R>) -> i64 {
     id_of(r)
 }
 

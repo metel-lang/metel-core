@@ -1,0 +1,5 @@
+// RFC-0254 (row-bounds legality-11): nothing is moved out of a bounded type parameter; a non-`Copy`
+// field is borrowed or cloned instead.
+fun take<T: .{ .name: String, .. }>(v: T) -> String { v.name }
+
+fun main() {}

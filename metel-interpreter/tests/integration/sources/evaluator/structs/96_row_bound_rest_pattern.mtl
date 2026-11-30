@@ -1,7 +1,6 @@
 // #646: a record pattern's trailing `..` reads a row-bounded type parameter's listed
-// fields and discards the rest -- required for an open bound (whose full field set isn't
-// known here), optional sugar for a closed bound (whose fields are already exhaustively
-// listed by the bound itself).
+// fields in place. RFC-0254 (row-bounds legality-7): it is required under every bound, closed
+// ones included, since an exact public row says nothing of private fields.
 
 fun describe<T: .{ .x: f64, .. }>(p: T) -> f64 {
     match (p) {
@@ -17,7 +16,7 @@ fun get_x_closed<T: .{ .x: f64 }>(p: T) -> f64 {
 
 fun get_x_closed_no_rest<T: .{ .x: f64, .y: f64 }>(p: T) -> f64 {
     match (p) {
-        .{ .x, .y } => x + y,
+        .{ .x, .y, .. } => x + y,
     }
 }
 

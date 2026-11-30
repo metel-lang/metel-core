@@ -5,10 +5,10 @@ record Session<R> {
     data: .{ ..R },
 }
 
-extend<R: !{ .token }> Session<..R> {
+extend<..R: !{ .token }> Session<R> {
     fun without_token(self) -> i64 { self.id }
 }
 
-fun use_session<R: !{ .token }>(session: Session<..R>) -> i64 {
+fun use_session<..R: !{ .token }>(session: Session<R>) -> i64 {
     session.without_token()
 }

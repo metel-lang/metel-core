@@ -1,4 +1,4 @@
-fun bump<R: .{ .n: i64, .. }>(r: .{ ..R }) -> .{ ..R } { .{ ..r, .n = r.n + 1 } }
+fun bump<..R: .{ .n: i64, .. }>(r: .{ R }) -> .{ R } { .{ ..r, .n = r.n + 1 } }
 fun main() {
     let a := .{ .n = 1, .tag = 9 };
     let b := bump(bump(a));

@@ -341,6 +341,27 @@ pub(super) fn infer_pattern(
                     }
                 }
             }
+            // RFC-0254 (row-bounds legality-7): a pattern against a declared type parameter reads
+            // it as a place: it ends in `..` even under a closed bound (an exact public row says
+            // nothing of private fields) and takes nothing out, so it binds no remainder.
+            let read_only = super::read_only_param(ctx, scrutinee_ty);
+            if let Some(param) = &read_only
+                && (rest_binding.is_some() || !*rest)
+            {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0001,
+                    format!(
+                        "a record pattern against the type parameter `{param}` reads it in place: \
+                         end it with `..`{}",
+                        if rest_binding.is_some() {
+                            ", which binds nothing -- a remainder would take fields out of it"
+                        } else {
+                            ", even under a closed bound, whose row says nothing of private fields"
+                        }
+                    ),
+                    pat_span,
+                ));
+            }
             let remainder_ty = rest_binding
                 .as_ref()
                 .map(|_| infer_record_remainder(&named_fields, scrutinee_ty, pat_span, ctx))

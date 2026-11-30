@@ -1,6 +1,6 @@
 // RFC-0254: a plain `Rest` used as a row equation's remainder is a row parameter.
-fun split<R, Rest>(p: .{ .token: i64, ..R }) -> i64
-where R = .{ .extra: i64, ..Rest }
+fun split<..R, ..Rest>(p: .{ .token: i64, R }) -> i64
+where R = .{ .extra: i64, Rest }
 {
     p.token + p.extra
 }

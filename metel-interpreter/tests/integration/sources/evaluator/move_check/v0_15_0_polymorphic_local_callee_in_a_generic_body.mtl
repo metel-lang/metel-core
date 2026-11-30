@@ -7,8 +7,8 @@ fun implicit_row(r: .{ .x: i64, .. }) -> i64 {
     return f(r);
 }
 
-fun declared_row<R>(r: .{ .x: i64, ..R }) -> i64 {
-    let f := |p: .{ .x: i64, ..R }| -> i64 { return p.x + 1; };
+fun declared_row<..R>(r: .{ .x: i64, R }) -> i64 {
+    let f := |p: .{ .x: i64, R }| -> i64 { return p.x + 1; };
     return f(r);
 }
 

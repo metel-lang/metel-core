@@ -6,18 +6,18 @@
 
 record Session<R> { id: i64, data: .{ ..R } }
 
-extend<R: .{ .token: String, .. }> Session<..R> {
+extend<..R: .{ .token: String, .. }> Session<R> {
     fun with_token(self) -> i64 { self.id }
     fun kind(self) -> i64 { 1 }
 }
 
-extend<R: !{ .token }> Session<..R> {
+extend<..R: !{ .token }> Session<R> {
     fun send_data(self) -> i64 { self.id * 10 }
     fun kind(self) -> i64 { 2 }
 }
 
 // The impl may call its row generic anything: `Q`, not the struct's own `R`.
-extend<Q: .{ .extra: i64, .. }> Session<..Q> {
+extend<..Q: .{ .extra: i64, .. }> Session<Q> {
     fun has_extra(self) -> i64 { 3 }
 }
 

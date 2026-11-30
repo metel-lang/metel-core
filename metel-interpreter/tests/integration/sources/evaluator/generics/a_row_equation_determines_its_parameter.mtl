@@ -1,0 +1,10 @@
+// RFC-0254 (row-extraction legality-3): a parameter a row equation defines is determined by it,
+// though it is never written as a type.
+fun token_of<R, ..Rest>(v: .{ .token: String, Rest }) -> String
+where R = .{ .token: String, Rest } {
+    v.token
+}
+
+fun main() {
+    assert(token_of(.{ .token = "t".to_string(), .n = 1 }) == "t");
+}

@@ -22,11 +22,11 @@ pub enum Event { Sample { id: i64, level: i64 }, Idle }
 
 record Frame<R> { seq: i64, data: .{ ..R } }
 
-extend<R: .{ .tag: i64, !.drop, .. }> Frame<..R> {
+extend<..R: .{ .tag: i64, !.drop, .. }> Frame<R> {
     fun kind(&self) -> i64 { 1 }
 }
 
-extend<R: .{ !.tag, .. }> Frame<..R> {
+extend<..R: .{ !.tag, .. }> Frame<R> {
     fun kind(&self) -> i64 { 2 }
 }
 

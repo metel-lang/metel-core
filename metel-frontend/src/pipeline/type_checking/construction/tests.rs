@@ -143,12 +143,12 @@ fn abstract_signature_retains_row_equations_fieldwise_and_associated_equalities(
         r#"
 aspect Source { type Item; fun take(&self) -> Item; }
 fun extract<T: Source<Item = i64>>(value: &T) -> i64 { value.take() }
-fun strip<R, Rest>(value: .{ ..R }) -> .{ ..Rest }
-where R = .{ .token: String, ..Rest } {
+fun strip<..R, ..Rest>(value: .{ R }) -> .{ Rest }
+where R = .{ .token: String, Rest } {
     let .{ .token: _, ..rest } := value;
     rest
 }
-fun clone_row<R>(value: &.{ ..R }) -> .{ ..R } where ..R: Clone { value.clone() }
+fun clone_row<..R>(value: &.{ R }) -> .{ R } where R: Clone { value.clone() }
 fun main() {}
 "#,
     )
@@ -193,7 +193,7 @@ fn abstract_body_retains_definition_types_and_binding_identities() {
         "abstract_body.mtl",
         r#"
 fun duplicate<T>(value: T) -> (T, T) { let first := value; (first, value) }
-fun forward<R>(value: .{ ..R }) -> .{ ..R } { return value; }
+fun forward<..R>(value: .{ R }) -> .{ R } { return value; }
 fun selected<T: Clone>(value: &T) -> T { value.clone() }
 fun main() {}
 "#,
@@ -449,7 +449,7 @@ fn abstract_body_retains_open_record_construction_and_spread_position() {
     let typed = typecheck_source(
         "abstract_record_construction.mtl",
         r#"
-fun add_token<R: !{.token}>(value: .{ ..R }, token: String) -> .{ .token: String, ..R } {
+fun add_token<..R: !{.token}>(value: .{ R }, token: String) -> .{ .token: String, R } {
     .{ ..value, .token = token }
 }
 fun main() {}
@@ -614,7 +614,7 @@ fn abstract_signature_retains_closed_row_parameter_facts() {
     let typed = typecheck_source(
         "abstract_closed_row.mtl",
         r#"
-fun duplicate<R: .{ .count: i64 }>(value: .{ ..R }) -> i64 {
+fun duplicate<..R: .{ .count: i64 }>(value: .{ R }) -> i64 {
     let first := value;
     let second := value;
     7

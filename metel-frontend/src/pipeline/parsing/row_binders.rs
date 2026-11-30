@@ -16,6 +16,7 @@
 //! declared parameter that is not a binder. The pass is idempotent, so an `extend` block can run it
 //! again over its methods with its own binders in scope.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use crate::data::ast::{
@@ -298,4 +299,114 @@ fn dotted_binder(var: &str, span: &Span) -> MetelError {
         format!("`{var}` is already a row; write `{var}`, not `..{var}`"),
         span,
     )
+}
+
+/// RFC-0254 (row-extraction legality-3): a type parameter whose only uses are under `..` can never
+/// be determined, since many types share one row. In a function, `types` are its value-parameter
+/// types; in an `extend` block, its target and its aspect's arguments. A parameter a row
+/// equation defines (`where R = .{ … }`) is determined by it.
+///
+/// # Errors
+///
+/// A `P0001` parse error naming the first such parameter, suggesting the row binder `<..R>`.
+pub fn check_row_only_params(
+    generics: &[GenericParam],
+    where_clause: Option<&WhereClause>,
+    types: &[&TypeExpr],
+    span: &Span,
+) -> Result<(), MetelError> {
+    let defined = |name: &str| where_clause.is_some_and(|w| w.row_equation_for(name).is_some());
+    for g in generics
+        .iter()
+        .filter(|g| g.is_row && !g.row_binder && !defined(&g.name))
+    {
+        if !types.iter().any(|t| mentions_as_type(t, &g.name)) {
+            let name = &g.name;
+            return Err(MetelError::parse(
+                ParseErrorCode::P0001,
+                format!(
+                    "`{name}` is used only as a row (`..{name}`), so no argument can determine it; \
+                     declare it a row binder, `<..{name}>`, and write its row `{name}`"
+                ),
+                span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `name` occurs in `t` as a type (not only under `..`).
+#[must_use]
+pub fn mentions_as_type(t: &TypeExpr, name: &str) -> bool {
+    match t {
+        TypeExpr::Named(n, args, _) => n == name || args.iter().any(|a| mentions_as_type(a, name)),
+        TypeExpr::Record(fields) | TypeExpr::OpenRecord(fields, _) => {
+            fields.iter().any(|(_, ty)| mentions_as_type(ty, name))
+        }
+        TypeExpr::RowArgLiteral(inner)
+        | TypeExpr::Array(inner)
+        | TypeExpr::SizedArray(inner, _)
+        | TypeExpr::Reference(inner)
+        | TypeExpr::MutReference(inner) => mentions_as_type(inner, name),
+        TypeExpr::Fun {
+            params,
+            return_type,
+            ..
+        } => {
+            params.iter().any(|p| mentions_as_type(p, name))
+                || return_type
+                    .as_ref()
+                    .is_some_and(|r| mentions_as_type(r, name))
+        }
+        TypeExpr::ImplAspect { bound, .. } | TypeExpr::DynAspect { bound, .. } => {
+            mentions_as_type(bound, name)
+        }
+        TypeExpr::Projection { base, .. } => mentions_as_type(base, name),
+        TypeExpr::RecordProjection { .. }
+        | TypeExpr::OpenRecordProjection { .. }
+        | TypeExpr::RowArg(_) => false,
+    }
+}
+
+thread_local! {
+    /// The binders of the declarations whose bodies are being parsed, innermost last.
+    static BODY_SCOPES: RefCell<Vec<Scope>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Parse a body with `generics` (added to the enclosing body's scope, an `extend` block's for a
+/// method) in scope, so type annotations inside it lower their row binders.
+///
+/// # Errors
+///
+/// Whatever `parse` returns.
+pub fn with_body_scope<T>(
+    generics: &[GenericParam],
+    parse: impl FnOnce() -> Result<T, MetelError>,
+) -> Result<T, MetelError> {
+    let scope = BODY_SCOPES.with(|s| {
+        s.borrow().last().map_or_else(
+            || Scope {
+                lenient: true,
+                ..Scope::of(generics)
+            },
+            |outer| outer.with(generics),
+        )
+    });
+    BODY_SCOPES.with(|s| s.borrow_mut().push(scope));
+    let result = parse();
+    BODY_SCOPES.with(|s| s.borrow_mut().pop());
+    result
+}
+
+/// Lower a type annotation written in a body against the enclosing declarations' binders.
+///
+/// # Errors
+///
+/// As [`lower_type`].
+pub fn lower_body_type(ty: &mut TypeExpr) -> Result<(), MetelError> {
+    let scope = BODY_SCOPES.with(|s| s.borrow().last().cloned());
+    match scope {
+        Some(scope) if !scope.binders.is_empty() => lower_type(&scope, ty, false),
+        _ => Ok(()),
+    }
 }

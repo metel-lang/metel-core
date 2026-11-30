@@ -1,4 +1,4 @@
-fun f<R>(line: R) -> i64 {
+fun f<..R>(line: .{ R }) -> i64 {
     let t := .{ ..line, .price = 1 };
     0
 }
