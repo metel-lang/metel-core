@@ -171,7 +171,9 @@ fun_decl_param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ (ope
 generic_params   = { "<" ~ generic_param ~ ("," ~ generic_param)* ~ ">" }
 // RFC-0186: a record-valued parameter is `record R`. `row_kw` is still read so the removed
 // `row R` form gets a targeted error instead of a bare parse failure.
-generic_param    = { (record_kw | row_kw)? ~ ident ~ (":" ~ bound_list)? }
+// RFC-0208: `<..R>` binds a row; its bare name `R` is the row wherever a row is expected.
+generic_param    = { (row_binder_dots | record_kw | row_kw)? ~ ident ~ (":" ~ bound_list)? }
+row_binder_dots  = { ".." }
 // A bound is always an aspect name (+ optional generics/assoc-bindings), never a
 // full `type_expr` — so `bound_head` starts from `type_path`, not `type_expr`, and
 // never risks `type_expr`'s own `never_type = { "!" }` alternative swallowing a
@@ -204,7 +206,8 @@ where_constraint = { row_equation | field_wise_constraint | (record_kw? ~ ident 
 // identical to an ordinary bound -- but the grammar still accepts a bare
 // `type_expr` so a malformed (tail-less) equation gets a clear parse-time
 // rejection downstream rather than silently failing to match this rule.
-row_equation = { ident ~ "=" ~ (open_record_type | type_expr) }
+// RFC-0208: the right-hand side may be a row literal, `R = ..{ .token: Token, Rest }`.
+row_equation = { ident ~ "=" ~ (row_literal_open | open_record_type | type_expr) }
 // RFC-0123 / RFC-0186: the unpacked row operand bounds every field type.
 field_wise_constraint = { ".." ~ ident ~ ":" ~ bound_list }
 
@@ -472,16 +475,22 @@ record_type_field = { label ~ ":" ~ type_expr }
 // regular type expression. Function parameters retain a dedicated top-level
 // checking path for row bounds; nested and reusable occurrences use ordinary
 // row-extension inference.
-open_record_type = { ".{" ~ record_type_field ~ ("," ~ record_type_field)* ~ "," ~ row_tail ~ ","? ~ "}"
-                    | ".{" ~ row_tail ~ "," ~ record_type_field ~ ("," ~ record_type_field)* ~ ","? ~ "}"
-                    | ".{" ~ row_tail ~ ","? ~ "}" }
+open_record_type = { ".{" ~ record_type_field ~ ("," ~ record_type_field)* ~ "," ~ any_row_tail ~ ","? ~ "}"
+                    | ".{" ~ any_row_tail ~ "," ~ record_type_field ~ ("," ~ record_type_field)* ~ ","? ~ "}"
+                    | ".{" ~ any_row_tail ~ ","? ~ "}" }
 row_tail          = { ".." ~ ident? }
+// RFC-0208: a row binder's bare name as a tail (`.{ .x: f64, R }`). A field always starts with a
+// dotted label, so a bare identifier in these positions can only be a row. Not accepted as a
+// generic argument: `Packet<R>` parses as an ordinary type argument and is lowered after parsing,
+// when the declaration's row binders are known.
+bare_row_tail     = { ident }
+any_row_tail      = _{ row_tail | bare_row_tail }
 record_projection_type = { type_path ~ ".{" ~ (label ~ ("," ~ label)* ~ ","?)? ~ "}" }
 // RFC-0121 installment 2: a struct's own residual-projection tail
 // (`Handle.{ fd, ..R }` / `Handle.{ .. }`) -- same `fun_decl_param`-only
 // restriction as `open_record_type` above, and the same reason.
-open_record_projection_type = { type_path ~ ".{" ~ label ~ ("," ~ label)* ~ "," ~ row_tail ~ ","? ~ "}"
-                              | type_path ~ ".{" ~ row_tail ~ ","? ~ "}" }
+open_record_projection_type = { type_path ~ ".{" ~ label ~ ("," ~ label)* ~ "," ~ any_row_tail ~ ","? ~ "}"
+                              | type_path ~ ".{" ~ any_row_tail ~ ","? ~ "}" }
 // RFC-0154: pipe-delimited parameter list. `->` and the return type stay mandatory in a
 // written function type (unlike the closure literal above). `fun_type` is `type_expr`'s
 // first alternative and now unambiguous — nothing else in `type_expr` starts with `|`
@@ -512,9 +521,9 @@ row_arg    = { row_literal | row_tail }
 // record type; the body is the same field-and-tail shape, so the two arms below mirror `open_record_type`
 // and `record_type` with the dedicated opener.
 row_literal = { row_literal_open | row_literal_closed }
-row_literal_open = { "..{" ~ record_type_field ~ ("," ~ record_type_field)* ~ "," ~ row_tail ~ ","? ~ "}"
-                   | "..{" ~ row_tail ~ "," ~ record_type_field ~ ("," ~ record_type_field)* ~ ","? ~ "}"
-                   | "..{" ~ row_tail ~ ","? ~ "}" }
+row_literal_open = { "..{" ~ record_type_field ~ ("," ~ record_type_field)* ~ "," ~ any_row_tail ~ ","? ~ "}"
+                   | "..{" ~ any_row_tail ~ "," ~ record_type_field ~ ("," ~ record_type_field)* ~ ","? ~ "}"
+                   | "..{" ~ any_row_tail ~ ","? ~ "}" }
 row_literal_closed = { "..{" ~ (record_type_field ~ ("," ~ record_type_field)* ~ ","?)? ~ "}" }
 type_args  = { (row_arg | type_expr) ~ ("," ~ (row_arg | type_expr))* }
 type_list  = { type_expr ~ ("," ~ type_expr)* }

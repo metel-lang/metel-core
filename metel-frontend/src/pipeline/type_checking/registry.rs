@@ -128,6 +128,10 @@ pub(super) fn synth_generics_for_impl(
                 .iter()
                 .find(|g| &g.name == n)
                 .is_some_and(|g| g.is_record),
+            row_binder: ib_generics
+                .iter()
+                .find(|g| &g.name == n)
+                .is_some_and(|g| g.row_binder),
             is_row: ib_generics
                 .iter()
                 .find(|g| &g.name == n)

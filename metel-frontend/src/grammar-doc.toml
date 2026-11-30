@@ -356,6 +356,9 @@ mode = "named"
 name = "GenericParam"
 section = "Parameters"
 [[rule]]
+pest = "row_binder_dots"
+mode = "inline"
+[[rule]]
 pest = "bound_list"
 mode = "named"
 name = "BoundList"
@@ -859,6 +862,14 @@ pest = "row_tail"
 mode = "named"
 name = "RowTail"
 section = "Types"
+[[rule]]
+pest = "bare_row_tail"
+mode = "named"
+name = "BareRowTail"
+section = "Types"
+[[rule]]
+pest = "any_row_tail"
+mode = "inline"
 [[rule]]
 pest = "record_projection_type"
 mode = "named"

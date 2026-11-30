@@ -14,6 +14,7 @@ use crate::data::ast::{
 };
 use crate::data::error::{MetelError, ParseErrorCode};
 use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+use crate::pipeline::parsing::row_binders;
 
 #[derive(Parser)]
 #[grammar = "grammar.pest"]
@@ -574,6 +575,13 @@ fn parse_fun_decl(
         }
     };
 
+    let scope = if is_method {
+        row_binders::Scope::of_method(&generics)
+    } else {
+        row_binders::Scope::of(&generics)
+    };
+    row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
+    row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
     Ok(FunDecl {
         visibility,
         name,
@@ -660,6 +668,9 @@ fn parse_struct_decl(
             field.visibility = Visibility::Public;
         }
     }
+    let scope = row_binders::Scope::of(&generics);
+    row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
+    row_binders::lower_fields(&scope, &mut fields)?;
     Ok(StructDecl {
         visibility,
         kind,
@@ -861,6 +872,11 @@ fn parse_enum_decl(
             _ => {}
         }
     }
+    let scope = row_binders::Scope::of(&generics);
+    row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
+    for variant in &mut variants {
+        row_binders::lower_fields(&scope, &mut variant.fields)?;
+    }
     Ok(EnumDecl {
         visibility,
         name,
@@ -942,8 +958,23 @@ fn parse_extend_impl_block(
         }
     }
 
-    let target_type = target_type
+    let mut target_type = target_type
         .ok_or_else(|| MetelError::internal("extend_impl_block: missing target type"))?;
+    // RFC-0208: the block's row binders, for its target, its `where` clause, its aspects' arguments
+    // and every method (the methods already lowered their own binders; this adds the block's).
+    let scope = row_binders::Scope::of(&generics);
+    row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
+    row_binders::lower_type(&scope, &mut target_type, false)?;
+    for (_, _, args) in &mut aspects {
+        for a in args {
+            row_binders::lower_type(&scope, a, true)?;
+        }
+    }
+    for m in &mut methods {
+        let method_scope = scope.with(&m.generics);
+        row_binders::lower_generics_and_where(&method_scope, &mut m.generics, &mut m.where_clause)?;
+        row_binders::lower_signature(&method_scope, &mut m.params, &mut m.return_type)?;
+    }
 
     if bodyless {
         if aspects.is_empty() {
@@ -1234,6 +1265,8 @@ fn parse_aspect_method(
             _ => {}
         }
     }
+    let scope = row_binders::Scope::of(&generics);
+    row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
     Ok(AspectMethod {
         name,
         generics,
@@ -3480,6 +3513,14 @@ fn parse_open_record_fields_and_tail(
                 tail = Some(RowTail {
                     var,
                     span: tail_span,
+                    bare: false,
+                });
+            }
+            Rule::bare_row_tail => {
+                tail = Some(RowTail {
+                    var: Some(inner_pair.as_str().to_string()),
+                    span: Span::of(&inner_pair, filename),
+                    bare: true,
                 });
             }
             _ => {}
@@ -3732,6 +3773,7 @@ fn parse_type_expr(
                                     args.push(TypeExpr::RowArg(RowTail {
                                         var,
                                         span: tail_span,
+                                        bare: false,
                                     }));
                                 }
                             }
@@ -3777,6 +3819,14 @@ fn parse_type_expr(
                         tail = Some(RowTail {
                             var,
                             span: tail_span,
+                            bare: false,
+                        });
+                    }
+                    Rule::bare_row_tail => {
+                        tail = Some(RowTail {
+                            var: Some(p.as_str().to_string()),
+                            span: Span::of(&p, filename),
+                            bare: true,
                         });
                     }
                     _ => {}
@@ -4299,7 +4349,10 @@ fn parse_where_clause(
             let rhs = inner
                 .next()
                 .ok_or_else(|| MetelError::internal("row_equation: expected right-hand side"))?;
-            let (fields, tail) = if rhs.as_rule() == Rule::open_record_type {
+            let (fields, tail) = if matches!(
+                rhs.as_rule(),
+                Rule::open_record_type | Rule::row_literal_open
+            ) {
                 parse_open_record_fields_and_tail(rhs, filename)?
             } else {
                 // RFC-0121 §2: a decomposition with no tail at all is
@@ -4383,6 +4436,9 @@ fn row_uses_of<'i>(
                         uses.insert(name.as_str().to_string());
                     }
                 }
+                Rule::bare_row_tail => {
+                    uses.insert(p.as_str().to_string());
+                }
                 Rule::field_wise_constraint | Rule::row_equation => {
                     if let Some(name) = p.into_inner().find(|inner| inner.as_rule() == Rule::ident)
                     {
@@ -4407,10 +4463,18 @@ fn parse_generic_params(
             let mut it = p.into_inner();
             let mut is_record = false;
             let mut is_row = false;
+            let mut row_binder = false;
             let first = it
                 .next()
                 .ok_or_else(|| MetelError::internal("generic_param: expected name"))?;
             let name_pair = match first.as_rule() {
+                Rule::row_binder_dots => {
+                    // RFC-0208: `<..R>` binds a row; it is always a row parameter.
+                    row_binder = true;
+                    is_row = true;
+                    it.next()
+                        .ok_or_else(|| MetelError::internal("generic_param: expected name"))?
+                }
                 Rule::record_kw => {
                     is_record = true;
                     it.next()
@@ -4443,6 +4507,7 @@ fn parse_generic_params(
                 name,
                 is_record,
                 is_row,
+                row_binder,
                 bounds,
             });
         }

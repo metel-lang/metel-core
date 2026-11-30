@@ -1,0 +1,3 @@
+// RFC-0208: `..R` on a row binder; the error suggests `R`.
+fun f<..R>(v: .{ ..R }) -> i64 { 0 }
+fun main() {}

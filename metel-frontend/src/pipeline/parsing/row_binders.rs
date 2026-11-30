@@ -1,0 +1,293 @@
+//! RFC-0208: the row binder `<..R>`, lowered onto the row-parameter machinery right after a
+//! declaration is parsed.
+//!
+//! A row binder is a row parameter (`GenericParam::is_row`) whose bare name stands for the row.
+//! Two of its spellings parse straight into the existing forms: a bare tail (`.{ .x: f64, R }`,
+//! `Handle.{ .fd, R }`, `..{ .x: f64, R }`) is a `RowTail` marked `bare`. The rest need to know
+//! which names the declaration binds, which the grammar does not, so this pass rewrites them:
+//!
+//! - `Packet<R>`, a binder written as a generic argument, becomes the row argument `Packet<..R>`;
+//! - an aspect bound on a binder, inline (`<..R: Display>`) or in a `where` clause
+//!   (`where R: Display`), becomes the field-wise constraint `where ..R: Display`;
+//! - a row-shape bound on a binder in a `where` clause moves onto the binder itself.
+//!
+//! It also reports the spellings that do not match the binder (row-binders legality-5): a binder
+//! written where a type is expected (`v: R`), `..R` naming a binder, and a bare tail naming a
+//! declared parameter that is not a binder. The pass is idempotent, so an `extend` block can run it
+//! again over its methods with its own binders in scope.
+
+use std::collections::HashSet;
+
+use crate::data::ast::{
+    Bound, BoundHead, FieldDef, FieldWiseConstraint, GenericParam, Param, RowTail, Span, TypeExpr,
+    WhereClause,
+};
+use crate::data::error::{MetelError, ParseErrorCode};
+
+/// The generic names in scope for one declaration: the row binders, and every declared name.
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    binders: HashSet<String>,
+    declared: HashSet<String>,
+    /// A method is lowered before its `extend` block's binders are known; an undeclared bare tail
+    /// there may be one of them, so the block's own pass reports it instead.
+    lenient: bool,
+}
+
+impl Scope {
+    #[must_use]
+    pub fn of(generics: &[GenericParam]) -> Self {
+        Scope::default().with(generics)
+    }
+
+    /// The scope of a method's own generics, before its `extend` block's are known.
+    #[must_use]
+    pub fn of_method(generics: &[GenericParam]) -> Self {
+        Scope {
+            lenient: true,
+            ..Scope::of(generics)
+        }
+    }
+
+    #[must_use]
+    pub fn with(&self, generics: &[GenericParam]) -> Self {
+        let mut scope = self.clone();
+        for g in generics {
+            scope.declared.insert(g.name.clone());
+            if g.row_binder {
+                scope.binders.insert(g.name.clone());
+            } else {
+                scope.binders.remove(&g.name);
+            }
+        }
+        scope
+    }
+}
+
+/// Lower a declaration's own generic list and `where` clause: aspect bounds on a binder become
+/// field-wise constraints, and a row-shape bound written in `where` moves onto the binder.
+///
+/// # Errors
+///
+/// A `P0001` parse error for a row-binder spelling that does not match its binder (row-binders
+/// legality-5).
+pub fn lower_generics_and_where(
+    scope: &Scope,
+    generics: &mut [GenericParam],
+    where_clause: &mut Option<WhereClause>,
+) -> Result<(), MetelError> {
+    let mut field_wise = vec![];
+    for g in generics.iter_mut().filter(|g| g.row_binder) {
+        let (aspects, rows): (Vec<Bound>, Vec<Bound>) = std::mem::take(&mut g.bounds)
+            .into_iter()
+            .partition(|b| matches!(b.head, BoundHead::Aspect(_)));
+        g.bounds = rows;
+        if let Some(span) = aspects.first().map(|b| b.span.clone()) {
+            field_wise.push(FieldWiseConstraint {
+                var: g.name.clone(),
+                bounds: aspects,
+                span,
+            });
+        }
+    }
+    if let Some(wc) = where_clause.as_mut() {
+        let mut kept = vec![];
+        for c in std::mem::take(&mut wc.constraints) {
+            if !scope.binders.contains(&c.name) {
+                kept.push(c);
+                continue;
+            }
+            let (aspects, rows): (Vec<Bound>, Vec<Bound>) = c
+                .bounds
+                .into_iter()
+                .partition(|b| matches!(b.head, BoundHead::Aspect(_)));
+            if let Some(span) = aspects.first().map(|b| b.span.clone()) {
+                field_wise.push(FieldWiseConstraint {
+                    var: c.name.clone(),
+                    bounds: aspects,
+                    span,
+                });
+            }
+            if !rows.is_empty() {
+                if let Some(g) = generics.iter_mut().find(|g| g.name == c.name) {
+                    g.bounds.extend(rows);
+                } else {
+                    kept.push(crate::data::ast::WhereConstraint {
+                        name: c.name,
+                        is_record: false,
+                        bounds: rows,
+                    });
+                }
+            }
+        }
+        wc.constraints = kept;
+        for eq in &mut wc.row_equations {
+            for (_, ty) in &mut eq.fields {
+                lower_type(scope, ty, false)?;
+            }
+        }
+    }
+    if !field_wise.is_empty() {
+        where_clause
+            .get_or_insert_with(|| WhereClause {
+                constraints: vec![],
+                row_equations: vec![],
+                field_wise: vec![],
+            })
+            .field_wise
+            .extend(field_wise);
+    }
+    Ok(())
+}
+
+/// Lower every type in a function's signature.
+///
+/// # Errors
+///
+/// A `P0001` parse error for a row-binder spelling that does not match its binder (row-binders
+/// legality-5).
+pub fn lower_signature(
+    scope: &Scope,
+    params: &mut [Param],
+    return_type: &mut Option<TypeExpr>,
+) -> Result<(), MetelError> {
+    for p in params {
+        if let Some(t) = p.type_ann.as_mut() {
+            lower_type(scope, t, false)?;
+        }
+    }
+    if let Some(t) = return_type.as_mut() {
+        lower_type(scope, t, false)?;
+    }
+    Ok(())
+}
+
+/// Lower the types of a struct's or a variant's fields.
+///
+/// # Errors
+///
+/// A `P0001` parse error for a row-binder spelling that does not match its binder (row-binders
+/// legality-5).
+pub fn lower_fields(scope: &Scope, fields: &mut [FieldDef]) -> Result<(), MetelError> {
+    for f in fields {
+        lower_type(scope, &mut f.type_ann, false)?;
+    }
+    Ok(())
+}
+
+/// Lower one type. `in_arg` is set inside a nominal type's argument list, the one position where a
+/// binder's bare name is its row.
+///
+/// # Errors
+///
+/// A `P0001` parse error for a row-binder spelling that does not match its binder (row-binders
+/// legality-5).
+pub fn lower_type(scope: &Scope, t: &mut TypeExpr, in_arg: bool) -> Result<(), MetelError> {
+    match t {
+        TypeExpr::Named(name, args, name_span) => {
+            if args.is_empty() && scope.binders.contains(name.as_str()) {
+                if in_arg {
+                    let tail = RowTail {
+                        var: Some(name.clone()),
+                        span: name_span.0.clone(),
+                        bare: true,
+                    };
+                    *t = TypeExpr::RowArg(tail);
+                    return Ok(());
+                }
+                return Err(MetelError::parse(
+                    ParseErrorCode::P0001,
+                    format!(
+                        "`{name}` is a row, not a type; write `.{{ {name} }}` for the record of that row"
+                    ),
+                    &name_span.0,
+                ));
+            }
+            for a in args {
+                lower_type(scope, a, true)?;
+            }
+        }
+        TypeExpr::Record(fields) => {
+            for (_, ty) in fields {
+                lower_type(scope, ty, false)?;
+            }
+        }
+        TypeExpr::OpenRecord(fields, tail) => {
+            for (_, ty) in fields {
+                lower_type(scope, ty, false)?;
+            }
+            check_tail(scope, tail)?;
+        }
+        TypeExpr::OpenRecordProjection { tail, .. } => check_tail(scope, tail)?,
+        TypeExpr::RowArg(tail) => {
+            if let Some(var) = &tail.var
+                && !tail.bare
+                && scope.binders.contains(var.as_str())
+            {
+                return Err(dotted_binder(var, &tail.span));
+            }
+        }
+        TypeExpr::RowArgLiteral(inner)
+        | TypeExpr::Array(inner)
+        | TypeExpr::SizedArray(inner, _)
+        | TypeExpr::Reference(inner)
+        | TypeExpr::MutReference(inner) => lower_type(scope, inner, false)?,
+        TypeExpr::Fun {
+            params,
+            return_type,
+            ..
+        } => {
+            for p in params {
+                lower_type(scope, p, false)?;
+            }
+            if let Some(r) = return_type.as_mut() {
+                lower_type(scope, r, false)?;
+            }
+        }
+        TypeExpr::ImplAspect { bound, .. } | TypeExpr::DynAspect { bound, .. } => {
+            lower_type(scope, bound, false)?;
+        }
+        TypeExpr::Projection { .. } | TypeExpr::RecordProjection { .. } => {}
+    }
+    Ok(())
+}
+
+fn check_tail(scope: &Scope, tail: &RowTail) -> Result<(), MetelError> {
+    let Some(var) = &tail.var else {
+        return Ok(());
+    };
+    if tail.bare {
+        if !scope.declared.contains(var.as_str()) {
+            if scope.lenient {
+                return Ok(());
+            }
+            return Err(MetelError::parse(
+                ParseErrorCode::P0001,
+                format!(
+                    "a label is dotted: write `.{var}`; a bare name here is a row binder, and `{var}` is not declared `<..{var}>`"
+                ),
+                &tail.span,
+            ));
+        }
+        if !scope.binders.contains(var.as_str()) {
+            return Err(MetelError::parse(
+                ParseErrorCode::P0001,
+                format!(
+                    "`{var}` is not a row binder; declare it `<..{var}>` to use its bare name as a row"
+                ),
+                &tail.span,
+            ));
+        }
+    } else if scope.binders.contains(var.as_str()) {
+        return Err(dotted_binder(var, &tail.span));
+    }
+    Ok(())
+}
+
+fn dotted_binder(var: &str, span: &Span) -> MetelError {
+    MetelError::parse(
+        ParseErrorCode::P0001,
+        format!("`{var}` is already a row; write `{var}`, not `..{var}`"),
+        span,
+    )
+}

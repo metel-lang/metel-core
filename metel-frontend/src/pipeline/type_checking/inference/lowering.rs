@@ -84,6 +84,7 @@ fn lower_impl_aspect_param_type(
                 name: anon_name.clone(),
                 is_record: false,
                 is_row: false,
+                row_binder: false,
                 bounds: vec![Bound {
                     polarity: Polarity::Positive,
                     head: crate::data::ast::BoundHead::Aspect(bound.as_ref().clone()),
