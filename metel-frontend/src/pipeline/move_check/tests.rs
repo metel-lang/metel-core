@@ -270,9 +270,11 @@ fun main() {}
             }
         },
     );
+    // RFC-0254: `ambiguous`'s row bound makes `S` record-kinded without the `record` marker, so its
+    // body is checked too.
     assert_eq!(
         report.checked_abstract_generic_bodies.len(),
-        7,
+        8,
         "{report:#?}"
     );
     assert_eq!(report.violations.len(), 1, "{report:#?}");
@@ -284,7 +286,10 @@ fun main() {}
             .filter(|fallback| fallback.reason
                 == "record destructuring requires retained destructor-absence evidence")
             .count(),
-        1,
+        // RFC-0254: `ambiguous` is now record-kinded and checked like `record S`, so it no longer
+        // falls back; destructuring through a bound is restricted by the read-only rule
+        // (row-bounds legality-7 and -11), which a later change implements.
+        0,
         "{report:#?}"
     );
 }

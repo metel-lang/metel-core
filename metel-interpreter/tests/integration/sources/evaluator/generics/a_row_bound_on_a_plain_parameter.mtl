@@ -1,0 +1,6 @@
+// RFC-0254: a row bound is written on an ordinary type parameter; no `record` marker is needed.
+fun get<T: .{ .x: i64 }>(value: T) -> i64 { value.x }
+
+fun main() {
+    assert(get(.{ .x = 1 }) == 1);
+}

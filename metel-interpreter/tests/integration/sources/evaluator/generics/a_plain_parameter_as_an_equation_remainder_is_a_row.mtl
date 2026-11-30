@@ -1,0 +1,10 @@
+// RFC-0254: a plain `Rest` used as a row equation's remainder is a row parameter.
+fun split<record R, Rest>(p: .{ .token: i64, ..R }) -> i64
+where R = .{ .extra: i64, ..Rest }
+{
+    p.token + p.extra
+}
+
+fun main() {
+    assert(split(.{ .token = 1, .extra = 2, .other = 3 }) == 3);
+}

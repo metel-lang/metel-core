@@ -4494,7 +4494,9 @@ fn parse_generic_params(
                 _ => first,
             };
             let name = name_pair.as_str().to_string();
-            if is_record && row_uses.contains(&name) {
+            // RFC-0254: a parameter's kind follows its use, not a keyword. One whose row is
+            // extracted (`..T`) is a row parameter, as `record T` used that way always was.
+            if !row_binder && row_uses.contains(&name) {
                 is_record = false;
                 is_row = true;
             }
@@ -4503,6 +4505,11 @@ fn parse_generic_params(
                 .map(|bl| parse_bound_list(bl, filename))
                 .transpose()?
                 .unwrap_or_default();
+            // RFC-0254: a row bound on a plain parameter (`<T: .{ .x: f64, .. }>`) makes it
+            // record-kinded, as `<record T: …>` was.
+            if !is_row && bounds.iter().any(|b| b.row_bound().is_some()) {
+                is_record = true;
+            }
             params.push(GenericParam {
                 name,
                 is_record,
