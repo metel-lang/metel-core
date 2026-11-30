@@ -1,3 +1,5 @@
+// RFC-0243 (metel-core#2138): a row bound sees a struct's public fields only. `x` is private, so
+// inside its own module the error points at it.
 struct Point {
     x: i64,
 }

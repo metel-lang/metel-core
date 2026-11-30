@@ -1,5 +1,0 @@
-[options]
-spec = ["spec.modules.visibility.legality-5"]
-
-[expect]
-warnings = ["enclosing struct `Thing` is private"]

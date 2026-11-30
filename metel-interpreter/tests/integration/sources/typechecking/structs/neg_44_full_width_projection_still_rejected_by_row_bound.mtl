@@ -1,9 +1,9 @@
 // Regression (metel-core#857, RFC-0137 slice 1's own normalization rule, and
 // RFC-0137 sec3's worked example): a projection naming every field a struct
 // declares normalizes back to the plain struct type rather than staying a
-// distinct branded residual. Confirms the normalization doesn't accidentally
-// earn row-bound eligibility -- h.{ fd, name }, full width, is rejected by a row
-// bound the exact same way a bare `Handle` value already is.
+// distinct branded residual. Its row is still the public row (RFC-0243,
+// metel-core#2138): h.{ fd, name }, full width, has only private fields, so it is
+// rejected by a row bound the same way a bare `Handle` value is.
 
 struct Handle { fd: i64, name: String }
 

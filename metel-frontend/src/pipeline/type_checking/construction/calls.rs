@@ -1451,10 +1451,10 @@ pub(super) fn row_bound_error_prefix(bound: &GenericBound) -> String {
 /// `check_record_kind_requirement` has already rejected anything ineligible,
 /// so `None` here just means "no row bound to check," never "unsoundly
 /// skipped."
-/// RFC-0254 (row-extraction legality-1): the extracted row of a concrete type, `..T`. A struct's
-/// is its public fields in every module (a `record`'s, every field, until #2138 retires it); a
-/// reference's is its referent's; an anonymous record's or residual's, its fields; any other
-/// type's is empty.
+/// RFC-0254 (row-extraction legality-1): the extracted row of a concrete type, `..T`, which is also
+/// the interface row a row bound checks (RFC-0243, row-bounds legality-4). A struct's is its public
+/// fields in every module; a reference's is its referent's; an anonymous record's, its fields; a
+/// residual's, its present fields that are public in its brand; any other type's is empty.
 fn extracted_row(
     concrete: &Type,
     registry: &TypeDefinitionRegistry,
@@ -1465,30 +1465,174 @@ fn extracted_row(
         Type::Reference(inner) | Type::MutReference(inner) => {
             extracted_row(inner, registry, current_module, span)
         }
-        Type::Named(name, ..) => {
+        Type::Named(name, _, id) => {
             let fields = structural_fields_for_row_check(concrete, registry, current_module, span)
                 .unwrap_or_default();
-            if registry.is_record_kinded(current_module, &type_to_infer(concrete)) {
+            // A `record`'s fields are all public without being written `pub`.
+            if registry.is_record_struct(id)
+                || registry.is_record_kinded(current_module, &type_to_infer(concrete))
+            {
                 return fields;
             }
-            let public: Vec<&str> = registry
-                .projection_struct_fields(current_module, name)
-                .and_then(|(id, _, _)| registry.struct_fields_by_id(id))
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter(|f| f.visibility == crate::data::ast::Visibility::Public)
-                        .map(|f| f.name.as_str())
-                        .collect()
-                })
-                .unwrap_or_default();
-            fields
-                .into_iter()
-                .filter(|(label, _)| public.contains(&label.as_str()))
-                .collect()
+            let id = struct_id(registry, current_module, name, Some(id));
+            public_fields_only(fields, id, registry)
+        }
+        Type::Residual { brand, fields, .. } => {
+            if registry.brand_is_record(current_module, brand) {
+                return fields.clone();
+            }
+            let id = struct_id(registry, current_module, brand, None);
+            public_fields_only(fields.clone(), id, registry)
         }
         _ => structural_fields_for_row_check(concrete, registry, current_module, span)
             .unwrap_or_default(),
+    }
+}
+
+/// The struct a nominal type names: by its own identity where it carries one (a block-local type is
+/// not found by name), otherwise by `name` in `current_module`.
+fn struct_id(
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+    name: &str,
+    nominal: Option<&crate::data::types::NominalId>,
+) -> Option<SymbolId> {
+    match nominal.and_then(crate::data::types::NominalId::get) {
+        Some(id) if registry.struct_fields_by_id(id).is_some() => Some(id),
+        _ => registry
+            .projection_struct_fields(current_module, name)
+            .map(|(id, _, _)| id),
+    }
+}
+
+/// `fields` kept to those declared `pub` on the struct `id`.
+fn public_fields_only(
+    fields: Vec<(String, Type)>,
+    id: Option<SymbolId>,
+    registry: &TypeDefinitionRegistry,
+) -> Vec<(String, Type)> {
+    let public: Vec<&str> = id
+        .and_then(|id| registry.struct_fields_by_id(id))
+        .map(|entries| {
+            entries
+                .iter()
+                .filter(|f| f.visibility == crate::data::ast::Visibility::Public)
+                .map(|f| f.name.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    fields
+        .into_iter()
+        .filter(|(label, _)| public.contains(&label.as_str()))
+        .collect()
+}
+
+/// RFC-0243 (open-rows legality-3, row-binders legality-6): an anonymous-row parameter, owned or
+/// borrowed, accepts no nominal value. A struct or residual converts to its anonymous row only by
+/// an owned spread, `.{ ..v }`; a `record`'s row is still accepted until #2138 retires the kind.
+fn check_anonymous_row_argument(
+    concrete: &Type,
+    span: &Span,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> Result<(), MetelError> {
+    let nominal = match concrete {
+        Type::Named(_, _, id) => {
+            !(registry.is_record_struct(id)
+                || registry.is_record_kinded(current_module, &type_to_infer(concrete)))
+        }
+        Type::Residual { brand, .. } => !registry.brand_is_record(current_module, brand),
+        _ => false,
+    };
+    if !nominal {
+        return Ok(());
+    }
+    Err(MetelError::type_error(
+        TypeErrorCode::T0001,
+        format!(
+            "expected an anonymous record, found `{concrete}`: an anonymous-row parameter accepts no nominal value; \
+             convert it with an owned spread, `.{{ ..value }}`"
+        ),
+        span,
+    ))
+}
+
+/// RFC-0243 (row-bounds legality-10): how a row-bound error names the row it checked, and what it
+/// says about a label that row lacks. A nominal type's row is its public row. Inside the type's own
+/// module a missing label that is a private field is pointed at; outside it the error says only that
+/// there is no public field of that name.
+struct RowSubject {
+    owner: String,
+    brand: Option<(String, Option<crate::data::types::NominalId>)>,
+}
+
+impl RowSubject {
+    fn record() -> Self {
+        Self {
+            owner: "the record".to_string(),
+            brand: None,
+        }
+    }
+
+    fn of(concrete: &Type) -> Self {
+        match concrete {
+            Type::Reference(inner) | Type::MutReference(inner) => Self::of(inner),
+            Type::Record(_) | Type::OpenRecord { .. } | Type::SymbolicRow { .. } => Self::record(),
+            Type::Named(name, _, nominal) => Self {
+                owner: format!("the public row of `{concrete}`"),
+                brand: Some((name.clone(), Some(nominal.clone()))),
+            },
+            Type::Residual { brand, .. } => Self {
+                owner: format!("the public row of `{concrete}`"),
+                brand: Some((brand.clone(), None)),
+            },
+            other => Self {
+                owner: format!("the row of `{other}`"),
+                brand: None,
+            },
+        }
+    }
+
+    fn owner_has(&self) -> String {
+        format!("{} has", self.owner)
+    }
+
+    fn has(&self, labels: &[&str]) -> String {
+        if labels.is_empty() {
+            format!("{} has no fields", self.owner)
+        } else {
+            format!("{} has: {}", self.owner, labels.join(", "))
+        }
+    }
+
+    fn missing_note(
+        &self,
+        label: &str,
+        registry: &TypeDefinitionRegistry,
+        current_module: &[String],
+    ) -> String {
+        let Some((brand, nominal)) = &self.brand else {
+            return String::new();
+        };
+        let Some(id) = struct_id(registry, current_module, brand, nominal.as_ref()) else {
+            return String::new();
+        };
+        let Some(fields) = registry.struct_fields_by_id(id) else {
+            return String::new();
+        };
+        let private = fields
+            .iter()
+            .any(|f| f.name == label && f.visibility != crate::data::ast::Visibility::Public);
+        let home = registry
+            .struct_declaring_module_by_id(id)
+            .is_some_and(|home| home.as_slice() == current_module);
+        if private && home {
+            format!(
+                "\n       note: field `{label}` of `{brand}` is private, and a row bound sees only public fields; declare it `pub {label}` to make it part of the row"
+            )
+        } else {
+            format!("\n       note: `{brand}` has no public field `{label}`")
+        }
     }
 }
 
@@ -1503,8 +1647,8 @@ fn structural_fields_for_row_check(
             Some(fields.clone())
         }
         Type::SymbolicRow { .. } => Some(Vec::new()),
-        Type::Named(name, args, ..) => {
-            let (id, _, _) = registry.projection_struct_fields(current_module, name)?;
+        Type::Named(name, args, nominal) => {
+            let id = struct_id(registry, current_module, name, Some(nominal))?;
             // `struct_type_params_by_id` has no entry at all for a non-generic
             // struct/record (never registered, not registered-as-empty) --
             // that's zero type params, not a resolution failure.
@@ -1531,79 +1675,10 @@ fn structural_fields_for_row_check(
     }
 }
 
-pub(super) fn check_record_kind_requirement(
-    concrete: &Type,
-    bounds: &[GenericBound],
-    record_kind: bool,
-    fun_name: &str,
-    span: &Span,
-    registry: &TypeDefinitionRegistry,
-    current_module: &[String],
-) -> Result<(), MetelError> {
-    let has_row_bound = bounds
-        .iter()
-        .any(|bound| matches!(bound, GenericBound::Row(_)));
-    if has_row_bound && !record_kind {
-        return Err(MetelError::type_error(
-            TypeErrorCode::T0012,
-            format!("row bound requires a record-kinded type parameter in `{fun_name}`"),
-            span,
-        ));
-    }
-    if !record_kind {
-        return Ok(());
-    }
-    if matches!(concrete, Type::OpenRecord { .. } | Type::SymbolicRow { .. }) {
-        return Ok(());
-    }
-    // RFC-0120 §3's eligibility rule (restated from RFC-0137 §3): visibility to
-    // structural matching is scoped to the brand, fixed at declaration and
-    // inherited unchanged by every narrowing -- a `Residual`'s own row content
-    // is irrelevant to whether it is eligible, only its brand's declared kind
-    // is. So `Named` and `Residual` are checked identically, by brand name.
-    let brand = match concrete {
-        Type::Record(_) => return Ok(()),
-        Type::Named(name, ..) | Type::Residual { brand: name, .. } => name.as_str(),
-        other => {
-            return Err(MetelError::type_error(
-                TypeErrorCode::T0012,
-                format!(
-                    "`{other}` is not a record, and only records satisfy a `record` type parameter"
-                ),
-                span,
-            ));
-        }
-    };
-    let kind = match concrete {
-        Type::Named(_, _, nominal_id) => nominal_id
-            .get()
-            .and_then(|id| registry.visible_type_kind_by_id(id))
-            .or_else(|| registry.visible_type_kind(current_module, brand)),
-        _ => registry.visible_type_kind(current_module, brand),
-    };
-    match kind {
-        Some(crate::pipeline::type_checking::type_engine::VisibleTypeKind::Record) => Ok(()),
-        Some(crate::pipeline::type_checking::type_engine::VisibleTypeKind::Struct) => {
-            Err(MetelError::type_error(
-                TypeErrorCode::T0012,
-                format!(
-                    "`{brand}` is a struct, but a struct never satisfies a row bound; declare it as a `record` instead"
-                ),
-                span,
-            ))
-        }
-        _ => Err(MetelError::type_error(
-            TypeErrorCode::T0012,
-            format!(
-                "`{brand}` is not a record, and only records satisfy a `record` type parameter"
-            ),
-            span,
-        )),
-    }
-}
-
+#[allow(clippy::too_many_arguments)] // the subject names the checked row in diagnostics
 pub(super) fn check_positive_row_bound(
     record_fields: &[(String, Type)],
+    subject: Option<&Type>,
     row: &RowConstraint,
     span: &Span,
     registry: &TypeDefinitionRegistry,
@@ -1611,6 +1686,7 @@ pub(super) fn check_positive_row_bound(
     generic_types_by_name: &GenericArgs<'_>,
 ) -> Result<(), MetelError> {
     let bound = GenericBound::Row(row.clone());
+    let subject = subject.map_or_else(RowSubject::record, RowSubject::of);
     let actual_labels: Vec<&str> = record_fields
         .iter()
         .map(|(label, _)| label.as_str())
@@ -1619,9 +1695,9 @@ pub(super) fn check_positive_row_bound(
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
             format!(
-                "{} requires exactly these labels, but the record has: {}",
+                "{} requires exactly these labels, but {}",
                 row_bound_error_prefix(&bound),
-                actual_labels.join(", ")
+                subject.has(&actual_labels)
             ),
             span,
         ));
@@ -1633,10 +1709,11 @@ pub(super) fn check_positive_row_bound(
             return Err(MetelError::type_error(
                 TypeErrorCode::T0012,
                 format!(
-                    "{} requires label `{}`, but the record has: {}",
+                    "{} requires label `{}`, but {}{}",
                     row_bound_error_prefix(&bound),
                     required.label,
-                    actual_labels.join(", ")
+                    subject.has(&actual_labels),
+                    subject.missing_note(&required.label, registry, current_module)
                 ),
                 span,
             ));
@@ -1707,8 +1784,10 @@ pub(super) fn check_projection_tail_constraint(
             span,
         ));
     };
+    // A projection tail checks the representation row: name it as a record, not a public row.
     check_positive_row_bound(
         &fields,
+        None,
         row,
         span,
         registry,
@@ -1719,6 +1798,7 @@ pub(super) fn check_projection_tail_constraint(
 
 pub(super) fn check_negative_row_bound(
     record_fields: &[(String, Type)],
+    subject: &Type,
     row: &RowConstraint,
     span: &Span,
     registry: &TypeDefinitionRegistry,
@@ -1726,6 +1806,7 @@ pub(super) fn check_negative_row_bound(
     generic_types_by_name: &GenericArgs<'_>,
 ) -> Result<(), MetelError> {
     let bound = GenericBound::Row(row.clone());
+    let subject = RowSubject::of(subject);
     for forbidden in &row.fields {
         let Ok(index) = record_fields
             .binary_search_by(|(label, _)| label.as_str().cmp(forbidden.label.as_str()))
@@ -1749,8 +1830,10 @@ pub(super) fn check_negative_row_bound(
             return Err(MetelError::type_error(
                 TypeErrorCode::T0012,
                 format!(
-                    "negative row bound `!{}` is not satisfied because the record has label `{}`",
-                    bound, forbidden.label
+                    "negative row bound `!{}` is not satisfied because {} label `{}`",
+                    bound,
+                    subject.owner_has(),
+                    forbidden.label
                 ),
                 span,
             ));
@@ -1862,7 +1945,7 @@ fn check_symbolic_row_entitlements(
 pub(super) fn check_type_satisfies_bounds(
     concrete: &Type,
     bounds: &[GenericBound],
-    record_kind: bool,
+    _record_kind: bool,
     fun_name: &str,
     span: &Span,
     registry: &TypeDefinitionRegistry,
@@ -1878,41 +1961,23 @@ pub(super) fn check_type_satisfies_bounds(
         current_module,
         generic_types_by_name,
     )?;
-    check_record_kind_requirement(
-        concrete,
-        bounds,
-        record_kind,
-        fun_name,
-        span,
-        registry,
-        current_module,
-    )?;
-    // RFC-0254: `where ..T: A` on a type parameter used as a type walks `T`'s extracted row.
-    for bound in bounds {
-        if let GenericBound::AllFields {
-            aspects,
-            except,
-            interface: true,
-        } = bound
-        {
-            check_all_fields(
-                &extracted_row(concrete, registry, current_module, span),
-                aspects,
-                except,
-                fun_name,
-                span,
-                registry,
-                current_module,
-            )?;
-        }
-    }
-    if let Some(record_fields) =
-        structural_fields_for_row_check(concrete, registry, current_module, span)
+    // RFC-0243 (row-bounds legality-4): every type meets a row bound through its interface row,
+    // its public fields, the same in every module; `where ..T: A` (RFC-0254) walks the same row.
+    if bounds
+        .iter()
+        .any(|bound| !matches!(bound, GenericBound::Aspect(_)))
     {
+        let record_fields = extracted_row(concrete, registry, current_module, span);
         for bound in bounds {
+            if let GenericBound::Row(row) = bound
+                && row.anonymous
+            {
+                check_anonymous_row_argument(concrete, span, registry, current_module)?;
+            }
             match bound {
                 GenericBound::Row(row) => check_positive_row_bound(
                     &record_fields,
+                    Some(concrete),
                     row,
                     span,
                     registry,
@@ -1920,9 +1985,7 @@ pub(super) fn check_type_satisfies_bounds(
                     generic_types_by_name,
                 )?,
                 GenericBound::AllFields {
-                    aspects,
-                    except,
-                    interface: false,
+                    aspects, except, ..
                 } => check_all_fields(
                     &record_fields,
                     aspects,
@@ -1932,11 +1995,7 @@ pub(super) fn check_type_satisfies_bounds(
                     registry,
                     current_module,
                 )?,
-                // Interface bounds were checked against the extracted row above.
-                GenericBound::Aspect(_)
-                | GenericBound::AllFields {
-                    interface: true, ..
-                } => {}
+                GenericBound::Aspect(_) => {}
             }
         }
     }
@@ -2046,7 +2105,7 @@ pub(super) fn check_type_satisfies_bounds(
 pub(super) fn check_type_does_not_satisfy_bound(
     concrete: &Type,
     neg_bounds: &[GenericBound],
-    record_kind: bool,
+    _record_kind: bool,
     fun_name: &str,
     span: &Span,
     registry: &TypeDefinitionRegistry,
@@ -2062,22 +2121,17 @@ pub(super) fn check_type_does_not_satisfy_bound(
         current_module,
         generic_types_by_name,
     )?;
-    check_record_kind_requirement(
-        concrete,
-        neg_bounds,
-        record_kind,
-        fun_name,
-        span,
-        registry,
-        current_module,
-    )?;
-    if let Some(record_fields) =
-        structural_fields_for_row_check(concrete, registry, current_module, span)
+    // RFC-0243: a negative row bound, too, sees only the interface row.
+    if neg_bounds
+        .iter()
+        .any(|bound| matches!(bound, GenericBound::Row(_)))
     {
+        let record_fields = extracted_row(concrete, registry, current_module, span);
         for bound in neg_bounds {
             if let GenericBound::Row(row) = bound {
                 check_negative_row_bound(
                     &record_fields,
+                    concrete,
                     row,
                     span,
                     registry,

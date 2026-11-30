@@ -1,0 +1,5 @@
+[options]
+spec = ["spec.modules.visibility.legality-5", "spec.declarations.records.legality-4"]
+
+[expect]
+warnings = []

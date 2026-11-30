@@ -1056,6 +1056,7 @@ pub(super) fn collect_fun_type_var_bounds(
                             })
                             .collect(),
                         open: true,
+                        anonymous: false,
                     }));
             }
         }
@@ -1475,6 +1476,7 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
                     })
                     .collect(),
                 open: true,
+                anonymous: true,
             };
             // The tail's own row bound (`record R: { .price: i64, .. }`) names fields the parameter
             // `{ ..R }` has too, so reading or replacing one through the parameter is allowed (RFC-0191).
@@ -1523,6 +1525,7 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
                     )
                     .collect(),
                 open: true,
+                anonymous: false,
             };
             let brand = path.last().cloned().unwrap_or_default();
             let field_wise = field_wise_bounds(

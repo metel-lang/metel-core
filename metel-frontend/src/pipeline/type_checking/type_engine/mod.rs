@@ -2635,6 +2635,9 @@ pub enum GenericBound {
 pub struct RowConstraint {
     pub fields: Vec<RowConstraintField>,
     pub open: bool,
+    /// RFC-0243: the bound an anonymous-row parameter (`.{ .x: T, R }`, `&.{ … R }`) desugars to. Its
+    /// argument must be an anonymous record: a nominal value converts only by an owned spread.
+    pub anonymous: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2792,6 +2795,7 @@ fn row_field_type_display(field: &RowConstraintField) -> Option<String> {
             ty: Some(ty.clone()),
         }],
         open: true,
+        anonymous: false,
     })
     .to_string();
     let prefix = format!("{{ {}: ", field.label);
@@ -2811,6 +2815,7 @@ pub fn row_bound_failures(
     // and another can supply its more precise type.
     let mut known = RowConstraint {
         fields: Vec::new(),
+        anonymous: false,
         // A set of open facts does not prove that the row is open: any
         // closed fact fixes the complete field set (and is the stronger fact).
         open: !actual
@@ -2883,6 +2888,7 @@ impl From<&RowBound> for RowConstraint {
                 })
                 .collect(),
             open: value.open,
+            anonymous: false,
         }
     }
 }
@@ -8534,6 +8540,7 @@ impl InferContext {
                             })
                             .collect(),
                         open: false,
+                        anonymous: false,
                     }));
             }
         }

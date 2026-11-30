@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::data::ast::{Decl, Expr, Program, StructKind, Visibility};
+use crate::data::ast::{Decl, Expr, Program, Visibility};
 use crate::data::error::MetelError;
 use crate::data::error::TypeErrorCode;
 use crate::data::typed_ast::{TypedDecl, TypedModule, TypedModuleGraph};
@@ -396,40 +396,6 @@ fn check_pub_annotations(loaded: &LoadedModule, names: &ResolvedNames) -> Result
     Ok(())
 }
 
-/// Warn about field visibility that cannot have any cross-module effect because
-/// the enclosing struct is private (RFC-0032 D3). Does not apply to a `record`
-/// (RFC-0120 §5): every field there is mandatorily `public` regardless of the
-/// record's own declared visibility -- that's a structural-row-visibility fact,
-/// not a cross-module-access annotation, so it's never inert the way a
-/// module-private `struct`'s public field is.
-fn inert_public_field_warnings(loaded: &LoadedModule) -> Vec<String> {
-    loaded
-        .program
-        .decls
-        .iter()
-        .filter_map(|decl| match decl {
-            Decl::Struct(sd)
-                if sd.visibility == Visibility::Private && sd.kind == StructKind::Struct =>
-            {
-                Some(sd)
-            }
-            _ => None,
-        })
-        .flat_map(|sd| {
-            sd.fields
-                .iter()
-                .filter(|field| field.visibility == Visibility::Public)
-                .map(move |field| {
-                    format!(
-                        "field `{}.{}` is marked public, but enclosing struct `{}` is private; \
-                         the field cannot be reached across a module boundary, so the annotation is inert",
-                        sd.name, field.name, sd.name
-                    )
-                })
-        })
-        .collect()
-}
-
 // ── check_graph ───────────────────────────────────────────────────────────────
 
 /// Typecheck a normalized module graph. Processes modules in topological order
@@ -546,10 +512,10 @@ fn check_one_module(
 ) -> Result<CheckedModule, MetelError> {
     let names = &graph.names;
     check_pub_annotations(loaded, names)?;
-    let mut warnings = inert_public_field_warnings(loaded);
-    warnings.extend(
-        crate::pipeline::parsing::type_alias::take_inert_pub_alias_warnings(&loaded.module_path),
-    );
+    // RFC-0243 (records legality-4): `pub` on a field of a private struct is not inert, since it puts
+    // the field in the struct's row; only a `pub` alias naming a private field warns.
+    let warnings =
+        crate::pipeline::parsing::type_alias::take_inert_pub_alias_warnings(&loaded.module_path);
     let (imported_schemes, deferred_conflicts) =
         build_import_schemes(loaded, names, global_exports, graph)?;
     // An overloaded name (METEL-180) has no single scheme in `imported_schemes` —

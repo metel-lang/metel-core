@@ -1,0 +1,12 @@
+// RFC-0243 (metel-core#2138): `pub` on a field of a private struct is not inert. It puts the field
+// in the struct's row, so a row bound sees it, and no warning is reported.
+struct Thing {
+    pub value: i64,
+}
+
+fun value_of<T: .{ .value: i64, .. }>(t: &T) -> i64 { t.value }
+
+fun main() {
+    let t := Thing(value = 1);
+    assert(value_of(&t) == 1);
+}
