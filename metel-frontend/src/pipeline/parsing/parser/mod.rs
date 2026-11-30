@@ -4482,7 +4482,7 @@ fn retired_parameter_kind(kw: &str, name: &str, span: &Span) -> MetelError {
         format!(
             "the `{kw}` parameter kind is retired; a parameter's kind follows its use: write \
              `<..{name}>` with `.{{ {name} }}` for a row, or `<{name}>` with a row bound \
-             (`{name}: .{{ .x: T, .. }}`) to keep the argument's type"
+             (`{name}: .{{ .x: i64, .. }}`) to keep the argument's type"
         ),
         span,
     )
