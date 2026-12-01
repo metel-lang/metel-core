@@ -114,7 +114,7 @@ impl BodyWalk<'_> {
                 }
             }
             Expr::StructLiteral { fields, .. } => {
-                self.exprs(fields.iter_mut().map(|(_, value)| value))?
+                self.exprs(fields.iter_mut().map(|(_, value)| value))?;
             }
             Expr::RepeatArray(value, _, _)
             | Expr::UnaryOp(_, value, _)

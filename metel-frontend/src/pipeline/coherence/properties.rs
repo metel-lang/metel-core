@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{CanonicalType, CollectedImpl, canonical_types_compatible};
+use super::{CanonicalType, CollectedImpl, TargetLocality, canonical_types_compatible};
 use crate::data::ast::{AspectProperty, Decl, Polarity, Span};
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::{Namespace, SymbolId};
@@ -48,7 +48,7 @@ pub(super) fn check(
         if imp.from_clause {
             continue;
         }
-        let has_declaration = imp.block_local_target
+        let has_declaration = imp.target_locality == TargetLocality::BlockLocal
             || matches!(
                 &imp.canonical_key.1,
                 CanonicalType::Resolved(id, _) if named_types.contains(id)
