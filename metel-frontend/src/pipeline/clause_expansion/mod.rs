@@ -21,7 +21,8 @@ use flows::{Aspects, Kind, Scope, Table};
 
 use crate::data::ast::{
     AspectProperty, Block, Bound, BoundHead, ClauseEntry, Decl, DeriveMark, FunDecl, GenericParam,
-    ImplBlock, NameSpan, NativeBinding, Param, Polarity, ReceiverKind, Span, TypeExpr, Visibility,
+    ImplBlock, NameSpan, NativeBinding, Param, Polarity, ReceiverKind, RowTail, Span, TypeExpr,
+    Visibility,
 };
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::{Namespace, SymbolId};
@@ -363,7 +364,17 @@ fn clause_impls(
     let args: Vec<TypeExpr> = decl
         .generics
         .iter()
-        .map(|g| TypeExpr::Named(g.name.clone(), Vec::new(), NameSpan(decl.span.clone())))
+        .map(|g| {
+            if g.is_row {
+                TypeExpr::RowArg(RowTail {
+                    var: Some(g.name.clone()),
+                    span: decl.span.clone(),
+                    bare: g.row_binder,
+                })
+            } else {
+                TypeExpr::Named(g.name.clone(), Vec::new(), NameSpan(decl.span.clone()))
+            }
+        })
         .collect();
     let target = TypeExpr::Named(decl.name.to_string(), args, NameSpan(decl.span.clone()));
     let entries = clause_entries(clauses);

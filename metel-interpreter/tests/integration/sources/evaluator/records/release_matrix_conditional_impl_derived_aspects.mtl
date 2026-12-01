@@ -1,14 +1,15 @@
-// Row-argument-conditional inherent impls: the impl is chosen from the row argument, also for a
-// second value built from the first one's cloned row. The row argument's fields print through
-// std's anonymous-record `Display`. (A struct with a row parameter has no `Clone` of its own since
-// RFC-0243, metel-core#2138, and metel-core#2245 tracks giving it one, so the anonymous row is cloned
-// instead.)
+// Row-argument-conditional inherent methods select the same impl on a cloned nominal value.
+// A handwritten nominal Clone impl forwards its row bound to the anonymous data field.
 struct Session<R> { pub id: i64, pub data: .{ ..R } }
 extend<..R: .{ .token: String, .. }> Session<R> { fun kind(&self) -> i64 { 1 } }
 extend<..R: !{ .token }> Session<R> { fun kind(&self) -> i64 { 2 } }
+extend<..R> Session<R>: Clone where R: Clone {
+    fun clone(&self) -> Self { Session(id = self.id, data = self.data.clone()) }
+}
+
 fun main() {
     let s := Session(id = 1, data = .{ .count = 3 });
-    let t := Session(id = s.id, data = s.data.clone());
+    let t := s.clone();
     assert(t.kind() == 2);
     assert(s.kind() == 2);
     assert("${s.data}" == ".{ .count: 3 }");

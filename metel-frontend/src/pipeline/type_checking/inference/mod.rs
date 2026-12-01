@@ -672,6 +672,11 @@ fn type_expr_as_infer(ty: &TypeExpr, params: &[ImplParam]) -> InferType {
     }
     let go = |t: &TypeExpr| type_expr_as_infer(t, params);
     match ty {
+        TypeExpr::RowArg(tail) => tail
+            .var
+            .as_ref()
+            .and_then(|name| params.iter().find(|p| &p.name == name))
+            .map_or_else(|| type_expr_to_infer(ty), |param| InferType::Var(param.var)),
         TypeExpr::Named(name, args, _) => InferType::Named(
             name.clone(),
             args.iter().map(go).collect(),

@@ -13,7 +13,7 @@ use crate::identity::symbols::SymbolId;
 use crate::pipeline::name_resolution::name_resolver::ModuleScope;
 use crate::pipeline::type_checking::type_engine::{
     EnumInfo, FieldEntry, GenericBound, InferContext, InferType, RowConstraint, RowConstraintField,
-    TypeDefinitionRegistry, TypeScheme, TypeVar, TypeVarGenerator, VariantInfo,
+    Substitution, TypeDefinitionRegistry, TypeScheme, TypeVar, TypeVarGenerator, VariantInfo,
 };
 
 /// Collect merged aspect-name bounds per type param from inline bounds + where clause.
@@ -1266,6 +1266,11 @@ fn register_generic_impl_method_schemes(
         type_params.iter().map(|tv| InferType::Var(*tv)).collect(),
         crate::data::types::NominalId(target_id),
     );
+    // Lower written `Self` in a method's contract to the same instantiated
+    // nominal type used for its receiver, including row arguments.
+    let self_var = type_var_gen.fresh();
+    let mut self_subst = Substitution::new();
+    self_subst.bind(self_var, self_ty.clone());
     for method in &ib.methods {
         // Only instance methods (those with a receiver) dispatch through the
         // method scheme env; static methods become joined-key schemes elsewhere.
@@ -1283,6 +1288,7 @@ fn register_generic_impl_method_schemes(
         // Method-level generics (e.g. `U` in `fun map<U>`) get their own fresh
         // quantified vars in addition to the type's params.
         let mut gen_map = type_gen_map.clone();
+        gen_map.insert("Self".to_string(), self_var);
         let mut quantified = type_params.clone();
         let mut param_names = generic_names.clone();
         for (name, tv) in &impl_extra_row_vars {
@@ -1391,7 +1397,7 @@ fn register_generic_impl_method_schemes(
                 .type_ann
                 .as_ref()
                 .expect("declarations on generic types are fully annotated");
-            let lowered = type_expr_to_infer_with_generics(ann, &gen_map);
+            let lowered = self_subst.apply(&type_expr_to_infer_with_generics(ann, &gen_map));
             param_types.push(freshen_anonymous_row_args_for_method(
                 &lowered,
                 type_var_gen,
@@ -1402,7 +1408,7 @@ fn register_generic_impl_method_schemes(
             .return_type
             .as_ref()
             .map_or_else(InferType::unit, |ann| {
-                let lowered = type_expr_to_infer_with_generics(ann, &gen_map);
+                let lowered = self_subst.apply(&type_expr_to_infer_with_generics(ann, &gen_map));
                 freshen_anonymous_row_args_for_method(
                     &lowered,
                     type_var_gen,

@@ -27,6 +27,14 @@ pub(super) fn infer_record_definition(
     }
     let enclosing = super::structural_binders::enclosing_definition(method, implementation);
     let definition = record_definition(method, &enclosing, ctx);
+    ctx.track_anonymous_rows(
+        definition
+            .declaration
+            .generics
+            .iter()
+            .filter(|generic| generic.name == "Self" || generic.row_binder)
+            .filter_map(|generic| definition.names.get(&generic.name).copied()),
+    );
     let saved_names = ctx.swap_type_params(definition.names.clone());
     let saved_positive = ctx.swap_type_param_bounds(definition.positive.clone());
     let saved_negative = ctx.swap_negative_type_param_bounds(definition.negative.clone());
@@ -149,8 +157,8 @@ fn record_definition(
         .map(|generic| (generic.name.clone(), ctx.fresh_type_var_raw()))
         .collect();
     let self_variable = names["Self"];
-    // The receiver may be nominal: even a pure tail describes its fields, not
-    // its identity or nominal aspect membership.
+    // A structural impl has an anonymous receiver. Its tail describes the
+    // remaining fields and carries its own shape and field-wise facts.
     let mut positive = collect_fun_type_var_bounds(&declaration, &names);
     let mut negative = collect_negative_fun_type_var_bounds(&declaration, &names);
     if let crate::data::ast::TypeExpr::OpenRecord(fields, tail) = &implementation.target_type
