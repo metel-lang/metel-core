@@ -608,12 +608,18 @@ fn outermost_id(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetLocality {
+    BlockLocal,
+    ModuleLocal,
+    External,
+}
+
 struct CollectedImpl<'a> {
     module: &'a [String],
     aspect_name: &'a str,
     aspect_id: Option<SymbolId>,
-    target_local: bool,
-    block_local_target: bool,
+    target_locality: TargetLocality,
     /// The aspect's own type arguments (e.g. `i64` in `impl From<i64> for f64`)
     /// plus the target type, canonicalized. `From<i64> for f64` and
     /// `From<u8> for f64` both target `f64` but are different impls of the
@@ -939,8 +945,7 @@ fn check_inherent_method_duplicates(
                     module: &module.module_path,
                     aspect_name: "",
                     aspect_id: None,
-                    target_local: true,
-                    block_local_target: false,
+                    target_locality: TargetLocality::ModuleLocal,
                     canonical_key: (vec![], canonical_target),
                     scoped_bounds: scoped_type_param_bounds(ib),
                     polarity: ib.polarity,
@@ -1075,12 +1080,17 @@ fn collect_impl<'a>(
     };
     let impl_generic_names: Vec<String> = ib.generics.iter().map(|g| g.name.clone()).collect();
     // A type declared in the module (a block-local one included) is local to it.
-    let target_local = local_target.is_some()
-        || is_local(
-            declaring,
-            outermost_id(names, module_path, &impl_generic_names, &ib.target_type),
-            module_path,
-        );
+    let target_locality = if local_target.is_some() {
+        TargetLocality::BlockLocal
+    } else if is_local(
+        declaring,
+        outermost_id(names, module_path, &impl_generic_names, &ib.target_type),
+        module_path,
+    ) {
+        TargetLocality::ModuleLocal
+    } else {
+        TargetLocality::External
+    };
     let canonical_args = ib
         .aspect_type_args
         .iter()
@@ -1103,8 +1113,7 @@ fn collect_impl<'a>(
         module: module_path,
         aspect_name,
         aspect_id,
-        target_local,
-        block_local_target: local_target.is_some(),
+        target_locality,
         canonical_key: (canonical_args, canonical_target),
         scoped_bounds,
         polarity: ib.polarity,
@@ -1170,7 +1179,7 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
             continue;
         };
         let aspect_local = is_local(&declaring, Some(aspect_id), imp.module);
-        if !aspect_local && !imp.target_local {
+        if !aspect_local && imp.target_locality == TargetLocality::External {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0014,
                 format!(
