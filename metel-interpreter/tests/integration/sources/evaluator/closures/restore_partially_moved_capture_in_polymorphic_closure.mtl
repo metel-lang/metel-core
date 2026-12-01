@@ -1,0 +1,13 @@
+fun main() {
+    var q := .{ .a = "x".to_string(), .b = "y".to_string() };
+    let qa := q.a;
+    let f := [q] once var |input: .{ .id: i64, .. }| -> .{ .a: String, .b: String } {
+        assert(input.id == 1);
+        assert(q.b == "y");
+        q.a = "restored".to_string();
+        q
+    };
+    let restored := f(.{ .id = 1, .extra = true });
+    assert(restored.a == "restored");
+    assert(restored.b == "y");
+}

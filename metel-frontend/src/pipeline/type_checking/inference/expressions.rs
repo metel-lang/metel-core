@@ -2725,20 +2725,23 @@ fn infer_expr_inner(
                 Some(ann) => ann_to_infer(ann, ctx),
                 None => ctx.fresh_var(),
             };
+            let entry_flow = ctx.flow_ref().clone();
             ctx.push_scope();
             for capture in captures {
-                let (name, span, mutable) = match capture {
-                    // Construction performs the closure-specific capture diagnostic. Keeping
-                    // this binding writable here prevents the generic immutable-binding check
-                    // from pre-empting the required `&var` diagnostic.
+                let (name, span, owned) = match capture {
                     crate::data::ast::CaptureSpec::Owned { name, span }
-                    | crate::data::ast::CaptureSpec::Clone { name, span }
-                    | crate::data::ast::CaptureSpec::SharedRef { name, span }
-                    | crate::data::ast::CaptureSpec::MutRef { name, span } => (name, span, true),
+                    | crate::data::ast::CaptureSpec::Clone { name, span } => (name, span, true),
+                    crate::data::ast::CaptureSpec::SharedRef { name, span }
+                    | crate::data::ast::CaptureSpec::MutRef { name, span } => (name, span, false),
                 };
                 if let Some(ty) = ctx.narrowed_infertype(name).or_else(|| ctx.lookup(name)) {
                     ctx.record_definition_capture_type(span.clone(), ty.clone());
-                    ctx.bind_mono(name, ty, mutable);
+                    if owned {
+                        ctx.bind_owned_capture(name, ty);
+                    } else {
+                        // Construction performs the closure-specific write diagnostic.
+                        ctx.bind_mono(name, ty, true);
+                    }
                 }
             }
             for (p, pt) in params.iter().zip(param_types.iter()) {
@@ -2787,6 +2790,7 @@ fn infer_expr_inner(
             constrain_at_declared_boundary(ctx, body_ty, ret_ty.clone(), body.span.clone());
             ctx.pop_return_type(saved_ret);
             ctx.pop_scope();
+            *ctx.flow_mut() = entry_flow;
             ctx.record_closure_return_type(span.clone(), ret_ty.clone());
             Ok(InferType::Fun(
                 param_types,

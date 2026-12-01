@@ -28,6 +28,14 @@ pub enum MethodDispatch {
     Aspect { aspect_id: SymbolId },
 }
 
+/// Entry state for a captured binding in a generic closure reconstructed at call time.
+#[derive(Debug, Clone)]
+pub struct CaptureType {
+    pub local_id: Option<LocalId>,
+    pub ty: Type,
+    pub moved_fields: Vec<crate::ownership::place::Projection>,
+}
+
 // ── Program ───────────────────────────────────────────────────────────────────
 
 /// A fully typed program — list of typed declarations.
@@ -510,8 +518,8 @@ pub enum TypedExpr {
         /// Lexical identity of the enclosing-scope binding each capture names
         /// (ADR-0054 / metel-core#1052), parallel to `captures`.
         capture_ids: Vec<Option<LocalId>>,
-        /// Owned source types at closure creation, before body restoration.
-        owned_capture_types: Vec<(String, Type)>,
+        /// Current types at closure creation, parallel to `captures`.
+        capture_entry_types: Vec<Option<Type>>,
         call_multiplicity: CallMultiplicity,
         call_mutation: CallMutation,
         params: Vec<Param>,
@@ -534,12 +542,10 @@ pub enum TypedExpr {
         captures: Vec<CaptureSpec>,
         /// See `Closure::capture_ids`.
         capture_ids: Vec<Option<LocalId>>,
-        /// Source types for captured bindings at closure creation, used when a
-        /// polymorphic body is reconstructed at a call site, each with the lexical identity of
-        /// the enclosing binding it captures (the id the body's references resolve to).
-        capture_types: Vec<(String, Option<LocalId>, Type)>,
-        /// See `Closure::owned_capture_types`.
-        owned_capture_types: Vec<(String, Type)>,
+        /// Captured bindings' original types and current partial moves at creation.
+        capture_types: Vec<CaptureType>,
+        /// See `Closure::capture_entry_types`.
+        capture_entry_types: Vec<Option<Type>>,
         call_multiplicity: CallMultiplicity,
         call_mutation: CallMutation,
         params: Vec<Param>,

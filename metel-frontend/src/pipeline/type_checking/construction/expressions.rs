@@ -113,10 +113,10 @@ fn verify_closure_capture_list(
             if !ctx.has_local_binding(&use_site(name)) {
                 continue;
             }
-            let Some(ty) = ctx.lookup_at(&use_site(name)) else {
+            let Some(ty) = ctx.capture_entry_type(&use_site(name)) else {
                 continue;
             };
-            if !ctx.registry.type_is_copy(ctx.current_module, ty) {
+            if !ctx.registry.type_is_copy(ctx.current_module, &ty) {
                 return Err(MetelError::type_error(
                     TypeErrorCode::T0026,
                     format!("closure captures non-`Copy` `{name}`; add a capture list"),
@@ -2255,7 +2255,10 @@ pub(super) fn construct_expr(
             } else {
                 crate::data::types::UseMultiplicity::Move
             };
-            let owned_capture_types = ctx.owned_capture_types(&effective_captures);
+            let capture_entry_types = ctx.capture_entry_types(&effective_captures);
+            // Construct with the entry row state. Writes and moves in the closure
+            // affect its environment when called, so they cannot escape this pass.
+            let entry_flow = ctx.flow.clone();
             ctx.push_scope();
             ctx.enter_closure(
                 captures
@@ -2295,6 +2298,7 @@ pub(super) fn construct_expr(
             ctx.pop_return_type(saved_return);
             ctx.exit_closure();
             ctx.pop_scope();
+            ctx.flow = entry_flow;
             let ty = Type::Fun(
                 param_types,
                 Box::new(ret_ty),
@@ -2304,7 +2308,7 @@ pub(super) fn construct_expr(
             );
             Ok(TypedExpr::Closure {
                 capture_ids: ctx.capture_local_ids(&effective_captures),
-                owned_capture_types,
+                capture_entry_types,
                 captures: effective_captures,
                 call_multiplicity: effective_multiplicity,
                 call_mutation: effective_mutation,

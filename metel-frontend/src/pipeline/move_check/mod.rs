@@ -1,6 +1,4 @@
-use std::collections::HashSet;
-
-use crate::data::ast::{ReceiverKind, Span};
+use crate::data::ast::{CaptureSpec, ReceiverKind, Span};
 use crate::data::error::{InternalErrorCode, MetelError, TypeErrorCode};
 use crate::data::typed_ast::{
     FunBody, MethodDispatch, TypedBlock, TypedDecl, TypedExpr, TypedForInit, TypedModule,
@@ -116,9 +114,15 @@ pub struct MoveCheckReport {
 }
 
 #[derive(Clone, Copy)]
-struct GenericClosureMove<'a> {
-    owned_capture_types: &'a [(String, Type)],
+struct CaptureEntries<'a> {
+    specs: &'a [CaptureSpec],
+    types: &'a [Option<Type>],
     span: &'a Span,
+}
+
+#[derive(Clone, Copy)]
+struct GenericClosureMove<'a> {
+    captures: CaptureEntries<'a>,
     definition: Option<&'a crate::data::typed_ast::TypedFunDecl>,
     is_function_alias: bool,
 }
@@ -720,29 +724,37 @@ impl<'a> Checker<'a> {
             ),
             TypedExpr::Loop { body, .. } => self.observe_loop_expr(body, current_module, state),
             TypedExpr::Closure {
+                captures,
+                capture_entry_types,
                 params,
                 body,
-                owned_capture_types,
                 span,
                 ..
             } => self.observe_closure_expr(
                 params,
                 body,
-                owned_capture_types,
-                span,
+                CaptureEntries {
+                    specs: captures,
+                    types: capture_entry_types,
+                    span,
+                },
                 current_module,
                 state,
             ),
             TypedExpr::GenericClosure {
-                owned_capture_types,
+                captures,
+                capture_entry_types,
                 span,
                 definition,
                 is_function_alias,
                 ..
             } => self.observe_generic_closure_expr(
                 GenericClosureMove {
-                    owned_capture_types,
-                    span,
+                    captures: CaptureEntries {
+                        specs: captures,
+                        types: capture_entry_types,
+                        span,
+                    },
                     definition: definition.as_deref(),
                     is_function_alias: *is_function_alias,
                 },
@@ -970,27 +982,25 @@ impl<'a> Checker<'a> {
         &mut self,
         params: &[crate::data::ast::Param],
         body: &TypedBlock,
-        owned_capture_types: &[(String, Type)],
-        span: &Span,
+        captures: CaptureEntries<'_>,
         current_module: &[String],
         state: &mut FlowState,
     ) {
-        self.capture_owned_closure(owned_capture_types, span, state);
-        self.capture_closure(
-            body,
-            params.iter().map(|param| param.name.as_str()),
-            owned_capture_types,
-            span,
-            state,
-        );
         let mut closure_state = FlowState::default();
         closure_state.push_scope();
-        for captured in collect_free_roots_from_typed_block(body, &HashSet::new()) {
-            closure_state.bind(&captured.name);
+        for capture in captures.specs {
+            let name = match capture {
+                CaptureSpec::Owned { name, .. }
+                | CaptureSpec::Clone { name, .. }
+                | CaptureSpec::SharedRef { name, .. }
+                | CaptureSpec::MutRef { name, .. } => name,
+            };
+            closure_state.inherit_capture_moves(state, name);
         }
         for param in params {
             closure_state.bind(&param.name);
         }
+        self.observe_capture_entries(captures, current_module, state);
         self.check_block(body, current_module, &mut closure_state);
         closure_state.pop_scope();
     }
@@ -1002,12 +1012,11 @@ impl<'a> Checker<'a> {
         state: &mut FlowState,
     ) {
         let GenericClosureMove {
-            owned_capture_types,
-            span,
+            captures,
             definition,
             is_function_alias,
         } = closure;
-        self.capture_owned_closure(owned_capture_types, span, state);
+        self.observe_capture_entries(captures, current_module, state);
         // `let alias = generic_fn;` introduces no body: the function's own is analysed
         // where it is declared.
         if is_function_alias {
@@ -1016,7 +1025,7 @@ impl<'a> Checker<'a> {
         match definition {
             Some(definition) => self.analyze_generic_definition(definition, current_module),
             None => self.record_skipped_generic_body(
-                span,
+                captures.span,
                 "let-polymorphic closure has no retained abstract definition",
             ),
         }
@@ -1557,62 +1566,40 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn capture_owned_closure(
+    fn observe_capture_entries(
         &mut self,
-        owned_capture_types: &[(String, Type)],
-        span: &Span,
+        captures: CaptureEntries<'_>,
+        current_module: &[String],
         state: &mut FlowState,
     ) {
-        // Explicit owned captures initialize the environment even if unused or
-        // shadowed in the body, or if generic body reconstruction is skipped.
-        for (name, ty) in owned_capture_types {
-            let place = Place::new(name.clone());
-            let root_ty = state
-                .binding_type(name)
-                .cloned()
-                .unwrap_or_else(|| ty.clone());
-            self.consume_place_with_narrowed_type(
-                PlaceConsumption {
-                    place: &place,
-                    root_ty: &root_ty,
-                    narrowed_whole_ty: Some(ty),
-                    use_span: span,
-                    current_module: &[],
-                    cause: MoveCause::Other,
-                },
-                state,
-            );
-        }
-    }
-
-    fn capture_closure<'names>(
-        &mut self,
-        body: &TypedBlock,
-        params: impl Iterator<Item = &'names str>,
-        owned_capture_types: &[(String, Type)],
-        span: &Span,
-        state: &mut FlowState,
-    ) {
-        let mut locals: HashSet<String> = params.map(ToOwned::to_owned).collect();
-        let captures = collect_free_roots_from_typed_block(body, &locals);
-        for capture in captures {
-            let CapturedRoot { name, ty } = capture;
-            if owned_capture_types.iter().any(|(owned, _)| owned == &name) {
-                continue;
-            }
-            locals.insert(name.clone());
-            let capture_place = Place::new(name.clone());
-            let Some(capture_ty) = ty.or_else(|| state.binding_type(&name).cloned()) else {
-                continue;
+        for (capture, ty) in captures.specs.iter().zip(captures.types) {
+            let Some(ty) = ty else { continue };
+            let (name, owned) = match capture {
+                CaptureSpec::Owned { name, .. } => (name, true),
+                CaptureSpec::Clone { name, .. }
+                | CaptureSpec::SharedRef { name, .. }
+                | CaptureSpec::MutRef { name, .. } => (name, false),
             };
-            self.consume_place(
-                &capture_place,
-                &capture_ty,
-                span,
-                &[],
-                state,
-                MoveCause::Other,
-            );
+            let place = Place::new(name.clone());
+            if owned {
+                let root_ty = state
+                    .binding_type(name)
+                    .cloned()
+                    .unwrap_or_else(|| ty.clone());
+                self.consume_place_with_narrowed_type(
+                    PlaceConsumption {
+                        place: &place,
+                        root_ty: &root_ty,
+                        narrowed_whole_ty: Some(ty),
+                        use_span: captures.span,
+                        current_module,
+                        cause: MoveCause::Other,
+                    },
+                    state,
+                );
+            } else {
+                self.check_place_use_before_move(&place, captures.span, state, Some(ty));
+            }
         }
     }
 
@@ -2225,312 +2212,6 @@ fn primitive_type_name(ty: &Type) -> Option<String> {
     }
 }
 
-fn collect_free_roots_from_typed_block(
-    block: &TypedBlock,
-    initial_locals: &HashSet<String>,
-) -> Vec<CapturedRoot> {
-    let mut collector = FreeRootCollector {
-        scope_stack: vec![initial_locals.clone()],
-        captures: Vec::new(),
-        seen: HashSet::new(),
-    };
-    collector.block(block);
-    collector.captures
-}
-
-#[derive(Debug, Clone)]
-struct CapturedRoot {
-    name: String,
-    ty: Option<Type>,
-}
-
-struct FreeRootCollector {
-    scope_stack: Vec<HashSet<String>>,
-    captures: Vec<CapturedRoot>,
-    seen: HashSet<String>,
-}
-
-impl FreeRootCollector {
-    fn block(&mut self, block: &TypedBlock) {
-        self.scope_stack.push(HashSet::new());
-        for decl in &block.stmts {
-            self.decl(decl);
-        }
-        if let Some(tail) = &block.tail {
-            self.expr(tail);
-        }
-        self.scope_stack.pop();
-    }
-
-    fn decl(&mut self, decl: &TypedDecl) {
-        match decl {
-            TypedDecl::Let(let_decl) => {
-                self.expr(&let_decl.value);
-                self.bind(&let_decl.name);
-            }
-            TypedDecl::LetPattern { pattern, value, .. } => {
-                self.expr(value);
-                if let TypedPattern::Record {
-                    fields,
-                    nested,
-                    rest_binding,
-                    ..
-                } = pattern
-                {
-                    for (name, _) in fields {
-                        self.bind(name);
-                    }
-                    let mut sub_names = HashSet::new();
-                    for (_, sub_pattern) in nested {
-                        bind_pattern_names(sub_pattern, &mut sub_names);
-                    }
-                    for name in &sub_names {
-                        self.bind(name);
-                    }
-                    if let Some((name, _)) = rest_binding {
-                        self.bind(name);
-                    }
-                }
-            }
-            TypedDecl::Mut(mut_decl) => {
-                self.expr(&mut_decl.value);
-                self.bind(&mut_decl.name);
-            }
-            TypedDecl::Fun(fun) => {
-                self.bind(&fun.name);
-            }
-            TypedDecl::Stmt(stmt) => self.stmt(stmt),
-            TypedDecl::Impl(_)
-            | TypedDecl::Struct(_)
-            | TypedDecl::Enum(_)
-            | TypedDecl::Aspect(_) => {}
-        }
-    }
-
-    fn stmt(&mut self, stmt: &TypedStmt) {
-        match stmt {
-            TypedStmt::Expr(expr) => self.expr(expr),
-            TypedStmt::While(while_stmt) => {
-                self.expr(&while_stmt.condition);
-                self.block(&while_stmt.body);
-            }
-            TypedStmt::For(for_stmt) => {
-                self.scope_stack.push(HashSet::new());
-                if let Some(init) = &for_stmt.init {
-                    match init {
-                        TypedForInit::Let(let_decl) => {
-                            self.expr(&let_decl.value);
-                            self.bind(&let_decl.name);
-                        }
-                        TypedForInit::Mut(mut_decl) => {
-                            self.expr(&mut_decl.value);
-                            self.bind(&mut_decl.name);
-                        }
-                        TypedForInit::Expr(expr) => self.expr(expr),
-                    }
-                }
-                if let Some(condition) = &for_stmt.condition {
-                    self.expr(condition);
-                }
-                if let Some(step) = &for_stmt.step {
-                    self.expr(step);
-                }
-                self.block(&for_stmt.body);
-                self.scope_stack.pop();
-            }
-            TypedStmt::ForIn(for_in) => {
-                self.expr(&for_in.iterable);
-                self.scope_stack.push(HashSet::new());
-                self.bind(&for_in.binding);
-                self.block(&for_in.body);
-                self.scope_stack.pop();
-            }
-        }
-    }
-
-    fn expr_record_literal(
-        &mut self,
-        fields: &[(String, TypedExpr)],
-        spread: Option<&(Box<TypedExpr>, usize)>,
-    ) {
-        let spread_index = spread.as_ref().map_or(usize::MAX, |(_, index)| *index);
-        for index in 0..=fields.len() {
-            if index == spread_index
-                && let Some((value, _)) = spread
-            {
-                self.expr(value);
-            }
-            if let Some((_, value)) = fields.get(index) {
-                self.expr(value);
-            }
-        }
-    }
-
-    fn expr(&mut self, expr: &TypedExpr) {
-        match expr {
-            TypedExpr::Ident(name, _, ty, _) => self.capture_if_free(name, ty),
-            TypedExpr::Array(items, ..) => {
-                for item in items {
-                    self.expr(item);
-                }
-            }
-            TypedExpr::RecordLiteral { fields, spread, .. } => {
-                self.expr_record_literal(fields, spread.as_ref());
-            }
-            TypedExpr::StructLiteral { fields, .. } => {
-                for (_, value) in fields {
-                    self.expr(value);
-                }
-            }
-            TypedExpr::RepeatArray(value, ..)
-            | TypedExpr::UnaryOp(_, value, ..)
-            | TypedExpr::Cast { expr: value, .. }
-            | TypedExpr::SingletonCoerce { inner: value, .. }
-            | TypedExpr::RowCoerce { inner: value, .. }
-            | TypedExpr::DynCoerce { inner: value, .. }
-            | TypedExpr::RefTemp { init: value, .. } => self.expr(value),
-            TypedExpr::BinOp(left, _, right, ..) => {
-                self.expr(left);
-                self.expr(right);
-            }
-            TypedExpr::Assign { target, value, .. } => {
-                self.place(target);
-                self.expr(value);
-            }
-            TypedExpr::Call { callee, args, .. } => {
-                self.expr(callee);
-                for arg in args {
-                    self.expr(arg);
-                }
-            }
-            TypedExpr::MethodCall { receiver, args, .. } => {
-                self.expr(receiver);
-                for arg in args {
-                    self.expr(arg);
-                }
-            }
-            TypedExpr::FieldAccess { object, .. } => {
-                self.expr(object);
-            }
-            TypedExpr::Index { object, index, .. } => {
-                self.expr(object);
-                self.expr(index);
-            }
-            TypedExpr::Match(m) => self.expr_match(m),
-            TypedExpr::If {
-                condition,
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                self.expr(condition);
-                self.block(then_branch);
-                if let Some(else_branch) = else_branch {
-                    self.block(else_branch);
-                }
-            }
-            TypedExpr::Loop { body, .. } => self.block(body),
-            TypedExpr::Closure { params, body, .. } => {
-                self.scope_stack.push(HashSet::new());
-                for param in params {
-                    self.bind(&param.name);
-                }
-                self.block(body);
-                self.scope_stack.pop();
-            }
-            TypedExpr::GenericClosure { params, .. } => {
-                self.scope_stack.push(HashSet::new());
-                for param in params {
-                    self.bind(&param.name);
-                }
-                self.scope_stack.pop();
-            }
-            TypedExpr::Return(ret) => {
-                if let Some(value) = &ret.value {
-                    self.expr(value);
-                }
-            }
-            TypedExpr::Break(brk) => {
-                if let Some(value) = &brk.value {
-                    self.expr(value);
-                }
-            }
-            TypedExpr::Literal(..) | TypedExpr::Path { .. } | TypedExpr::Continue(_) => {}
-        }
-    }
-
-    fn expr_match(&mut self, m: &crate::data::typed_ast::TypedMatchExpr) {
-        self.expr(&m.scrutinee);
-        for arm in &m.arms {
-            self.scope_stack.push(HashSet::new());
-            bind_pattern_names(
-                &arm.pattern,
-                self.scope_stack.last_mut().expect("scope exists"),
-            );
-            if let Some(guard) = &arm.guard {
-                self.expr(guard);
-            }
-            self.block(&arm.body);
-            self.scope_stack.pop();
-        }
-    }
-
-    fn place(&mut self, place: &TypedPlace) {
-        match place {
-            TypedPlace::Ident(name, _, _) => self.capture_free_name(name),
-            TypedPlace::Deref { object, .. } => self.expr(object),
-            TypedPlace::Field { object, .. } => {
-                self.place(object);
-            }
-            TypedPlace::Index { object, index, .. } => {
-                self.place(object);
-                self.expr(index);
-            }
-        }
-    }
-
-    fn bind(&mut self, name: &str) {
-        self.scope_stack
-            .last_mut()
-            .expect("scope exists")
-            .insert(name.to_string());
-    }
-
-    fn capture_if_free(&mut self, name: &str, ty: &Type) {
-        if self
-            .scope_stack
-            .iter()
-            .rev()
-            .any(|scope| scope.contains(name))
-        {
-            return;
-        }
-        if self.seen.insert(name.to_string()) {
-            self.captures.push(CapturedRoot {
-                name: name.to_string(),
-                ty: Some(ty.clone()),
-            });
-        }
-    }
-
-    fn capture_free_name(&mut self, name: &str) {
-        if self
-            .scope_stack
-            .iter()
-            .rev()
-            .any(|scope| scope.contains(name))
-        {
-            return;
-        }
-        if self.seen.insert(name.to_string()) {
-            self.captures.push(CapturedRoot {
-                name: name.to_string(),
-                ty: None,
-            });
-        }
-    }
-}
-
 fn violation_message(violation: &MoveViolation) -> String {
     match violation.kind {
         MoveViolationKind::UseAfterMove => format!(
@@ -2621,44 +2302,6 @@ type RecordPatternEntries<'a> = (
     &'a [String],
     &'a [(String, TypedPattern)],
 );
-
-fn bind_pattern_names(pattern: &TypedPattern, into: &mut HashSet<String>) {
-    match pattern {
-        TypedPattern::Binding(name, _, _) => {
-            into.insert(name.clone());
-        }
-        TypedPattern::EnumVariant { fields, .. } | TypedPattern::Struct { fields, .. } => {
-            for (field, _id, _local) in fields {
-                into.insert(field.clone());
-            }
-        }
-        TypedPattern::Record {
-            fields,
-            nested,
-            rest_binding,
-            ..
-        } => {
-            for (field, _local) in fields {
-                into.insert(field.clone());
-            }
-            for (_, sub_pattern) in nested {
-                bind_pattern_names(sub_pattern, into);
-            }
-            if let Some((rest, _)) = rest_binding {
-                into.insert(rest.clone());
-            }
-        }
-        TypedPattern::Array { elems, rest, .. } => {
-            for item in elems {
-                bind_pattern_names(item, into);
-            }
-            if let Some((rest, _)) = rest {
-                into.insert(rest.clone());
-            }
-        }
-        TypedPattern::Wildcard(_) | TypedPattern::Literal(_, _) => {}
-    }
-}
 
 fn root_place_ty_from_expr(expr: &TypedExpr) -> Option<&Type> {
     match expr {

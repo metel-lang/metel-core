@@ -1218,9 +1218,8 @@ pub struct ClosureValue {
     /// installed in the id-indexed frame under this key. `None` where identity
     /// allocation had nothing to stamp.
     pub capture_ids: Vec<Option<LocalId>>,
-    /// Static capture types snapped at closure creation. Generic closure bodies
-    /// are reconstructed per call and need the lexical bindings' narrowed types.
-    pub capture_types: Vec<(String, Option<LocalId>, crate::data::types::Type)>,
+    /// Capture entry state retained for reconstruction of the generic body.
+    pub capture_types: Vec<crate::data::typed_ast::CaptureType>,
     pub params: Vec<Param>,
     /// Structural [`LocalId`] of each parameter binding, positionally aligned
     /// with `params` (metel-core#1052b). `None` where identity allocation had

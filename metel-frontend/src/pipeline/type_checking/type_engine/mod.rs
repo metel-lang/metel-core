@@ -9072,6 +9072,20 @@ impl InferContext {
             .insert(name, (ty, is_mutable));
     }
 
+    /// Rebind an owned capture to its original type. The closure enters with the
+    /// enclosing binding's move state, so reads see the current row and restoration
+    /// still has the original row to resolve field types against.
+    pub(crate) fn bind_owned_capture(&mut self, name: &str, entry: InferType) {
+        if let Some(original) = self.lookup_mono_raw(name) {
+            self.mono_env
+                .last_mut()
+                .unwrap()
+                .insert(name.to_string(), (original, true));
+        } else {
+            self.bind_mono(name, entry, true);
+        }
+    }
+
     /// The type a name was most recently bound to in the innermost monomorphic scope that holds it.
     pub(crate) fn lookup_local_type(&self, name: &str) -> Option<InferType> {
         self.mono_env

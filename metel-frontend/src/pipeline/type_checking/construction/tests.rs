@@ -1094,7 +1094,7 @@ fun main() {}
         panic!("make has a typed body");
     };
     let TypedExpr::Closure {
-        owned_capture_types,
+        capture_entry_types,
         body,
         ..
     } = body.tail.as_deref().unwrap()
@@ -1102,7 +1102,7 @@ fun main() {}
         panic!("make returns a closure");
     };
     assert!(
-        matches!(&owned_capture_types[0].1, Type::Residual { fields, .. } if fields.is_empty())
+        matches!(&capture_entry_types[0], Some(Type::Residual { fields, .. }) if fields.is_empty())
     );
     assert!(
         matches!(body.tail.as_deref().unwrap().ty(), Type::Named(name, ..) if name.ends_with("Pair"))
