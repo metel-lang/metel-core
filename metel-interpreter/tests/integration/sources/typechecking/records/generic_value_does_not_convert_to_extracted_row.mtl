@@ -1,0 +1,4 @@
+// metel-core#2246: type-level row extraction never converts a value.
+fun row<T>(value: T) -> .{ ..T } { value } // ERROR[T0001]
+
+fun main() {}
