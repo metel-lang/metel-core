@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{CanonicalType, CollectedImpl};
+use super::{CanonicalType, CollectedImpl, canonical_types_compatible};
 use crate::data::ast::{AspectProperty, Decl, Polarity, Span};
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::{Namespace, SymbolId};
@@ -23,6 +23,7 @@ struct Declared {
     module: Vec<String>,
     /// The aspect has a derivation, so its declaration clause is `derives`; otherwise the colon list.
     derivable: bool,
+    implicit: bool,
 }
 
 /// Check every aspect declaration's properties and every impl of a `declared` aspect.
@@ -34,6 +35,7 @@ pub(super) fn check(
     if declared.is_empty() {
         return Ok(());
     }
+    check_negative_copy(impls, &declared)?;
     let named_types = named_type_ids(graph);
     for imp in impls {
         let (Polarity::Positive, Some(aspect)) = (imp.polarity, imp.aspect_id) else {
@@ -46,10 +48,11 @@ pub(super) fn check(
         if imp.from_clause {
             continue;
         }
-        let has_declaration = matches!(
-            &imp.canonical_key.1,
-            CanonicalType::Resolved(id, _) if named_types.contains(id)
-        );
+        let has_declaration = imp.block_local_target
+            || matches!(
+                &imp.canonical_key.1,
+                CanonicalType::Resolved(id, _) if named_types.contains(id)
+            );
         if has_declaration {
             let fix = if info.derivable {
                 format!(
@@ -72,6 +75,47 @@ pub(super) fn check(
                 format!(
                     "`{}` is a `declared` aspect: a type without a declaration of its own can be granted it only in the module that declares the aspect",
                     info.name
+                ),
+                imp.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The derived `Copy` flow owns every instantiation of its nominal type (RFC-0224 rule 8).
+/// Resolve the target in its own scope before checking grants from other blocks.
+fn check_negative_copy(
+    impls: &[CollectedImpl<'_>],
+    declared: &HashMap<SymbolId, Declared>,
+) -> Result<(), MetelError> {
+    let derived: Vec<_> = impls
+        .iter()
+        .filter(|imp| {
+            imp.from_clause
+                && imp.polarity == Polarity::Positive
+                && imp
+                    .aspect_id
+                    .and_then(|id| declared.get(&id))
+                    .is_some_and(|info| info.implicit)
+        })
+        .collect();
+    for imp in impls
+        .iter()
+        .filter(|imp| imp.polarity == Polarity::Negative)
+    {
+        if matches!(
+            imp.canonical_key.1,
+            CanonicalType::Resolved(..) | CanonicalType::Unresolved(..)
+        ) && derived.iter().any(|positive| {
+            positive.aspect_id == imp.aspect_id
+                && canonical_types_compatible(&positive.canonical_key.1, &imp.canonical_key.1)
+        }) {
+            let name = &imp.target_head;
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0015,
+                format!(
+                    "`{name}` derives `Copy`, so it is `Copy` exactly by its flow: a negative grant `extend {name}: !Copy` is an error (RFC-0224 rule 8)"
                 ),
                 imp.span,
             ));
@@ -142,6 +186,10 @@ fn check_declarations(
                                 .properties
                                 .iter()
                                 .any(|(p, _)| *p == AspectProperty::Derivable),
+                            implicit: ad
+                                .properties
+                                .iter()
+                                .any(|(p, _)| *p == AspectProperty::Implicit),
                         },
                     );
                 }

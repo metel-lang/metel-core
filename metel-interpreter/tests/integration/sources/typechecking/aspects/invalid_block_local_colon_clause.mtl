@@ -1,0 +1,6 @@
+aspect Marker;
+fun main() {
+    if (true) {
+        struct Bad: Marker {}
+    }
+}

@@ -307,7 +307,7 @@ pub(super) fn module_table(graph: &ModuleGraph, names: &ResolvedNames, aspects: 
     solve(&decls, &HashSet::new(), &[], names)
 }
 
-/// The table of the type declarations in one function body, solved with the enclosing scopes in view.
+/// The table of the type declarations in one block, solved with the enclosing scopes in view.
 pub(super) fn local_table(
     stmts: &[Decl],
     module: &[String],

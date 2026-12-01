@@ -22,7 +22,7 @@ mod supers;
 
 use std::collections::HashMap;
 
-use crate::data::ast::{Decl, ImplBlock, Polarity, Span, TypeExpr, WhereClause};
+use crate::data::ast::{Block, Decl, ImplBlock, Polarity, Span, TypeExpr, WhereClause};
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::{Namespace, SymbolId};
 use crate::pipeline::name_resolution::name_resolver::{GlobTier, ResolvedNames};
@@ -613,6 +613,7 @@ struct CollectedImpl<'a> {
     aspect_name: &'a str,
     aspect_id: Option<SymbolId>,
     target_local: bool,
+    block_local_target: bool,
     /// The aspect's own type arguments (e.g. `i64` in `impl From<i64> for f64`)
     /// plus the target type, canonicalized. `From<i64> for f64` and
     /// `From<u8> for f64` both target `f64` but are different impls of the
@@ -939,6 +940,7 @@ fn check_inherent_method_duplicates(
                     aspect_name: "",
                     aspect_id: None,
                     target_local: true,
+                    block_local_target: false,
                     canonical_key: (vec![], canonical_target),
                     scoped_bounds: scoped_type_param_bounds(ib),
                     polarity: ib.polarity,
@@ -1002,15 +1004,13 @@ fn duplicate_method_error(name: &str, span: &Span, first: &Span, where_: &str) -
 /// is the type of that name declared in the innermost block that encloses the impl and declares one, so an impl in
 /// a nested block finds a type of an enclosing block, and an inner `L` shadows an outer one (metel-core#1997).
 fn collect_block_local_impls<'a>(
-    body: &'a crate::data::ast::Block,
+    blocks: &[&'a Block],
     module_path: &'a [String],
     names: &ResolvedNames,
     declaring: &HashMap<SymbolId, Vec<String>>,
     impls: &mut Vec<CollectedImpl<'a>>,
 ) {
-    let mut blocks: Vec<&'a crate::data::ast::Block> = Vec::new();
-    crate::data::decl_walk::for_each_block(body, &mut |block| blocks.push(block));
-    let declared = |block: &'a crate::data::ast::Block, name: &str| -> Option<&'a Span> {
+    let declared = |block: &'a Block, name: &str| -> Option<&'a Span> {
         block.stmts.iter().find_map(|statement| match statement {
             Decl::Struct(declaration) if declaration.name == name => Some(&declaration.span),
             Decl::Enum(declaration) if declaration.name == name => Some(&declaration.span),
@@ -1020,7 +1020,7 @@ fn collect_block_local_impls<'a>(
     let encloses = |outer: &Span, inner: &Span| {
         outer.filename == inner.filename && outer.start <= inner.start && inner.end <= outer.end
     };
-    for block in &blocks {
+    for block in blocks {
         for statement in &block.stmts {
             let Decl::Impl(ib) = statement else { continue };
             let mut local_types: HashMap<String, String> = HashMap::new();
@@ -1104,6 +1104,7 @@ fn collect_impl<'a>(
         aspect_name,
         aspect_id,
         target_local,
+        block_local_target: local_target.is_some(),
         canonical_key: (canonical_args, canonical_target),
         scoped_bounds,
         polarity: ib.polarity,
@@ -1130,40 +1131,26 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
     let declaring = declaring_modules(names);
 
     let mut impls: Vec<CollectedImpl> = Vec::new();
+    let mut local_blocks = Vec::new();
     let no_local_types = HashMap::new();
     for module in graph.modules() {
         let module_path = module.module_path.as_slice();
         for decl in &module.program.decls {
-            match decl {
-                Decl::Impl(ib) => {
-                    impls.extend(collect_impl(
-                        ib,
-                        module_path,
-                        names,
-                        &declaring,
-                        &no_local_types,
-                    ));
-                    for method in &ib.methods {
-                        collect_block_local_impls(
-                            &method.body,
-                            module_path,
-                            names,
-                            &declaring,
-                            &mut impls,
-                        );
-                    }
-                }
-                Decl::Fun(function) => {
-                    collect_block_local_impls(
-                        &function.body,
-                        module_path,
-                        names,
-                        &declaring,
-                        &mut impls,
-                    );
-                }
-                _ => {}
+            if let Decl::Impl(ib) = decl {
+                impls.extend(collect_impl(
+                    ib,
+                    module_path,
+                    names,
+                    &declaring,
+                    &no_local_types,
+                ));
             }
+            let mut blocks = Vec::new();
+            crate::data::decl_walk::for_each_block_in_declaration(decl, &mut |block| {
+                blocks.push(block);
+            });
+            collect_block_local_impls(&blocks, module_path, names, &declaring, &mut impls);
+            local_blocks.extend(blocks.into_iter().map(|block| (module_path, block)));
         }
     }
 
@@ -1196,7 +1183,7 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
     }
 
     // Super-aspects (RFC-0213): the declared lists, then the impls against them.
-    clauses::check(graph)?;
+    clauses::check(graph, &local_blocks)?;
     properties::check(graph, &impls)?;
     supers::SuperTable::build(graph)?.check_impls(&impls)?;
 
