@@ -145,6 +145,44 @@ pub(super) fn synth_generics_for_impl(
         .collect()
 }
 
+/// The explicit impl binder used as a whole nominal target argument.
+pub(super) fn impl_target_param_name<'a>(
+    ib: &crate::data::ast::ImplBlock,
+    argument: &'a TypeExpr,
+) -> Option<&'a str> {
+    let (name, is_row) = match argument {
+        TypeExpr::Named(name, arguments, _) if arguments.is_empty() => (name.as_str(), false),
+        TypeExpr::RowArg(tail) => (tail.var.as_deref()?, true),
+        _ => return None,
+    };
+    ib.generics
+        .iter()
+        .any(|generic| generic.name == name && generic.is_row == is_row)
+        .then_some(name)
+}
+
+/// Enclosing names for the nominal receiver's argument positions.
+pub(super) fn impl_target_param_names(
+    ib: &crate::data::ast::ImplBlock,
+    declared_names: &[String],
+) -> Vec<String> {
+    let arguments = match &ib.target_type {
+        TypeExpr::Named(_, arguments, _) => arguments.as_slice(),
+        _ => &[],
+    };
+    declared_names
+        .iter()
+        .enumerate()
+        .map(|(index, declared)| {
+            arguments
+                .get(index)
+                .and_then(|argument| impl_target_param_name(ib, argument))
+                .unwrap_or(declared)
+                .to_string()
+        })
+        .collect()
+}
+
 /// RFC-0121 item 5: an impl's own generics, with each row generic that the target
 /// splices (`extend<Q: { .. }> Session<..Q>`) renamed to the struct's own
 /// parameter at that position, so `synth_generics_for_impl`'s by-name lookup finds
@@ -1173,10 +1211,7 @@ fn register_generic_impl_method_schemes(
     let mut impl_extra_row_vars: Vec<(String, TypeVar)> = Vec::new();
     if let crate::data::ast::TypeExpr::Named(_, target_args, _) = &ib.target_type {
         for (arg, &tv) in target_args.iter().zip(type_params.iter()) {
-            if let crate::data::ast::TypeExpr::RowArg(tail) = arg
-                && let Some(name) = tail.var.as_deref()
-                && ib.generics.iter().any(|g| g.is_row && g.name == name)
-            {
+            if let Some(name) = impl_target_param_name(ib, arg) {
                 type_gen_map.insert(name.to_string(), tv);
             }
         }
@@ -1239,10 +1274,7 @@ fn register_generic_impl_method_schemes(
         }
     }
     // RFC-0036: compute impl-level bounds from the impl block's generics + where clause.
-    let synth = synth_generics_for_impl(
-        &generic_names,
-        &impl_generics_with_row_aliases(ib, &generic_names),
-    );
+    let synth = synth_generics_for_impl(&impl_target_param_names(ib, &generic_names), &ib.generics);
     let impl_bounds = collect_type_param_bounds(&synth, ib.where_clause.as_ref());
     let impl_neg_bounds = collect_negative_type_param_bounds(&synth, ib.where_clause.as_ref());
     // RFC-0121 item 5: an impl-level `row R: { .. }` / `record T: { .. }` bound is only
@@ -1594,8 +1626,6 @@ fn register_array_impl_method_schemes(
     let element_tv = type_var_gen.fresh();
     let mut type_gen_map = HashMap::new();
     type_gen_map.insert(element_name.to_string(), element_tv);
-    let structural_self_type_expr =
-        TypeExpr::Array(Box::new(TypeExpr::synthetic_named(element_name)));
     let by_var: HashMap<TypeVar, Vec<GenericBound>> = std::iter::once(element_tv)
         .zip(collect_type_param_bounds(
             &ib.generics,
@@ -1611,6 +1641,10 @@ fn register_array_impl_method_schemes(
         .filter(|(_, b)| !b.is_empty())
         .collect();
     let self_ty = InferType::Array(Box::new(InferType::Var(element_tv)));
+    let self_var = type_var_gen.fresh();
+    type_gen_map.insert("Self".to_string(), self_var);
+    let mut self_subst = Substitution::new();
+    self_subst.bind(self_var, self_ty.clone());
     for method in &ib.methods {
         let Some(receiver) = method.params.first().and_then(|p| p.receiver.clone()) else {
             continue;
@@ -1642,15 +1676,13 @@ fn register_array_impl_method_schemes(
                 .type_ann
                 .as_ref()
                 .expect("declarations on structural array impls are fully annotated");
-            let lowered = substitute_structural_self(ann, &structural_self_type_expr);
-            param_types.push(type_expr_to_infer_with_generics(&lowered, &gen_map));
+            param_types.push(self_subst.apply(&type_expr_to_infer_with_generics(ann, &gen_map)));
         }
         let ret_ty = method
             .return_type
             .as_ref()
             .map_or_else(InferType::unit, |ann| {
-                let lowered = substitute_structural_self(ann, &structural_self_type_expr);
-                type_expr_to_infer_with_generics(&lowered, &gen_map)
+                self_subst.apply(&type_expr_to_infer_with_generics(ann, &gen_map))
             });
         let scheme = TypeScheme {
             quantified_vars: quantified,
@@ -1789,122 +1821,6 @@ fn register_record_target_impl(
         let mut pos = vec![GenericBound::Row(row.clone())];
         pos.extend(record_target_all_fields(ib));
         registry.register_record_impl_bounds(aspect_name, vec![pos], vec![vec![]]);
-    }
-}
-
-fn substitute_structural_self(te: &TypeExpr, replacement: &TypeExpr) -> TypeExpr {
-    match te {
-        TypeExpr::Named(name, args, _) if name == "Self" && args.is_empty() => replacement.clone(),
-        TypeExpr::Named(name, args, span) => TypeExpr::Named(
-            name.clone(),
-            args.iter()
-                .map(|arg| substitute_structural_self(arg, replacement))
-                .collect(),
-            span.clone(),
-        ),
-        TypeExpr::Record(fields) => TypeExpr::Record(
-            fields
-                .iter()
-                .map(|(name, ty)| (name.clone(), substitute_structural_self(ty, replacement)))
-                .collect(),
-        ),
-        TypeExpr::Array(inner) => TypeExpr::Array(Box::new(substitute_structural_self(
-            inner.as_ref(),
-            replacement,
-        ))),
-        TypeExpr::SizedArray(inner, len) => TypeExpr::SizedArray(
-            Box::new(substitute_structural_self(inner.as_ref(), replacement)),
-            *len,
-        ),
-        TypeExpr::Reference(inner) => TypeExpr::Reference(Box::new(substitute_structural_self(
-            inner.as_ref(),
-            replacement,
-        ))),
-        TypeExpr::MutReference(inner) => TypeExpr::MutReference(Box::new(
-            substitute_structural_self(inner.as_ref(), replacement),
-        )),
-        TypeExpr::Fun {
-            params,
-            return_type: ret,
-            call_multiplicity,
-            call_mutation,
-            use_multiplicity,
-        } => TypeExpr::Fun {
-            params: params
-                .iter()
-                .map(|param| substitute_structural_self(param, replacement))
-                .collect(),
-            return_type: ret
-                .as_ref()
-                .map(|ret_ty| Box::new(substitute_structural_self(ret_ty.as_ref(), replacement))),
-            call_multiplicity: *call_multiplicity,
-            call_mutation: *call_mutation,
-            use_multiplicity: *use_multiplicity,
-        },
-        TypeExpr::ImplAspect {
-            bound,
-            source_spell,
-            span,
-        } => TypeExpr::ImplAspect {
-            bound: Box::new(substitute_structural_self(bound.as_ref(), replacement)),
-            source_spell: source_spell.clone(),
-            span: span.clone(),
-        },
-        TypeExpr::Projection {
-            base,
-            assoc_name,
-            span,
-        } => TypeExpr::Projection {
-            base: Box::new(substitute_structural_self(base.as_ref(), replacement)),
-            assoc_name: assoc_name.clone(),
-            span: span.clone(),
-        },
-        TypeExpr::RecordProjection {
-            path,
-            args,
-            fields,
-            span,
-        } => TypeExpr::RecordProjection {
-            path: path.clone(),
-            args: args
-                .iter()
-                .map(|arg| substitute_structural_self(arg, replacement))
-                .collect(),
-            fields: fields.clone(),
-            span: span.clone(),
-        },
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
-            bound: Box::new(substitute_structural_self(bound.as_ref(), replacement)),
-            span: span.clone(),
-        },
-        // RFC-0121: grammar-legal on a method's parameter too, but
-        // `parse_fun_decl` itself rejects it there at parse time
-        // (LIMIT-TYPES-001) -- a structural array-impl method's own type
-        // expressions, the only thing this function processes, can
-        // therefore never actually contain one.
-        // RFC-0121 item 6: a method's record-tail parameter can name `Self`
-        // in a field type (`{ x: Self, ..R }`) like a closed record can.
-        TypeExpr::OpenRecord(fields, tail) => TypeExpr::OpenRecord(
-            fields
-                .iter()
-                .map(|(name, ty)| (name.clone(), substitute_structural_self(ty, replacement)))
-                .collect(),
-            tail.clone(),
-        ),
-        // RFC-0121 installment 2: same restriction as `OpenRecord` above.
-        TypeExpr::OpenRecordProjection { .. } => {
-            unreachable!("parse_fun_decl rejects OpenRecordProjection on a method's parameter")
-        }
-        // RFC-0121 item 2 (metel-core#1310), representation-only slice:
-        // `Session<..R>` -- unlike `OpenRecord`/`OpenRecordProjection`, this
-        // *can* appear in a structural array-impl method's own parameter
-        // type, parsed before `projections::check` gets a chance to reject
-        // it. A row splice carries no `Self` reference to substitute.
-        TypeExpr::RowArg(_) => te.clone(),
-        // RFC-0180: substitute inside the literal row's payload.
-        TypeExpr::RowArgLiteral(inner) => {
-            TypeExpr::RowArgLiteral(Box::new(substitute_structural_self(inner, replacement)))
-        }
     }
 }
 

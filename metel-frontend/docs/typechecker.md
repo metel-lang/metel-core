@@ -196,6 +196,12 @@ InferContext {
 
 **`current_type_params` invariant:** set to the enclosing generic function's `name → TypeVar` map for the duration of `infer_fun_decl` / `infer_impl_method` body inference, and restored to the caller's map afterward via `swap_type_params`. Empty at top level and inside non-generic functions. All type annotations inside a function body (`let`, `var`, `for`-init, closure params) must resolve through `ann_to_infer(ann, ctx)` rather than the bare `type_expr_to_infer(ann)` so that param names resolve to their TypeVars instead of `Type::Named`.
 
+Method inference builds the receiver and resolves impl facts in the enclosing
+generic scope before adding method parameters. If a method shadows an enclosing
+binder, any retained type annotations in the impl's row bounds keep a distinct
+internal name for the enclosing binder. This also keeps those bounds attached
+to the correct variable in the retained body signature.
+
 **Row decomposition facts:** function and impl-method body scopes install typed
 `where` equations and open-parameter decompositions, together with their negative
 row bounds. A named open-parameter tail is recorded as a remainder derivation

@@ -1,9 +1,12 @@
 //! Keep enclosing facts separate from method-owned parameter spellings.
 
 use super::{Bound, BoundHead, FunDecl, HashMap, ImplBlock, TypeExpr};
+use std::borrow::Cow;
 
-pub(super) fn enclosing_definition(method: &FunDecl, implementation: &ImplBlock) -> ImplBlock {
-    let mut implementation = implementation.clone();
+pub(super) fn enclosing_definition<'a>(
+    method: &FunDecl,
+    implementation: &'a ImplBlock,
+) -> Cow<'a, ImplBlock> {
     let replacements: HashMap<_, _> = implementation
         .generics
         .iter()
@@ -16,6 +19,10 @@ pub(super) fn enclosing_definition(method: &FunDecl, implementation: &ImplBlock)
             )
         })
         .collect();
+    if replacements.is_empty() {
+        return Cow::Borrowed(implementation);
+    }
+    let mut implementation = implementation.clone();
     for generic in &mut implementation.generics {
         rename_name(&mut generic.name, &replacements);
         rename_bounds(&mut generic.bounds, &replacements);
@@ -42,7 +49,7 @@ pub(super) fn enclosing_definition(method: &FunDecl, implementation: &ImplBlock)
             rename_bounds(&mut constraint.bounds, &replacements);
         }
     }
-    implementation
+    Cow::Owned(implementation)
 }
 
 fn rename_name(name: &mut String, replacements: &HashMap<String, String>) {
@@ -82,7 +89,9 @@ fn rename_bounds(bounds: &mut [Bound], replacements: &HashMap<String, String>) {
 fn rename_type(ty: &mut TypeExpr, replacements: &HashMap<String, String>) {
     match ty {
         TypeExpr::Named(name, arguments, _) => {
-            rename_name(name, replacements);
+            if arguments.is_empty() {
+                rename_name(name, replacements);
+            }
             for argument in arguments {
                 rename_type(argument, replacements);
             }
@@ -114,9 +123,12 @@ fn rename_type(ty: &mut TypeExpr, replacements: &HashMap<String, String>) {
                 rename_type(result, replacements);
             }
         }
-        TypeExpr::RecordProjection { path, .. } => {
+        TypeExpr::RecordProjection { path, args, .. } => {
             if let [name] = path.as_mut_slice() {
                 rename_name(name, replacements);
+            }
+            for argument in args {
+                rename_type(argument, replacements);
             }
         }
         TypeExpr::OpenRecordProjection { path, tail, .. } => {

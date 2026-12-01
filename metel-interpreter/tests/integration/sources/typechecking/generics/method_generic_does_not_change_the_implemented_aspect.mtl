@@ -1,0 +1,8 @@
+aspect Pick<A> {
+    fun independent<U>(self, a: A, d: U) -> U;
+}
+struct Box<T> { value: T }
+extend<T> Box<T>: Pick<T> {
+    fun independent<T>(self, a: T, d: T) -> T { d }
+}
+fun main() {}

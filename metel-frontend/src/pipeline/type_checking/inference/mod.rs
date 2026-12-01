@@ -1986,7 +1986,7 @@ fn aspect_impl_method_signature_matches(
     // the right of `type Item = i64;`) never itself needs an alias-type lookup, so
     // this pass can run with an empty map.
     let alias_resolve_env = SignatureEnv {
-        generic_vars: actual_generic_vars.clone(),
+        generic_vars: impl_generic_vars,
         alias_types: HashMap::new(),
         self_ty: self_ty.clone(),
     };
@@ -2012,10 +2012,9 @@ fn aspect_impl_method_signature_matches(
     // `alias_types` to resolve, or `fun get(&self) -> Self::Item { ... }` gets
     // compared against `fun get(&self) -> Item;` using two different resolutions of
     // the same associated type and fails this check as a false mismatch.
-    let actual_env = SignatureEnv {
-        alias_types: alias_types.clone(),
-        ..alias_resolve_env
-    };
+    let mut actual_env = alias_resolve_env;
+    actual_env.alias_types.clone_from(&alias_types);
+    actual_env.generic_vars = actual_generic_vars;
     let declared_generic_vars: HashMap<String, TypeVar> = declared
         .generics
         .iter()
