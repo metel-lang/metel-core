@@ -741,7 +741,12 @@ fn bind_var(var: TypeVar, ty: &InferType) -> Result<Substitution, MetelError> {
 ///
 /// # Errors
 /// Propagates a unification failure from `unify`.
-fn unify_seq(acc: &mut Substitution, x: &InferType, y: &InferType) -> Result<(), MetelError> {
+fn unify_seq(
+    acc: &mut Substitution,
+    x: &InferType,
+    y: &InferType,
+    is_anonymous_row: &impl Fn(TypeVar) -> bool,
+) -> Result<(), MetelError> {
     // RFC-0166: a written function type is move-only (no use-multiplicity
     // qualifier in the surface). A concrete `Copy` function value is accepted
     // into a written (`Move`) slot at a first-order site by moving — that is the
@@ -763,11 +768,11 @@ fn unify_seq(acc: &mut Substitution, x: &InferType, y: &InferType) -> Result<(),
     };
     let y = y_normalized.as_ref().unwrap_or(y);
     let s = if acc.bindings.is_empty() {
-        unify(x, y)?
+        unify_with_rows(x, y, is_anonymous_row)?
     } else {
         let ax = acc.apply(x);
         let ay = acc.apply(y);
-        unify(&ax, &ay)?
+        unify_with_rows(&ax, &ay, is_anonymous_row)?
     };
     acc.compose_in_place(&s);
     Ok(())
@@ -931,44 +936,54 @@ fn flatten_row_extend(mut fields: Vec<(String, InferType)>, tail: InferType) -> 
 /// # Errors
 /// Returns an error if the types are structurally incompatible or if the occurs
 /// check detects an infinite type.
-// Exhaustive match over every InferType pairing; splitting it up would scatter
-// one coherent dispatch table across many small functions with no real gain in
-// clarity (same rationale as `type_expr_to_infer_in_context`, `infer_fun_decl`).
-#[allow(clippy::too_many_lines)]
 // arch-implements: ["arch.type-inference.requirement-6"]
 pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
-    if a == b {
+    unify_with_rows(a, b, &|_| false)
+}
+
+// The row identity check needs the same recursive walk as structural unification.
+// clippy-allow: exhaustive type-pair dispatch keeps recursive cases in one place
+#[allow(clippy::too_many_lines)]
+fn unify_with_rows(
+    a: &InferType,
+    b: &InferType,
+    is_anonymous_row: &impl Fn(TypeVar) -> bool,
+) -> Result<Substitution, MetelError> {
+    // A row view of a known anonymous record is that same row. The proof
+    // follows the type variable through compound types, even nominal arguments.
+    if a == b
+        || matches!((a, b),
+        (value @ InferType::Var(var), InferType::RowView(source))
+        | (InferType::RowView(source), value @ InferType::Var(var))
+            if source.as_ref() == value && is_anonymous_row(*var))
+    {
         return Ok(Substitution::new());
     }
-    if let (InferType::RowExtend { fields, tail }, InferType::RowView(source)) = (a, b)
+    if let (InferType::RowExtend { fields, tail }, InferType::RowView(source))
+    | (InferType::RowView(source), InferType::RowExtend { fields, tail }) = (a, b)
         && fields.is_empty()
     {
-        return if tail == source {
-            Ok(Substitution::new())
-        } else {
-            unify(source, &InferType::RowView(tail.clone()))
-        };
-    }
-    if let (InferType::RowView(source), InferType::RowExtend { fields, tail }) = (a, b)
-        && fields.is_empty()
-    {
-        return if tail == source {
-            Ok(Substitution::new())
-        } else {
-            unify(source, &InferType::RowView(tail.clone()))
-        };
+        if tail == source {
+            return Ok(Substitution::new());
+        }
+        // A remainder may already point at a declared row binder. Preserve
+        // that binder when a constructor infers its row from the remainder.
+        if matches!(tail.as_ref(), InferType::Var(var) if is_anonymous_row(*var)) {
+            return unify_with_rows(source, tail, is_anonymous_row);
+        }
+        return unify_with_rows(source, &InferType::RowView(tail.clone()), is_anonymous_row);
     }
     // A row with no added fields is its tail. Normalize before variable
     // binding so `{ ..R } = R` does not spuriously fail the occurs check.
     if let InferType::RowExtend { fields, tail } = a
         && fields.is_empty()
     {
-        return unify(tail, b);
+        return unify_with_rows(tail, b, is_anonymous_row);
     }
     if let InferType::RowExtend { fields, tail } = b
         && fields.is_empty()
     {
-        return unify(a, tail);
+        return unify_with_rows(a, tail, is_anonymous_row);
     }
     match (a, b) {
         // Never is the bottom type — it coerces to any type.
@@ -982,7 +997,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
         }
         (InferType::Var(v), _) => bind_var(*v, b),
         (_, InferType::Var(v)) => bind_var(*v, a),
-        (InferType::RowView(a), InferType::RowView(b)) => unify(a, b),
+        (InferType::RowView(a), InferType::RowView(b)) => unify_with_rows(a, b, is_anonymous_row),
         (
             InferType::RowView(source),
             record @ (InferType::Record(_) | InferType::RowExtend { .. }),
@@ -990,7 +1005,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
         | (
             record @ (InferType::Record(_) | InferType::RowExtend { .. }),
             InferType::RowView(source),
-        ) => unify(source, record),
+        ) => unify_with_rows(source, record, is_anonymous_row),
         (
             InferType::Fun(params1, ret1, call1, use1, mut1),
             InferType::Fun(params2, ret2, call2, use2, mut2),
@@ -1022,12 +1037,12 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                 if !nested_fun_axes_match(p1, p2) {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
-                unify_seq(&mut subst, p1, p2)?;
+                unify_seq(&mut subst, p1, p2, is_anonymous_row)?;
             }
             if !nested_fun_axes_match(ret1, ret2) {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
-            unify_seq(&mut subst, ret1, ret2)?;
+            unify_seq(&mut subst, ret1, ret2, is_anonymous_row)?;
             Ok(subst)
         }
         (InferType::Record(fields1), InferType::Record(fields2)) => {
@@ -1039,7 +1054,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                 if name1 != name2 {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
-                unify_seq(&mut subst, ty1, ty2)?;
+                unify_seq(&mut subst, ty1, ty2, is_anonymous_row)?;
             }
             Ok(subst)
         }
@@ -1052,9 +1067,14 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 };
                 let (_, actual) = remainder.remove(index);
-                unify_seq(&mut subst, expected, &actual)?;
+                unify_seq(&mut subst, expected, &actual, is_anonymous_row)?;
             }
-            unify_seq(&mut subst, tail, &InferType::Record(remainder))?;
+            unify_seq(
+                &mut subst,
+                tail,
+                &InferType::Record(remainder),
+                is_anonymous_row,
+            )?;
             Ok(subst)
         }
         (
@@ -1075,7 +1095,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                 if left_name != right_name {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
-                unify_seq(&mut subst, left, right)?;
+                unify_seq(&mut subst, left, right, is_anonymous_row)?;
             }
             let left_tail = subst.apply(left_tail);
             let right_tail = subst.apply(right_tail);
@@ -1083,7 +1103,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                 (InferType::RowView(source), other) | (other, InferType::RowView(source))
                     if source.as_ref() == other);
             if !same_row {
-                let delta = unify(&left_tail, &right_tail)?;
+                let delta = unify_with_rows(&left_tail, &right_tail, is_anonymous_row)?;
                 subst = subst.compose(&delta);
             }
             Ok(subst)
@@ -1092,7 +1112,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             if n1 != n2 {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
-            unify(t1, t2)
+            unify_with_rows(t1, t2, is_anonymous_row)
         }
         // [T; N] coerces to T[] (one-directional). `unify` callers use the
         // actual type on the left and the expected type on the right.
@@ -1103,7 +1123,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             InferType::Reference(t2) | InferType::MutReference(t2),
         ) => {
             let mut subst = Substitution::new();
-            unify_seq(&mut subst, t1, t2)?;
+            unify_seq(&mut subst, t1, t2, is_anonymous_row)?;
             Ok(subst)
         }
         (InferType::Named(n1, args1, id1), InferType::Named(n2, args2, id2)) => {
@@ -1112,7 +1132,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             }
             let mut subst = Substitution::new();
             for (a1, a2) in args1.iter().zip(args2.iter()) {
-                unify_seq(&mut subst, a1, a2)?;
+                unify_seq(&mut subst, a1, a2, is_anonymous_row)?;
             }
             Ok(subst)
         }
@@ -1159,13 +1179,13 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             }
             let mut subst = Substitution::new();
             for (arg1, arg2) in args1.iter().zip(args2) {
-                unify_seq(&mut subst, arg1, arg2)?;
+                unify_seq(&mut subst, arg1, arg2, is_anonymous_row)?;
             }
             for ((name1, ty1), (name2, ty2)) in fields1.iter().zip(fields2.iter()) {
                 if name1 != name2 {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
-                unify_seq(&mut subst, ty1, ty2)?;
+                unify_seq(&mut subst, ty1, ty2, is_anonymous_row)?;
             }
             Ok(subst)
         }
@@ -1190,7 +1210,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             }
             let mut subst = Substitution::new();
             for (a1, a2) in args1.iter().zip(args2.iter()) {
-                unify_seq(&mut subst, a1, a2)?;
+                unify_seq(&mut subst, a1, a2, is_anonymous_row)?;
             }
             Ok(subst)
         }
@@ -1792,12 +1812,8 @@ fn apply_constraint_with_coercion(
 ) -> Result<(), MetelError> {
     let lhs = registry.resolve_row_views(module, &subst.apply(&constraint.lhs));
     let rhs = registry.resolve_row_views(module, &subst.apply(&constraint.rhs));
-    let attempt = if constraint.found_then_expected {
-        let is_anonymous_row = |var| is_anonymous_row_var(anonymous_row_vars, subst, var);
-        unify_expected(&lhs, &rhs, &is_anonymous_row)
-    } else {
-        unify(&lhs, &rhs)
-    };
+    let is_anonymous_row = |var| is_anonymous_row_var(anonymous_row_vars, subst, var);
+    let attempt = unify_with_rows(&lhs, &rhs, &is_anonymous_row);
     let solved = if let Ok(s) = attempt {
         s
     } else {
@@ -1923,41 +1939,6 @@ fn is_anonymous_row_var(vars: &HashSet<TypeVar>, subst: &Substitution, var: Type
         || vars
             .iter()
             .any(|&row| subst.apply(&InferType::Var(row)) == InferType::Var(var))
-}
-
-fn unify_expected(
-    actual: &InferType,
-    expected: &InferType,
-    is_anonymous_row: &impl Fn(TypeVar) -> bool,
-) -> Result<Substitution, MetelError> {
-    // Extracting the row of a known anonymous record preserves its type. A generic
-    // type parameter can still carry a nominal brand, even under a structural bound.
-    if let (InferType::Var(var), InferType::RowView(source)) = (actual, expected)
-        && source.as_ref() == actual
-        && is_anonymous_row(*var)
-    {
-        return Ok(Substitution::new());
-    }
-    // Apply the same rule to the fields of a closed record, including tuples.
-    if let (InferType::Record(actual), InferType::Record(expected)) = (actual, expected)
-        && actual.len() == expected.len()
-        && actual
-            .iter()
-            .zip(expected)
-            .all(|((actual, _), (expected, _))| actual == expected)
-    {
-        let mut subst = Substitution::new();
-        for ((_, actual), (_, expected)) in actual.iter().zip(expected) {
-            let delta = unify_expected(
-                &subst.apply(actual),
-                &subst.apply(expected),
-                is_anonymous_row,
-            )?;
-            subst = subst.compose(&delta);
-        }
-        return Ok(subst);
-    }
-    unify(actual, expected)
 }
 
 /// RFC-0078 §3.2-§3.3: if `actual` names an enum with more than one variant,

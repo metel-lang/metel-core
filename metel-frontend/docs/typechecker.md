@@ -215,6 +215,12 @@ parameters cannot silently infer incompatible rows for the same `R`. Scheme
 instantiation reserves IDs beyond the scheme's own variables before allocating
 its fresh copies; imported registry IDs must not overlap the renaming range.
 
+A bare row binder in a nominal type argument lowers to its own type variable.
+A written `..T` keeps a deferred row projection until the source type is known.
+Constructor inference can recover a row argument from a symbolic row value or
+from the tail of a decomposition. Unification carries the anonymous-row proof
+into compound fields so an empty extension can retain the original row binder.
+
 `poly_env` takes precedence over `mono_env` in `ctx.lookup()`. Poly entries are automatically instantiated with fresh type variables on each lookup (let-polymorphism).
 
 ### Constraint Emission
