@@ -1,0 +1,7 @@
+fun main() {
+    var pair := .{ .left = "left".to_string(), .right = "right".to_string() };
+    let left := pair.left;
+    let restore := [pair] once var || {
+        pair.left = 1; // ERROR[T0001]
+    };
+}

@@ -35,11 +35,7 @@ mod signature_advice;
 #[derive(Clone, Copy, Default)]
 pub struct GenericBodyOptions<'a> {
     pub expected_ret: Option<&'a crate::data::types::Type>,
-    pub capture_types: &'a [(
-        String,
-        Option<crate::identity::LocalId>,
-        crate::data::types::Type,
-    )],
+    pub capture_types: &'a [crate::data::typed_ast::CaptureType],
 }
 pub mod type_engine;
 

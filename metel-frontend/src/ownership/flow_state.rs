@@ -155,6 +155,13 @@ impl FlowState {
         self.binding_types.get(name)
     }
 
+    /// A captured place starts with the same unavailable projections as its source.
+    pub(crate) fn inherit_capture_moves(&mut self, source: &Self, name: &str) {
+        if let Some(records) = source.moved.get(name) {
+            self.moved.insert(name.to_string(), records.clone());
+        }
+    }
+
     /// The depth-1 field / tuple projections currently moved directly out of
     /// `root` (`root.name`, `root.0`). RFC-0137 row narrowing (metel-core#858)
     /// reads these to compute a binding's residual type — a deeper move

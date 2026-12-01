@@ -7,10 +7,10 @@ use crate::data::ast::{
 };
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::data::typed_ast::{
-    FunBody, MethodDispatch, TypedAspectDecl, TypedBlock, TypedBreakExpr, TypedDecl, TypedEnumDecl,
-    TypedExpr, TypedForInStmt, TypedForInit, TypedForStmt, TypedFunDecl, TypedImplBlock,
-    TypedLetDecl, TypedMatchArm, TypedMatchExpr, TypedMutDecl, TypedPattern, TypedPlace,
-    TypedProgram, TypedReturnExpr, TypedStmt, TypedStructDecl, TypedWhileStmt,
+    CaptureType, FunBody, MethodDispatch, TypedAspectDecl, TypedBlock, TypedBreakExpr, TypedDecl,
+    TypedEnumDecl, TypedExpr, TypedForInStmt, TypedForInit, TypedForStmt, TypedFunDecl,
+    TypedImplBlock, TypedLetDecl, TypedMatchArm, TypedMatchExpr, TypedMutDecl, TypedPattern,
+    TypedPlace, TypedProgram, TypedReturnExpr, TypedStmt, TypedStructDecl, TypedWhileStmt,
 };
 use crate::data::types::Type;
 use crate::identity::symbols::SymbolId;
@@ -474,8 +474,19 @@ impl<'a> ConstructCtx<'a> {
 
     /// Re-bind a captured variable in a reconstructed generic body. The body's references to it
     /// resolve to the enclosing binding's identity, which the closure recorded.
-    fn bind_capture(&mut self, id: Option<LocalId>, ty: Type) {
-        self.bind_local(id, ty, false);
+    fn bind_capture(&mut self, capture: &CaptureType, span: &Span) {
+        self.bind_local(capture.local_id, capture.ty.clone(), false);
+        if let Some(id) = capture.local_id {
+            for field in &capture.moved_fields {
+                self.flow.record_move(
+                    crate::ownership::place::Place::new(local_flow_root(id))
+                        .with_projection(field.clone()),
+                    span.clone(),
+                    crate::ownership::flow_state::MoveCause::Other,
+                    capture.ty.to_string(),
+                );
+            }
+        }
     }
 
     /// Bind a local under its lexical identity. A binder the identity walk gave none (a capture
@@ -804,41 +815,47 @@ impl<'a> ConstructCtx<'a> {
             .collect()
     }
 
-    fn owned_capture_types(
-        &self,
-        captures: &[crate::data::ast::CaptureSpec],
-    ) -> Vec<(String, Type)> {
-        use crate::data::ast::CaptureSpec;
+    fn capture_entry_type(&self, span: &Span) -> Option<Type> {
+        self.narrowed_type(&self.flow_root_at(span))
+            .or_else(|| self.lookup_at(span).cloned())
+    }
+
+    fn capture_entry_types(&self, captures: &[crate::data::ast::CaptureSpec]) -> Vec<Option<Type>> {
         captures
             .iter()
-            .filter_map(|capture| match capture {
-                CaptureSpec::Owned { name, span, .. } => self
-                    .narrowed_type(&self.flow_root_at(span))
-                    .or_else(|| self.lookup_at(span).cloned())
-                    .map(|ty| (name.clone(), ty)),
-                CaptureSpec::Clone { .. }
-                | CaptureSpec::SharedRef { .. }
-                | CaptureSpec::MutRef { .. } => None,
-            })
+            .map(|capture| self.capture_entry_type(super::closure_uses::capture_span(capture)))
             .collect()
     }
 
-    fn capture_types(
-        &self,
-        captures: &[crate::data::ast::CaptureSpec],
-    ) -> Vec<(String, Option<LocalId>, Type)> {
+    fn capture_types(&self, captures: &[crate::data::ast::CaptureSpec]) -> Vec<CaptureType> {
+        use crate::data::ast::CaptureSpec;
         captures
             .iter()
             .filter_map(|capture| {
-                let (name, span) = match capture {
-                    crate::data::ast::CaptureSpec::Owned { name, span, .. }
-                    | crate::data::ast::CaptureSpec::SharedRef { name, span, .. }
-                    | crate::data::ast::CaptureSpec::MutRef { name, span, .. }
-                    | crate::data::ast::CaptureSpec::Clone { name, span, .. } => (name, span),
+                let (span, owned) = match capture {
+                    CaptureSpec::Owned { span, .. } | CaptureSpec::Clone { span, .. } => {
+                        (span, true)
+                    }
+                    CaptureSpec::SharedRef { span, .. } | CaptureSpec::MutRef { span, .. } => {
+                        (span, false)
+                    }
                 };
-                self.narrowed_type(&self.flow_root_at(span))
-                    .or_else(|| self.lookup_at(span).cloned())
-                    .map(|ty| (name.clone(), self.resolve_local(span), ty))
+                let root = self.flow_root_at(span);
+                let declared = self.lookup_at(span)?;
+                let (ty, moved_fields) = if owned {
+                    (declared.clone(), self.flow.moved_shallow_projections(&root))
+                } else {
+                    (
+                        self.narrowed_type(&root)
+                            .unwrap_or_else(|| declared.clone()),
+                        Vec::new(),
+                    )
+                };
+                Some(CaptureType {
+                    local_id: self.resolve_local(span),
+                    ty,
+                    moved_fields,
+                })
             })
             .collect()
     }
@@ -1273,8 +1290,8 @@ pub(super) fn construct_generic_body(
 
     ctx.push_scope();
     let saved_flow = ctx.flow_enter_body();
-    for (_, id, ty) in options.capture_types {
-        ctx.bind_capture(*id, ty.clone());
+    for capture in options.capture_types {
+        ctx.bind_capture(capture, span);
     }
     for (param, param_it) in params.iter().zip(param_infertypes.iter()) {
         let concrete_ty = infer_type_to_type(&subst.apply(param_it), span)

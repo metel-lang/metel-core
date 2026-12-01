@@ -1,0 +1,9 @@
+[options]
+error = ["T0003"]
+spec = ["spec.ownership.widening.legality-1"]
+
+[expect]
+status = "typecheck_error"
+code = "T0003"
+line = 5
+contains = "no field `a`"
