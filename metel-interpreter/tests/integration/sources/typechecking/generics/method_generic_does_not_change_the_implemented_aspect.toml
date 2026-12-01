@@ -1,0 +1,8 @@
+[options]
+error = ["T0012"]
+spec = ["spec.types.generics.method-generic-scope.legality-1"]
+
+[expect]
+status = "typecheck_error"
+code = "T0012"
+contains = 'does not match the signature declared by aspect'

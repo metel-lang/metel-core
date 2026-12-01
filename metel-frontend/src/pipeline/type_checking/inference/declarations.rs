@@ -1801,6 +1801,12 @@ pub(super) fn infer_impl_method(
     ctx: &mut InferContext,
     fun_generalizations: &mut Vec<FunGeneralization>,
 ) -> Result<(), MetelError> {
+    // Row-bound field annotations are kept as syntax. Give enclosing binders
+    // displaced by this method a distinct name so those annotations still
+    // resolve in the enclosing scope when the body uses a bound.
+    let original_impl = ib;
+    let enclosing = super::structural_binders::enclosing_definition(method, ib);
+    let ib = enclosing.as_ref();
     let array_target_generic_name = match &ib.target_type {
         TypeExpr::Array(inner) => match inner.as_ref() {
             TypeExpr::Named(name, args, _) if args.is_empty() => ib
@@ -1827,29 +1833,22 @@ pub(super) fn infer_impl_method(
         }
         _ => None,
     };
-    // Start with the method's own generic params.
-    let mut generic_map: HashMap<String, TypeVar> = method
-        .generics
-        .iter()
-        .map(|g| (g.name.clone(), ctx.fresh_type_var_raw()))
-        .collect();
-    if let Some(name) = structural_target_generic_name
-        && !generic_map.contains_key(name)
-    {
-        generic_map.insert(name.to_string(), ctx.fresh_type_var_raw());
+    let method_generics = fun_generic_map(method, ctx);
+    let mut impl_generics = HashMap::new();
+    if let Some(name) = structural_target_generic_name {
+        impl_generics.insert(name.to_string(), ctx.fresh_type_var_raw());
     }
     // RFC-0173 D1: the method's own declared parameters, checked rigid after the body
-    // is solved. The enclosing struct and impl parameters are captured after they are
-    // merged into `generic_map` below.
+    // is solved. The enclosing parameters are tracked separately.
     let method_declared: Vec<(&str, TypeVar)> = method
         .generics
         .iter()
-        .filter_map(|g| generic_map.get(&g.name).map(|&tv| (g.name.as_str(), tv)))
+        .filter_map(|g| {
+            method_generics
+                .get(&g.name)
+                .map(|&tv| (g.name.as_str(), tv))
+        })
         .collect();
-    // #746: captured *before* the struct's own params are merged into
-    // `generic_map` below, so this holds exactly the method's own generics --
-    // used later to decide whether this method needs a polymorphic scheme
-    // even when the struct/impl contributes no generics of its own.
     // RFC-0121 item 6: an open-row-tailed parameter (`{ x, ..R }`) on a method
     // desugars exactly as on a free function -- its own fresh, record-kinded,
     // row-bounded `TypeVar` standing for the whole parameter -- but its bound
@@ -1860,16 +1859,10 @@ pub(super) fn infer_impl_method(
     let mut method_own_tvars: Vec<TypeVar> = method
         .generics
         .iter()
-        .filter_map(|g| generic_map.get(&g.name).copied())
+        .filter_map(|g| method_generics.get(&g.name).copied())
         .collect();
     method_own_tvars.extend(open_param_vars.values().copied());
-    // Captured at the same point, for the same reason: `generic_map` is later
-    // moved into `ctx.swap_type_params`, so the method's own bounds (used
-    // below to attach to the call-site-checked scheme) must be collected now.
-    let method_own_neg_bounds = collect_negative_fun_type_var_bounds(method, &generic_map);
-    let mut method_own_record_kinds = collect_fun_type_var_record_kinds(method, &generic_map);
     ctx.track_anonymous_rows(open_record_kinds.keys().copied());
-    method_own_record_kinds.extend(open_record_kinds);
 
     // Seed with the target struct/enum's generic params so that type annotations
     // referencing e.g. `T` in `impl SortedList<T>` resolve to TypeVars and
@@ -1881,9 +1874,9 @@ pub(super) fn infer_impl_method(
         let bounds_by_pos: Option<Vec<Vec<GenericBound>>> =
             ctx.get_type_param_bounds(target_name).cloned();
         for (i, name) in names.iter().enumerate() {
-            if !generic_map.contains_key(name) {
+            if !impl_generics.contains_key(name) {
                 let tv = ctx.fresh_type_var_raw();
-                generic_map.insert(name.clone(), tv);
+                impl_generics.insert(name.clone(), tv);
                 struct_tvars_ordered.push(tv);
                 if let Some(ref bp) = bounds_by_pos
                     && let Some(b) = bp.get(i)
@@ -1893,36 +1886,22 @@ pub(super) fn infer_impl_method(
                 }
             }
         }
-        // An impl that names the target's parameters itself (`extend<T> W<T>: A`) already has them in
-        // `generic_map`, so none was added above; the call site still binds the receiver's type
-        // arguments to the target's parameters by position, so name the impl's variable at each
-        // position (metel-core#1974: a block-local generic target reached through a bound).
-        if struct_tvars_ordered.is_empty()
-            && let crate::data::ast::TypeExpr::Named(_, target_args, _) = &ib.target_type
-            && target_args.len() == names.len()
-        {
-            let mapped: Vec<TypeVar> = target_args
-                .iter()
-                .filter_map(|arg| match arg {
-                    crate::data::ast::TypeExpr::Named(n, inner, _) if inner.is_empty() => {
-                        generic_map.get(n).copied()
-                    }
-                    _ => None,
-                })
-                .collect();
-            if mapped.len() == names.len() {
-                struct_tvars_ordered = mapped;
+        if let TypeExpr::Named(_, target_args, _) = &ib.target_type {
+            for (argument, &variable) in target_args.iter().zip(&struct_tvars_ordered) {
+                if let Some(name) = super::super::registry::impl_target_param_name(ib, argument) {
+                    impl_generics.insert(name.to_string(), variable);
+                }
             }
         }
     } else if let Some(name) = array_target_generic_name
-        && !generic_map.contains_key(name)
+        && !impl_generics.contains_key(name)
     {
         let tv = ctx.fresh_type_var_raw();
-        generic_map.insert(name.to_string(), tv);
+        impl_generics.insert(name.to_string(), tv);
         struct_tvars_ordered.push(tv);
     }
     if let Some(name) = structural_target_generic_name
-        && let Some(&tv) = generic_map.get(name)
+        && let Some(&tv) = impl_generics.get(name)
         && !struct_tvars_ordered.contains(&tv)
     {
         struct_tvars_ordered.push(tv);
@@ -1938,24 +1917,10 @@ pub(super) fn infer_impl_method(
     // the body, but the scheme built afterwards needs them too.
     let mut impl_row_bounds: HashMap<TypeVar, Vec<GenericBound>> = HashMap::new();
     if ib.generics.iter().any(|g| g.is_row) {
-        if let (TypeExpr::Named(_, target_args, _), Some(names)) = (
-            &ib.target_type,
-            ctx.struct_generic_names_for(target_name).cloned(),
-        ) {
-            for (arg, struct_name) in target_args.iter().zip(names.iter()) {
-                if let TypeExpr::RowArg(tail) = arg
-                    && let Some(name) = tail.var.as_deref()
-                    && ib.generics.iter().any(|g| g.is_row && g.name == name)
-                    && let Some(&tv) = generic_map.get(struct_name)
-                {
-                    generic_map.insert(name.to_string(), tv);
-                }
-            }
-        }
         for g in ib.generics.iter().filter(|g| g.is_row) {
-            if !generic_map.contains_key(&g.name) {
+            if !impl_generics.contains_key(&g.name) {
                 let tv = ctx.fresh_type_var_raw();
-                generic_map.insert(g.name.clone(), tv);
+                impl_generics.insert(g.name.clone(), tv);
             }
         }
         for eq in ib
@@ -1963,7 +1928,7 @@ pub(super) fn infer_impl_method(
             .iter()
             .flat_map(|wc| wc.row_equations.iter())
         {
-            let Some(&r_tv) = generic_map.get(eq.var.as_str()) else {
+            let Some(&r_tv) = impl_generics.get(eq.var.as_str()) else {
                 continue;
             };
             let row_bound =
@@ -1990,7 +1955,7 @@ pub(super) fn infer_impl_method(
                 .tail
                 .var
                 .as_deref()
-                .and_then(|name| generic_map.get(name))
+                .and_then(|name| impl_generics.get(name))
                 && rest_tv != r_tv
             {
                 impl_row_remainders
@@ -2005,7 +1970,7 @@ pub(super) fn infer_impl_method(
     for (var, bound) in
         crate::pipeline::type_checking::registry::impl_nominal_row_arg_all_fields(ib)
     {
-        if let Some(&r_tv) = generic_map.get(var.as_str()) {
+        if let Some(&r_tv) = impl_generics.get(var.as_str()) {
             struct_bounds.entry(r_tv).or_default().push(bound.clone());
             impl_row_bounds.entry(r_tv).or_default().push(bound);
         }
@@ -2023,7 +1988,7 @@ pub(super) fn infer_impl_method(
             _ => None,
         };
         for (i, name) in names.iter().enumerate() {
-            let Some(&tv) = generic_map.get(name) else {
+            let Some(&tv) = struct_tvars_ordered.get(i) else {
                 continue;
             };
             let target_names_parameter = target_args.is_none_or(|args| {
@@ -2038,13 +2003,13 @@ pub(super) fn infer_impl_method(
     }
     // An impl's own generics can alias a target parameter (for example
     // `extend<T> Box<T>`). Keep one entry per TypeVar so that alias is checked once.
-    for generic in &ib.generics {
-        if let Some(&tv) = generic_map.get(&generic.name)
+    for (generic, original) in ib.generics.iter().zip(&original_impl.generics) {
+        if let Some(&tv) = impl_generics.get(&generic.name)
             && !enclosing_declared
                 .iter()
                 .any(|(_, declared_tv)| *declared_tv == tv)
         {
-            enclosing_declared.push((generic.name.clone(), tv));
+            enclosing_declared.push((original.name.clone(), tv));
         }
     }
 
@@ -2062,16 +2027,9 @@ pub(super) fn infer_impl_method(
             .cloned()
             .unwrap_or_default()
     };
-    let structural_self_type_expr = array_target_generic_name.map(|name| {
-        TypeExpr::Array(Box::new(TypeExpr::Named(
-            name.to_string(),
-            vec![],
-            crate::data::ast::Span::new(0, 0, "").into(),
-        )))
-    });
     let synth = super::super::registry::synth_generics_for_impl(
-        &generic_names_for_impl,
-        &super::super::registry::impl_generics_with_row_aliases(ib, &generic_names_for_impl),
+        &super::super::registry::impl_target_param_names(ib, &generic_names_for_impl),
+        &ib.generics,
     );
     let impl_bounds: Vec<Vec<GenericBound>> =
         super::super::registry::collect_type_param_bounds(&synth, ib.where_clause.as_ref());
@@ -2098,13 +2056,12 @@ pub(super) fn infer_impl_method(
         }
     }
 
-    // #746: a method's *own* generic bound (`fun describe<U: Display2>(...)`,
-    // inline or via the method's own `where` clause) was never merged into
-    // `struct_bounds` -- only the struct's and the impl block's own bounds
-    // were. `generic_map` already carries the method's generics (seeded at
-    // the top of this function), so `collect_fun_type_var_bounds` -- the
-    // same helper `infer_fun_decl` uses for free functions -- picks them up
-    // correctly by name; merge them in the same union fashion as above.
+    let mut generic_map = impl_generics.clone();
+    generic_map.extend(method_generics);
+    let method_own_neg_bounds = collect_negative_fun_type_var_bounds(method, &generic_map);
+    let mut method_own_record_kinds = collect_fun_type_var_record_kinds(method, &generic_map);
+    method_own_record_kinds.extend(open_record_kinds);
+
     let mut method_own_bounds =
         collect_fun_type_var_bounds_in_scope(method, &ib.generics, &generic_map);
     for (&tv, bounds) in &method_own_bounds {
@@ -2126,7 +2083,7 @@ pub(super) fn infer_impl_method(
     {
         InferType::Array(Box::new(InferType::Var(element_tv)))
     } else if let Some(name) = structural_target_generic_name
-        && let Some(&tv) = generic_map.get(name)
+        && let Some(&tv) = impl_generics.get(name)
     {
         InferType::Var(tv)
     } else if let Some(prim) = primitive_type_from_name(target_name) {
@@ -2172,7 +2129,10 @@ pub(super) fn infer_impl_method(
         ib.span.clone(),
     );
 
-    let te_to_infer = |te: &TypeExpr, ctx: &mut InferContext| -> Result<InferType, MetelError> {
+    let te_to_infer = |te: &TypeExpr,
+                       ctx: &mut InferContext,
+                       names: &HashMap<String, TypeVar>|
+     -> Result<InferType, MetelError> {
         // RFC-0082 §2 abstract-case: T::AssocType where T is a generic param -- `Self`
         // included, now that it's bound into `generic_map` above like any other.
         if let TypeExpr::Projection {
@@ -2182,7 +2142,7 @@ pub(super) fn infer_impl_method(
             ..
         } = te
             && let TypeExpr::Named(ref n, _, _) = **base
-            && let Some(&base_tv) = generic_map.get(n.as_str())
+            && let Some(&base_tv) = names.get(n.as_str())
         {
             let mut matching_aspects: Vec<String> = Vec::new();
             if let Some(bounds) = struct_bounds.get(&base_tv) {
@@ -2215,10 +2175,7 @@ pub(super) fn infer_impl_method(
                 crate::data::types::NominalId::NONE,
             ));
         }
-        Ok(if let Some(self_replacement) = &structural_self_type_expr {
-            let lowered = substitute_structural_self(te, self_replacement);
-            type_expr_to_infer_with_generics(&lowered, &generic_map)
-        } else {
+        Ok({
             // #774: `type_expr_to_infer_with_self`/`_with_generics_and_self` resolve
             // `Self` correctly but carry no `AssocResolveCtx` (so no registry access),
             // which `Self.{ field }` needs to look up the target struct's actual
@@ -2235,7 +2192,7 @@ pub(super) fn infer_impl_method(
                 current_aspect: ib.aspect_name.as_deref(),
                 local_types: &[],
             };
-            type_expr_to_infer_with_assoc_ctx(te, &generic_map, Some(target_name), &assoc_ctx)
+            type_expr_to_infer_with_assoc_ctx(te, names, Some(target_name), &assoc_ctx)
         })
     };
 
@@ -2244,13 +2201,15 @@ pub(super) fn infer_impl_method(
         if ib.polarity == crate::data::ast::Polarity::Positive && !ib.aspect_type_args.is_empty() {
             ib.aspect_type_args
                 .iter()
-                .map(|argument| match te_to_infer(argument, ctx) {
-                    Ok(InferType::Concrete(ty)) => Some(ty),
-                    Ok(InferType::Named(name, args, id)) if args.is_empty() => {
-                        Some(crate::data::types::Type::Named(name, vec![], id))
-                    }
-                    _ => None,
-                })
+                .map(
+                    |argument| match te_to_infer(argument, ctx, &impl_generics) {
+                        Ok(InferType::Concrete(ty)) => Some(ty),
+                        Ok(InferType::Named(name, args, id)) if args.is_empty() => {
+                            Some(crate::data::types::Type::Named(name, vec![], id))
+                        }
+                        _ => None,
+                    },
+                )
                 .collect()
         } else {
             None
@@ -2279,7 +2238,7 @@ pub(super) fn infer_impl_method(
             } else if let (Some(ann), Some(&tv)) = (&p.type_ann, open_param_vars.get(&i)) {
                 Ok(open_record_param_type(ann, tv))
             } else if let Some(ann) = &p.type_ann {
-                te_to_infer(ann, ctx).map(|ty| {
+                te_to_infer(ann, ctx, &generic_map).map(|ty| {
                     freshen_anonymous_row_args_with_vars(&ty, ctx, &mut anonymous_row_vars)
                 })
             } else {
@@ -2291,7 +2250,7 @@ pub(super) fn infer_impl_method(
     let ret_ty = method.return_type.as_ref().map_or_else(
         || Ok(InferType::unit()),
         |t| {
-            te_to_infer(t, ctx)
+            te_to_infer(t, ctx, &generic_map)
                 .map(|ty| freshen_anonymous_row_args_with_vars(&ty, ctx, &mut anonymous_row_vars))
         },
     )?;
@@ -2329,26 +2288,26 @@ pub(super) fn infer_impl_method(
             .extend(bounds.iter().cloned());
     }
     let mut row_decompositions = RowDecompositions::new();
-    for equation in ib
-        .where_clause
-        .iter()
-        .chain(method.where_clause.iter())
-        .flat_map(|clause| &clause.row_equations)
-    {
-        let Some(&source) = generic_map.get(&equation.var) else {
-            continue;
-        };
-        let tail = equation
-            .tail
-            .var
-            .as_ref()
-            .and_then(|name| generic_map.get(name).copied());
-        let fields = equation
-            .fields
-            .iter()
-            .map(|(label, ty)| te_to_infer(ty, ctx).map(|ty| (label.clone(), ty)))
-            .collect::<Result<Vec<_>, _>>()?;
-        row_decompositions.insert(source, (fields, tail));
+    for (clause, names) in [
+        (ib.where_clause.as_ref(), &impl_generics),
+        (method.where_clause.as_ref(), &generic_map),
+    ] {
+        for equation in clause.into_iter().flat_map(|clause| &clause.row_equations) {
+            let Some(&source) = names.get(&equation.var) else {
+                continue;
+            };
+            let tail = equation
+                .tail
+                .var
+                .as_ref()
+                .and_then(|name| names.get(name).copied());
+            let fields = equation
+                .fields
+                .iter()
+                .map(|(label, ty)| te_to_infer(ty, ctx, names).map(|ty| (label.clone(), ty)))
+                .collect::<Result<Vec<_>, _>>()?;
+            row_decompositions.insert(source, (fields, tail));
+        }
     }
     for (index, param) in method.params.iter().enumerate() {
         let (Some((fields, tail)), Some(&source)) = (
@@ -2363,7 +2322,7 @@ pub(super) fn infer_impl_method(
             .and_then(|name| generic_map.get(name).copied());
         let fields = fields
             .iter()
-            .map(|(label, ty)| te_to_infer(ty, ctx).map(|ty| (label.clone(), ty)))
+            .map(|(label, ty)| te_to_infer(ty, ctx, &generic_map).map(|ty| (label.clone(), ty)))
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(tail) = tail {
             impl_row_remainders.entry(tail).or_default().push((
@@ -2380,7 +2339,7 @@ pub(super) fn infer_impl_method(
         .flat_map(|where_clause| where_clause.row_equations.iter())
     {
         if let Some(tail) = &equation.tail.var
-            && let Some(&tv) = generic_map.get(tail)
+            && let Some(&tv) = impl_generics.get(tail)
         {
             method_row_exclusions
                 .entry(tv)
@@ -2402,13 +2361,20 @@ pub(super) fn infer_impl_method(
         }
     }
     ctx.track_anonymous_rows(
-        definition_generics
+        ib.generics
             .iter()
-            .filter(|generic| generic.row_binder)
-            .filter_map(|generic| generic_map.get(&generic.name).copied()),
+            .filter(|g| g.row_binder)
+            .filter_map(|g| impl_generics.get(&g.name).copied())
+            .chain(
+                method
+                    .generics
+                    .iter()
+                    .filter(|g| g.row_binder)
+                    .filter_map(|g| generic_map.get(&g.name).copied()),
+            ),
     );
     let rigidity_tracking_checkpoint = ctx.rigidity_tracking_checkpoint();
-    ctx.track_rigidity_parameters(generic_map.values().copied());
+    ctx.track_rigidity_parameters(generic_map.values().chain(impl_generics.values()).copied());
     // Native methods have no Metel body; their signature comes entirely from
     // annotations (METEL-181). Skip body inference but still register the
     // method scheme below so call sites resolve.
@@ -2423,10 +2389,16 @@ pub(super) fn infer_impl_method(
                 p.mutable || matches!(p.receiver, Some(crate::data::ast::ReceiverKind::RefMut));
             ctx.bind_mono(&p.name, pt.clone(), is_mutable);
         }
-        let mut aspect_arguments = inherited_aspect_type_arguments(target_name, &generic_map, ctx);
+        let mut aspect_arguments =
+            inherited_aspect_type_arguments(target_name, &impl_generics, ctx);
         aspect_arguments.extend(collect_aspect_type_arguments(
-            ib.generics.iter().chain(method.generics.iter()),
-            ib.where_clause.iter().chain(method.where_clause.iter()),
+            ib.generics.iter(),
+            ib.where_clause.iter(),
+            &impl_generics,
+        ));
+        aspect_arguments.extend(collect_aspect_type_arguments(
+            method.generics.iter(),
+            method.where_clause.iter(),
             &generic_map,
         ));
         // The impl's own aspect is a bound on `Self` (`struct_bounds` above): its type arguments belong to
@@ -2439,20 +2411,24 @@ pub(super) fn infer_impl_method(
                 (self_type_var, aspect.clone()),
                 ib.aspect_type_args
                     .iter()
-                    .map(|argument| type_expr_to_infer_with_generics(argument, &generic_map))
+                    .map(|argument| type_expr_to_infer_with_generics(argument, &impl_generics))
                     .collect(),
             );
         }
         let saved_aspect_arguments = ctx.enter_aspect_type_arguments(aspect_arguments);
-        ctx.record_definition_aspect_arguments(
-            method.span.clone(),
-            collect_polarized_aspect_arguments(
-                ib.generics.iter().chain(method.generics.iter()),
-                ib.where_clause.iter().chain(method.where_clause.iter()),
-                &generic_map,
-                Polarity::Negative,
-            ),
+        let mut negative_aspect_arguments = collect_polarized_aspect_arguments(
+            ib.generics.iter(),
+            ib.where_clause.iter(),
+            &impl_generics,
+            Polarity::Negative,
         );
+        negative_aspect_arguments.extend(collect_polarized_aspect_arguments(
+            method.generics.iter(),
+            method.where_clause.iter(),
+            &generic_map,
+            Polarity::Negative,
+        ));
+        ctx.record_definition_aspect_arguments(method.span.clone(), negative_aspect_arguments);
         let saved_type_params = ctx.swap_type_params(generic_map);
         let saved_tp_bounds = ctx.swap_type_param_bounds(struct_bounds);
         let saved_negative_bounds = ctx.swap_negative_type_param_bounds(negative_bounds);
@@ -2954,122 +2930,6 @@ pub(super) fn definition_body_scheme(
         }
     }
     scheme
-}
-
-pub(super) fn substitute_structural_self(te: &TypeExpr, replacement: &TypeExpr) -> TypeExpr {
-    match te {
-        TypeExpr::Named(name, args, _) if name == "Self" && args.is_empty() => replacement.clone(),
-        TypeExpr::Named(name, args, span) => TypeExpr::Named(
-            name.clone(),
-            args.iter()
-                .map(|arg| substitute_structural_self(arg, replacement))
-                .collect(),
-            span.clone(),
-        ),
-        TypeExpr::Record(fields) => TypeExpr::Record(
-            fields
-                .iter()
-                .map(|(name, ty)| (name.clone(), substitute_structural_self(ty, replacement)))
-                .collect(),
-        ),
-        TypeExpr::Array(inner) => TypeExpr::Array(Box::new(substitute_structural_self(
-            inner.as_ref(),
-            replacement,
-        ))),
-        TypeExpr::SizedArray(inner, len) => TypeExpr::SizedArray(
-            Box::new(substitute_structural_self(inner.as_ref(), replacement)),
-            *len,
-        ),
-        TypeExpr::Reference(inner) => TypeExpr::Reference(Box::new(substitute_structural_self(
-            inner.as_ref(),
-            replacement,
-        ))),
-        TypeExpr::MutReference(inner) => TypeExpr::MutReference(Box::new(
-            substitute_structural_self(inner.as_ref(), replacement),
-        )),
-        TypeExpr::Fun {
-            params,
-            return_type: ret,
-            call_multiplicity,
-            call_mutation,
-            use_multiplicity,
-        } => TypeExpr::Fun {
-            params: params
-                .iter()
-                .map(|param| substitute_structural_self(param, replacement))
-                .collect(),
-            return_type: ret
-                .as_ref()
-                .map(|ret_ty| Box::new(substitute_structural_self(ret_ty.as_ref(), replacement))),
-            call_multiplicity: *call_multiplicity,
-            call_mutation: *call_mutation,
-            use_multiplicity: *use_multiplicity,
-        },
-        TypeExpr::ImplAspect {
-            bound,
-            source_spell,
-            span,
-        } => TypeExpr::ImplAspect {
-            bound: Box::new(substitute_structural_self(bound.as_ref(), replacement)),
-            source_spell: source_spell.clone(),
-            span: span.clone(),
-        },
-        TypeExpr::Projection {
-            base,
-            assoc_name,
-            span,
-        } => TypeExpr::Projection {
-            base: Box::new(substitute_structural_self(base.as_ref(), replacement)),
-            assoc_name: assoc_name.clone(),
-            span: span.clone(),
-        },
-        TypeExpr::RecordProjection {
-            path,
-            args,
-            fields,
-            span,
-        } => TypeExpr::RecordProjection {
-            path: path.clone(),
-            args: args
-                .iter()
-                .map(|arg| substitute_structural_self(arg, replacement))
-                .collect(),
-            fields: fields.clone(),
-            span: span.clone(),
-        },
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
-            bound: Box::new(substitute_structural_self(bound.as_ref(), replacement)),
-            span: span.clone(),
-        },
-        // RFC-0121: grammar-legal on a method's parameter too, but
-        // `parse_fun_decl` itself rejects it there at parse time
-        // (LIMIT-TYPES-001) -- a method's own type expressions, the only
-        // thing this `Self`-substitution function ever processes, can
-        // therefore never actually contain one.
-        // RFC-0121 item 6: a method's record-tail parameter can name `Self`
-        // in a field type (`{ x: Self, ..R }`) like a closed record can.
-        TypeExpr::OpenRecord(fields, tail) => TypeExpr::OpenRecord(
-            fields
-                .iter()
-                .map(|(name, ty)| (name.clone(), substitute_structural_self(ty, replacement)))
-                .collect(),
-            tail.clone(),
-        ),
-        // RFC-0121 installment 2: same restriction as `OpenRecord` above.
-        TypeExpr::OpenRecordProjection { .. } => {
-            unreachable!("parse_fun_decl rejects OpenRecordProjection on a method's parameter")
-        }
-        // RFC-0121 item 2 (metel-core#1310), representation-only slice:
-        // `Session<..R>` -- unlike `OpenRecord`/`OpenRecordProjection`, this
-        // *can* appear in a method's own parameter type (ordinary `param`,
-        // not `fun_decl_param`). A row splice carries no `Self` reference
-        // to substitute, so it passes through unchanged.
-        TypeExpr::RowArg(_) => te.clone(),
-        // RFC-0180: the payload is an ordinary record type; substitute inside it.
-        TypeExpr::RowArgLiteral(inner) => {
-            TypeExpr::RowArgLiteral(Box::new(substitute_structural_self(inner, replacement)))
-        }
-    }
 }
 
 pub(super) fn infer_default_aspect_method(

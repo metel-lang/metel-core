@@ -1366,16 +1366,15 @@ impl Cx<'_> {
 
     fn with_generics(inherited: &HashSet<String>, params: &[GenericParam]) -> HashSet<String> {
         let mut result = inherited.clone();
-        result.extend(params.iter().map(|param| param.name.clone()));
-        // RFC-0121: a `row` parameter also gets a `..R` marker entry, so
-        // `row_var_use` can kind-check a spliced row variable without
-        // threading generic kinds through every walker.
-        result.extend(
-            params
-                .iter()
-                .filter(|param| param.is_row)
-                .map(|param| format!("..{}", param.name)),
-        );
+        for param in params {
+            result.insert(param.name.clone());
+            let row = format!("..{}", param.name);
+            if param.is_row {
+                result.insert(row);
+            } else {
+                result.remove(&row);
+            }
+        }
         result
     }
 
