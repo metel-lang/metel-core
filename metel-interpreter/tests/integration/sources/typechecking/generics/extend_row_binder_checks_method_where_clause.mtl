@@ -1,0 +1,10 @@
+struct Req<..R> { data: .{ R } }
+struct Token { id: i64 }
+extend<..Row> Req<Row> {
+    fun checked(&self, arg: Req<Row>) -> i64 where Row: Copy { 2 }
+}
+fun main() {
+    let r := Req(data = .{ .n = Token(id = 1) });
+    let r2 := Req(data = .{ .n = Token(id = 2) });
+    assert(r.checked(r2) == 2);
+}

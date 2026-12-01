@@ -1,0 +1,8 @@
+[options]
+error = ["T0012"]
+spec = ["spec.types.generics.row-binders.legality-2"]
+
+[expect]
+status = "typecheck_error"
+code = "T0012"
+contains = 'field `n` of type `Token` does not implement `Copy`'

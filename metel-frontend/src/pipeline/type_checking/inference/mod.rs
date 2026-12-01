@@ -1021,6 +1021,14 @@ pub(super) fn collect_fun_type_var_bounds(
     fun: &FunDecl,
     generic_map: &HashMap<String, TypeVar>,
 ) -> HashMap<TypeVar, Vec<GenericBound>> {
+    collect_fun_type_var_bounds_in_scope(fun, &[], generic_map)
+}
+
+pub(super) fn collect_fun_type_var_bounds_in_scope(
+    fun: &FunDecl,
+    enclosing_generics: &[GenericParam],
+    generic_map: &HashMap<String, TypeVar>,
+) -> HashMap<TypeVar, Vec<GenericBound>> {
     let mut map: HashMap<TypeVar, Vec<GenericBound>> = HashMap::new();
     for gp in &fun.generics {
         if let Some(&tv) = generic_map.get(&gp.name) {
@@ -1043,6 +1051,7 @@ pub(super) fn collect_fun_type_var_bounds(
         }
     }
     if let Some(wc) = &fun.where_clause {
+        let generics = SignatureGenerics::new(fun, enclosing_generics);
         // RFC-0121 §2: `where R = { token: Token, ..Rest }` subsumes the bound
         // `R: { token: Token, .. }` -- the row variable's own type var carries
         // it, so a `Session<..R>` parameter's row is checked at the call site
@@ -1071,7 +1080,7 @@ pub(super) fn collect_fun_type_var_bounds(
         // open-row parameter's tail (and a decomposition remainder) attaches through
         // `field_wise_bounds` instead and is skipped here.
         for (index, constraint) in wc.field_wise.iter().enumerate() {
-            if !field_wise_names_nominal_row_arg(fun, index) {
+            if !field_wise_names_nominal_row_arg(fun, generics, index) {
                 continue;
             }
             let Some(&tv) = generic_map.get(constraint.var.as_str()) else {
@@ -1191,10 +1200,10 @@ pub(super) fn collect_fun_type_var_record_kinds(
 /// existing structural row-bound checking (`check_fun_call_bounds` /
 /// `check_type_satisfies_bounds`, `construction/calls.rs`) entirely
 /// unchanged, rather than teaching unification a new row-shaped `InferType`.
-/// The row variable's own name (`R`, if named; `..` alone needs none) is
-/// validated against the function's declared `row`-kinded generic params,
-/// but carries no value of its own yet -- `R` is not usable in a `where`
-/// equation or elsewhere in the signature until a later installment.
+/// A named tail must resolve to a row parameter in the signature's generic
+/// scope, including the enclosing extend block for a method. The connection
+/// between the fresh whole-parameter type and the named tail is retained in
+/// the scheme's row remainders.
 ///
 /// Returns, per open-record parameter (keyed by its index into `fun.params`),
 /// the fresh `TypeVar` standing in for that parameter's whole type, plus the
@@ -1225,17 +1234,42 @@ pub(super) fn collect_open_record_param_vars(
     fun: &FunDecl,
     ctx: &mut InferContext,
 ) -> Result<OpenRecordParamVars, MetelError> {
-    collect_open_record_param_vars_with(fun, || ctx.fresh_type_var_raw())
+    collect_open_record_param_vars_with(fun, &[], || ctx.fresh_type_var_raw())
+}
+
+#[derive(Clone, Copy)]
+struct SignatureGenerics<'a> {
+    local: &'a [GenericParam],
+    enclosing: &'a [GenericParam],
+}
+
+impl<'a> SignatureGenerics<'a> {
+    fn new(fun: &'a FunDecl, enclosing: &'a [GenericParam]) -> Self {
+        Self {
+            local: &fun.generics,
+            enclosing,
+        }
+    }
+
+    fn get(self, name: &str) -> Option<&'a GenericParam> {
+        self.local
+            .iter()
+            .chain(self.enclosing)
+            .find(|g| g.name == name)
+    }
 }
 
 /// The entries of the row bounds written on the generic parameter a row tail names.
-fn declared_row_bound_fields(tail: &RowTail, generics: &[GenericParam]) -> Vec<RowConstraintField> {
+fn declared_row_bound_fields(
+    tail: &RowTail,
+    generics: SignatureGenerics<'_>,
+) -> Vec<RowConstraintField> {
     let Some(name) = &tail.var else {
         return Vec::new();
     };
     generics
-        .iter()
-        .filter(|g| &g.name == name)
+        .get(name)
+        .into_iter()
         .flat_map(|g| g.bounds.iter())
         .filter(|bound| bound.polarity == crate::data::ast::Polarity::Positive)
         .filter_map(|bound| match &bound.head {
@@ -1250,11 +1284,11 @@ fn declared_row_bound_fields(tail: &RowTail, generics: &[GenericParam]) -> Vec<R
         .collect()
 }
 
-fn check_row_var(tail: &RowTail, generics: &[GenericParam]) -> Result<(), MetelError> {
+fn check_row_var(tail: &RowTail, generics: SignatureGenerics<'_>) -> Result<(), MetelError> {
     let Some(name) = &tail.var else {
         return Ok(());
     };
-    match generics.iter().find(|g| &g.name == name) {
+    match generics.get(name) {
         None => Err(MetelError::type_error(
             TypeErrorCode::T0003,
             format!(
@@ -1283,7 +1317,7 @@ fn check_row_var(tail: &RowTail, generics: &[GenericParam]) -> Result<(), MetelE
 fn resolve_decomposed_fields(
     tail: &RowTail,
     where_clause: Option<&WhereClause>,
-    generics: &[GenericParam],
+    generics: SignatureGenerics<'_>,
 ) -> Result<Vec<(String, TypeExpr)>, MetelError> {
     let (Some(name), Some(where_clause)) = (&tail.var, where_clause) else {
         return Ok(vec![]);
@@ -1360,7 +1394,11 @@ fn field_wise_bounds(
 /// generic that appears as the row argument of a nominal type in a parameter or the
 /// return type (`Packet<..R>`), the shape that has a row to walk without being an
 /// open-row parameter's tail (metel-core#1444).
-fn field_wise_names_nominal_row_arg(fun: &FunDecl, index: usize) -> bool {
+fn field_wise_names_nominal_row_arg(
+    fun: &FunDecl,
+    generics: SignatureGenerics<'_>,
+    index: usize,
+) -> bool {
     let Some(constraint) = fun
         .where_clause
         .as_ref()
@@ -1368,11 +1406,7 @@ fn field_wise_names_nominal_row_arg(fun: &FunDecl, index: usize) -> bool {
     else {
         return false;
     };
-    if !fun
-        .generics
-        .iter()
-        .any(|g| g.is_row && g.name == constraint.var)
-    {
+    if !generics.get(&constraint.var).is_some_and(|g| g.is_row) {
         return false;
     }
     fun.params
@@ -1420,7 +1454,11 @@ fn type_names_row_arg(ty: &TypeExpr, var: &str) -> bool {
 
 /// Every `where ..R: ..` must name the row tail of some open-row parameter (or
 /// a decomposition's remainder), or a row generic used as a nominal type's row argument.
-fn check_field_wise_consumed(fun: &FunDecl, consumed: &[usize]) -> Result<(), MetelError> {
+fn check_field_wise_consumed(
+    fun: &FunDecl,
+    generics: SignatureGenerics<'_>,
+    consumed: &[usize],
+) -> Result<(), MetelError> {
     let Some(where_clause) = &fun.where_clause else {
         return Ok(());
     };
@@ -1431,9 +1469,9 @@ fn check_field_wise_consumed(fun: &FunDecl, consumed: &[usize]) -> Result<(), Me
                 span: constraint.span.clone(),
                 bare: false,
             },
-            &fun.generics,
+            generics,
         )?;
-        if !consumed.contains(&index) && !field_wise_names_nominal_row_arg(fun, index) {
+        if !consumed.contains(&index) && !field_wise_names_nominal_row_arg(fun, generics, index) {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0012,
                 format!(
@@ -1454,8 +1492,10 @@ fn check_field_wise_consumed(fun: &FunDecl, consumed: &[usize]) -> Result<(), Me
 /// identically to the inference pass.
 pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
     fun: &FunDecl,
+    enclosing_generics: &[GenericParam],
     mut fresh_type_var: impl FnMut() -> TypeVar,
 ) -> Result<OpenRecordParamVars, MetelError> {
+    let generics = SignatureGenerics::new(fun, enclosing_generics);
     let mut param_vars = HashMap::new();
     let mut bounds = HashMap::new();
     let mut record_kinds = HashMap::new();
@@ -1466,9 +1506,8 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             continue;
         };
         if let Some((fields, tail)) = open_record_row_tail(annotation) {
-            check_row_var(tail, &fun.generics)?;
-            let decomposed =
-                resolve_decomposed_fields(tail, fun.where_clause.as_ref(), &fun.generics)?;
+            check_row_var(tail, generics)?;
+            let decomposed = resolve_decomposed_fields(tail, fun.where_clause.as_ref(), generics)?;
             let tv = fresh_type_var();
             let mut row = RowConstraint {
                 fields: fields
@@ -1485,7 +1524,7 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             };
             // The tail's own row bound (`record R: { .price: i64, .. }`) names fields the parameter
             // `{ ..R }` has too, so reading or replacing one through the parameter is allowed (RFC-0191).
-            for declared in declared_row_bound_fields(tail, &fun.generics) {
+            for declared in declared_row_bound_fields(tail, generics) {
                 if !row.fields.iter().any(|f| f.label == declared.label) {
                     row.fields.push(declared);
                 }
@@ -1505,13 +1544,12 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             path, fields, tail, ..
         } = annotation
         {
-            check_row_var(tail, &fun.generics)?;
+            check_row_var(tail, generics)?;
             // A `where R = { label: T, .. }` equation on this tail names fields the
             // residual must also carry, exactly as for a record tail above: fold
             // them in so they are required at the call and count as kept by the
             // width-subtyping check.
-            let decomposed =
-                resolve_decomposed_fields(tail, fun.where_clause.as_ref(), &fun.generics)?;
+            let decomposed = resolve_decomposed_fields(tail, fun.where_clause.as_ref(), generics)?;
             let tv = fresh_type_var();
             let row = RowConstraint {
                 fields: fields
@@ -1546,7 +1584,7 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             param_vars.insert(i, tv);
         }
     }
-    check_field_wise_consumed(fun, &consumed_field_wise)?;
+    check_field_wise_consumed(fun, generics, &consumed_field_wise)?;
     Ok((
         param_vars,
         bounds,
@@ -1565,6 +1603,34 @@ pub(super) fn open_record_row_tail(
         TypeExpr::OpenRecord(fields, tail) => Some((fields, tail)),
         TypeExpr::Reference(inner) | TypeExpr::MutReference(inner) => open_record_row_tail(inner),
         _ => None,
+    }
+}
+
+/// A named tail binds the same row whether the parameter owns or borrows it.
+pub(super) fn open_record_param_remainders<'a>(
+    fun: &'a FunDecl,
+    param_vars: &'a HashMap<usize, TypeVar>,
+    generic_map: &'a HashMap<String, TypeVar>,
+) -> impl Iterator<Item = (TypeVar, (TypeVar, Vec<String>))> + 'a {
+    param_vars.iter().filter_map(|(&index, &source)| {
+        let (fields, tail) = open_record_row_tail(fun.params[index].type_ann.as_ref()?)?;
+        let &remainder = generic_map.get(tail.var.as_ref()?)?;
+        Some((
+            remainder,
+            (
+                source,
+                fields.iter().map(|(label, _)| label.clone()).collect(),
+            ),
+        ))
+    })
+}
+
+/// Only an owned parameter with explicit labels can forget fields at the call boundary.
+pub(super) fn open_record_param_narrows(ann: Option<&TypeExpr>) -> bool {
+    match ann {
+        Some(TypeExpr::OpenRecord(fields, _)) => !fields.is_empty(),
+        Some(TypeExpr::OpenRecordProjection { fields, .. }) => !fields.is_empty(),
+        _ => false,
     }
 }
 

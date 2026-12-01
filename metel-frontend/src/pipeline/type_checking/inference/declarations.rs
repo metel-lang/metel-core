@@ -5,11 +5,13 @@ use super::{
     TypeErrorCode, TypeExpr, TypeVar, ann_to_infer, aspect_impl_method_signature_matches,
     build_assoc_projection_map, check_copy_impl_eligibility, closed_nominal_target,
     collect_fun_assoc_eq_constraints, collect_fun_row_exclusions, collect_fun_type_var_bounds,
-    collect_fun_type_var_record_kinds, collect_negative_fun_type_var_bounds,
-    collect_open_record_param_vars, constrain_at_declared_boundary, dyn_array_elem_ann, free_vars,
-    fun_generic_map, generalize, infer_block, infer_dyn_array_literal, infer_expr, infer_stmt,
-    infer_type_to_type, native_fun_ty, open_record_param_type, primitive_type_from_name,
-    type_expr_to_infer_with_assoc_ctx, type_expr_to_infer_with_ctx,
+    collect_fun_type_var_bounds_in_scope, collect_fun_type_var_record_kinds,
+    collect_negative_fun_type_var_bounds, collect_open_record_param_vars,
+    collect_open_record_param_vars_with, constrain_at_declared_boundary, dyn_array_elem_ann,
+    free_vars, fun_generic_map, generalize, infer_block, infer_dyn_array_literal, infer_expr,
+    infer_stmt, infer_type_to_type, native_fun_ty, open_record_param_narrows,
+    open_record_param_remainders, open_record_param_type, open_record_row_tail,
+    primitive_type_from_name, type_expr_to_infer_with_assoc_ctx, type_expr_to_infer_with_ctx,
     type_expr_to_infer_with_generics, type_expr_to_infer_with_generics_and_self,
     type_expr_to_infer_with_self, type_to_infer,
 };
@@ -1074,12 +1076,7 @@ pub(super) fn infer_fun_decl(
         fun.name.clone(),
         open_record_param_vars
             .iter()
-            .filter(|(index, _)| {
-                !matches!(
-                    &fun.params[**index].type_ann,
-                    Some(TypeExpr::Reference(_) | TypeExpr::MutReference(_))
-                ) && !param_names_no_fields(fun.params[**index].type_ann.as_ref())
-            })
+            .filter(|(index, _)| open_record_param_narrows(fun.params[**index].type_ann.as_ref()))
             .map(|(_, var)| *var)
             .collect(),
     );
@@ -1217,10 +1214,11 @@ pub(super) fn infer_fun_decl(
     // decomposition so row facts on `R` (including `!{label}` and `where`
     // equations) remain available when the parameter value itself is spread
     // or destructured.
-    for (param, param_ty) in fun.params.iter().zip(&param_types) {
-        let (Some(TypeExpr::OpenRecord(fields, tail)), InferType::Var(source)) =
-            (&param.type_ann, param_ty)
-        else {
+    for (index, param) in fun.params.iter().enumerate() {
+        let (Some((fields, tail)), Some(&source)) = (
+            param.type_ann.as_ref().and_then(open_record_row_tail),
+            open_record_param_vars.get(&index),
+        ) else {
             continue;
         };
         let tail_var = tail
@@ -1236,7 +1234,7 @@ pub(super) fn infer_fun_decl(
                 )
             })
             .collect();
-        row_decompositions.insert(*source, (fields, tail_var));
+        row_decompositions.insert(source, (fields, tail_var));
     }
 
     // RFC-0037: return-position `impl Aspect`. When the return-type annotation
@@ -1582,19 +1580,18 @@ pub(super) fn infer_fun_decl(
             map.entry(rest).or_default().push(source);
             map
         });
-    for (index, &source) in &open_record_param_vars {
-        if let Some(TypeExpr::OpenRecord(fields, tail)) = &fun.params[*index].type_ann
-            && let Some(&remainder) = tail.var.as_ref().and_then(|name| generic_map.get(name))
-            && let (InferType::Var(source), InferType::Var(remainder)) = (
-                partial_subst.apply(&InferType::Var(source)),
-                partial_subst.apply(&InferType::Var(remainder)),
-            )
-            && source != remainder
+    for (remainder, (source, labels)) in
+        open_record_param_remainders(fun, &open_record_param_vars, &generic_map)
+    {
+        if let (InferType::Var(source), InferType::Var(remainder)) = (
+            partial_subst.apply(&InferType::Var(source)),
+            partial_subst.apply(&InferType::Var(remainder)),
+        ) && source != remainder
         {
-            row_remainders.entry(remainder).or_default().push((
-                source,
-                fields.iter().map(|(label, _)| label.clone()).collect(),
-            ));
+            row_remainders
+                .entry(remainder)
+                .or_default()
+                .push((source, labels));
         }
     }
     // A generic call inside this body may have imposed the same equation without
@@ -1618,12 +1615,7 @@ pub(super) fn infer_fun_decl(
     }
     let open_row_params: HashSet<TypeVar> = open_record_param_vars
         .iter()
-        .filter(|(index, _)| {
-            !matches!(
-                fun.params[**index].type_ann,
-                Some(TypeExpr::Reference(_) | TypeExpr::MutReference(_))
-            ) && !param_names_no_fields(fun.params[**index].type_ann.as_ref())
-        })
+        .filter(|(index, _)| open_record_param_narrows(fun.params[**index].type_ann.as_ref()))
         .filter_map(
             |(_, orig_tv)| match partial_subst.apply(&InferType::Var(*orig_tv)) {
                 InferType::Var(final_tv) => Some(final_tv),
@@ -1864,7 +1856,7 @@ pub(super) fn infer_impl_method(
     // and kind travel on the method's *scheme* (methods have no name-keyed
     // registry tables) so the call site's `check_scheme_bounds` sees them.
     let (open_param_vars, open_bounds, open_record_kinds, _open_projection_tails) =
-        collect_open_record_param_vars(method, ctx)?;
+        collect_open_record_param_vars_with(method, &ib.generics, || ctx.fresh_type_var_raw())?;
     let mut method_own_tvars: Vec<TypeVar> = method
         .generics
         .iter()
@@ -1874,8 +1866,6 @@ pub(super) fn infer_impl_method(
     // Captured at the same point, for the same reason: `generic_map` is later
     // moved into `ctx.swap_type_params`, so the method's own bounds (used
     // below to attach to the call-site-checked scheme) must be collected now.
-    let mut method_own_bounds = collect_fun_type_var_bounds(method, &generic_map);
-    method_own_bounds.extend(open_bounds.clone());
     let method_own_neg_bounds = collect_negative_fun_type_var_bounds(method, &generic_map);
     let mut method_own_record_kinds = collect_fun_type_var_record_kinds(method, &generic_map);
     ctx.track_anonymous_rows(open_record_kinds.keys().copied());
@@ -1884,10 +1874,7 @@ pub(super) fn infer_impl_method(
     // Seed with the target struct/enum's generic params so that type annotations
     // referencing e.g. `T` in `impl SortedList<T>` resolve to TypeVars and
     // aspect methods on bounded params are available in the body.
-    let mut struct_bounds: HashMap<TypeVar, Vec<GenericBound>> = HashMap::new();
-    // The open-row parameter's row bound must be visible while inferring the
-    // body, so field access on it (`p.x`) resolves through the row bound.
-    struct_bounds.extend(open_bounds);
+    let mut struct_bounds = open_bounds.clone();
     // Ordered TypeVars for the struct's generic params (same order as struct type args).
     let mut struct_tvars_ordered: Vec<TypeVar> = Vec::new();
     if let Some(names) = ctx.struct_generic_names_for(target_name).cloned() {
@@ -2118,9 +2105,15 @@ pub(super) fn infer_impl_method(
     // the top of this function), so `collect_fun_type_var_bounds` -- the
     // same helper `infer_fun_decl` uses for free functions -- picks them up
     // correctly by name; merge them in the same union fashion as above.
-    for (tv, bounds) in collect_fun_type_var_bounds(method, &generic_map) {
-        struct_bounds.entry(tv).or_default().extend(bounds);
+    let mut method_own_bounds =
+        collect_fun_type_var_bounds_in_scope(method, &ib.generics, &generic_map);
+    for (&tv, bounds) in &method_own_bounds {
+        struct_bounds
+            .entry(tv)
+            .or_default()
+            .extend(bounds.iter().cloned());
     }
+    method_own_bounds.extend(open_bounds);
 
     // Include struct TypeVars in self type so call-site unification resolves correctly.
     // For a primitive target (`impl Display for i64`) the self type must be the
@@ -2283,8 +2276,8 @@ pub(super) fn infer_impl_method(
         .map(|(i, p)| {
             if p.name == "self" {
                 Ok(self_ty.clone())
-            } else if let Some(&tv) = open_param_vars.get(&i) {
-                Ok(InferType::Var(tv))
+            } else if let (Some(ann), Some(&tv)) = (&p.type_ann, open_param_vars.get(&i)) {
+                Ok(open_record_param_type(ann, tv))
             } else if let Some(ann) = &p.type_ann {
                 te_to_infer(ann, ctx).map(|ty| {
                     freshen_anonymous_row_args_with_vars(&ty, ctx, &mut anonymous_row_vars)
@@ -2357,10 +2350,11 @@ pub(super) fn infer_impl_method(
             .collect::<Result<Vec<_>, _>>()?;
         row_decompositions.insert(source, (fields, tail));
     }
-    for (param, param_ty) in method.params.iter().zip(&param_types) {
-        let (Some(TypeExpr::OpenRecord(fields, tail)), InferType::Var(source)) =
-            (&param.type_ann, param_ty)
-        else {
+    for (index, param) in method.params.iter().enumerate() {
+        let (Some((fields, tail)), Some(&source)) = (
+            param.type_ann.as_ref().and_then(open_record_row_tail),
+            open_param_vars.get(&index),
+        ) else {
             continue;
         };
         let tail = tail
@@ -2373,11 +2367,11 @@ pub(super) fn infer_impl_method(
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(tail) = tail {
             impl_row_remainders.entry(tail).or_default().push((
-                *source,
+                source,
                 fields.iter().map(|(label, _)| label.clone()).collect(),
             ));
         }
-        row_decompositions.insert(*source, (fields, tail));
+        row_decompositions.insert(source, (fields, tail));
     }
     let mut method_row_exclusions = collect_fun_row_exclusions(method, &generic_map);
     for equation in ib
@@ -2721,8 +2715,7 @@ pub(super) fn infer_impl_method(
         let open_row_vars: std::collections::HashSet<TypeVar> = open_param_vars
             .iter()
             .filter(|(index, _)| {
-                !matches!(&method.params[**index].type_ann,
-                Some(TypeExpr::OpenRecord(fields, _)) if fields.is_empty())
+                open_record_param_narrows(method.params[**index].type_ann.as_ref())
             })
             .map(|(_, tv)| match partial_subst.apply(&InferType::Var(*tv)) {
                 InferType::Var(v) => v,
@@ -3227,20 +3220,6 @@ fn freshen_anonymous_row_args_with_vars(
         )),
         other => other.clone(),
     }
-}
-
-/// A by-value open-row parameter that names no fields of its own (`{ ..R }`, `Handle.{ ..R }`)
-/// forgets nothing: its tail absorbs the whole argument, so the RFC-0121 section 4 forget rule
-/// does not apply to it (metel-core#1460 -- the struct-residual form was missing from this
-/// exemption).
-fn param_names_no_fields(ann: Option<&TypeExpr>) -> bool {
-    matches!(
-        ann,
-        Some(TypeExpr::OpenRecord(fields, _)) if fields.is_empty()
-    ) || matches!(
-        ann,
-        Some(TypeExpr::OpenRecordProjection { fields, .. }) if fields.is_empty()
-    )
 }
 
 /// A closure bound with no annotation has no expected function type to take `once` or `var` from,
