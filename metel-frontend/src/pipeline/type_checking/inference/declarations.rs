@@ -1043,6 +1043,13 @@ pub(super) fn infer_fun_decl(
         open_record_record_kinds,
         open_record_projection_tail_constraints,
     ) = collect_open_record_param_vars(fun, ctx)?;
+    ctx.track_anonymous_rows(
+        fun.generics
+            .iter()
+            .filter(|generic| generic.row_binder)
+            .filter_map(|generic| generic_map.get(&generic.name).copied())
+            .chain(open_record_record_kinds.keys().copied()),
+    );
     // These branded projection fields constrain only the body receiver's
     // abstract shape. Keep a copy for the definition artifact; adding them to
     // the caller-visible scheme would turn the nominal width check into a
@@ -1871,6 +1878,7 @@ pub(super) fn infer_impl_method(
     method_own_bounds.extend(open_bounds.clone());
     let method_own_neg_bounds = collect_negative_fun_type_var_bounds(method, &generic_map);
     let mut method_own_record_kinds = collect_fun_type_var_record_kinds(method, &generic_map);
+    ctx.track_anonymous_rows(open_record_kinds.keys().copied());
     method_own_record_kinds.extend(open_record_kinds);
 
     // Seed with the target struct/enum's generic params so that type annotations
@@ -2399,6 +2407,12 @@ pub(super) fn infer_impl_method(
             definition_generics.push(generic.clone());
         }
     }
+    ctx.track_anonymous_rows(
+        definition_generics
+            .iter()
+            .filter(|generic| generic.row_binder)
+            .filter_map(|generic| generic_map.get(&generic.name).copied()),
+    );
     let rigidity_tracking_checkpoint = ctx.rigidity_tracking_checkpoint();
     ctx.track_rigidity_parameters(generic_map.values().copied());
     // Native methods have no Metel body; their signature comes entirely from

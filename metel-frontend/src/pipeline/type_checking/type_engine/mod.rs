@@ -1788,11 +1788,18 @@ fn apply_constraint_with_coercion(
     registry: &TypeDefinitionRegistry,
     module: &[String],
     known_names: &HashMap<TypeVar, String>,
+    anonymous_row_vars: &HashSet<TypeVar>,
 ) -> Result<(), MetelError> {
     let lhs = registry.resolve_row_views(module, &subst.apply(&constraint.lhs));
     let rhs = registry.resolve_row_views(module, &subst.apply(&constraint.rhs));
     let attempt = if constraint.found_then_expected {
-        unify_expected(&lhs, &rhs)
+        let is_anonymous_row = |var| {
+            anonymous_row_vars.contains(&var)
+                || anonymous_row_vars
+                    .iter()
+                    .any(|&row| subst.apply(&InferType::Var(row)) == InferType::Var(var))
+        };
+        unify_expected(&lhs, &rhs, &is_anonymous_row)
     } else {
         unify(&lhs, &rhs)
     };
@@ -1916,12 +1923,20 @@ fn apply_constraint_with_coercion(
     Ok(())
 }
 
-fn unify_expected(actual: &InferType, expected: &InferType) -> Result<Substitution, MetelError> {
-    if matches!(expected, InferType::RowView(source) if source.as_ref() == actual) {
+fn unify_expected(
+    actual: &InferType,
+    expected: &InferType,
+    is_anonymous_row: &impl Fn(TypeVar) -> bool,
+) -> Result<Substitution, MetelError> {
+    // Extracting the row of a known anonymous record preserves its type. A generic
+    // type parameter can still carry a nominal brand, even under a structural bound.
+    if let (InferType::Var(var), InferType::RowView(source)) = (actual, expected)
+        && source.as_ref() == actual
+        && is_anonymous_row(*var)
+    {
         return Ok(Substitution::new());
     }
-    // RFC-0151: a closed row is the tuple's generalisation, so its fields are coerced to the expected fields one by
-    // one in the same way (a field of type `R` fills a field expected as `{ ..R }`).
+    // Apply the same rule to the fields of a closed record, including tuples.
     if let (InferType::Record(actual), InferType::Record(expected)) = (actual, expected)
         && actual.len() == expected.len()
         && actual
@@ -1931,7 +1946,11 @@ fn unify_expected(actual: &InferType, expected: &InferType) -> Result<Substituti
     {
         let mut subst = Substitution::new();
         for ((_, actual), (_, expected)) in actual.iter().zip(expected) {
-            let delta = unify_expected(&subst.apply(actual), &subst.apply(expected))?;
+            let delta = unify_expected(
+                &subst.apply(actual),
+                &subst.apply(expected),
+                is_anonymous_row,
+            )?;
             subst = subst.compose(&delta);
         }
         return Ok(subst);
@@ -7650,6 +7669,9 @@ pub struct InferContext {
     /// record. Registered at instantiation, retried at the end of every `solve()`.
     pending_row_remainders: Vec<PendingRowRemainder>,
     pending_row_view_consumes: Vec<(TypeVar, Option<Span>)>,
+    /// Row binders and anonymous open-row parameters use ordinary type variables
+    /// during inference. Keep their row identity through the final body solve.
+    anonymous_row_vars: HashSet<TypeVar>,
     /// Declared parameters whose constraint-induced substitutions need a
     /// definition-site diagnostic span (RFC-0173 D1).  This is independent of
     /// `current_type_params`: the latter is scope-swapped before the final
@@ -7783,6 +7805,7 @@ impl InferContext {
             solved_constraint_count: 0,
             pending_row_remainders: Vec::new(),
             pending_row_view_consumes: Vec::new(),
+            anonymous_row_vars: HashSet::new(),
             rigidity_tracked_vars: Vec::new(),
             rigidity_origins: HashMap::new(),
             solve_stats: SolveStats::default(),
@@ -8129,6 +8152,10 @@ impl InferContext {
     #[must_use]
     pub fn into_registry(self) -> TypeDefinitionRegistry {
         self.registry
+    }
+
+    pub(crate) fn track_anonymous_rows(&mut self, vars: impl IntoIterator<Item = TypeVar>) {
+        self.anonymous_row_vars.extend(vars);
     }
 
     pub fn fresh_type_var_raw(&mut self) -> TypeVar {
@@ -9618,6 +9645,7 @@ impl InferContext {
                 &self.registry,
                 &self.current_module_path,
                 &self.declared_var_names,
+                &self.anonymous_row_vars,
             )?;
             for (var, previous) in before {
                 let touches_current_class = constraint_vars
