@@ -2807,7 +2807,12 @@ fn infer_enum_variant_literal(
             )
         })?
         .clone();
-    let mut remap: HashMap<TypeVar, InferType> = HashMap::new();
+    reserve_past_declared(
+        ctx,
+        &enum_info.type_params,
+        variant.fields.iter().map(|field| &field.ty),
+    );
+    let mut remap = Substitution::new();
     // #266: tag each fresh var with the declared generic parameter it stands
     // in for (e.g. `E<T>`'s `T`), so a diagnostic mentioning this value's type
     // can show `T` instead of an anonymous placeholder. `struct_generic_names_for`
@@ -2825,7 +2830,7 @@ fn infer_enum_variant_literal(
         {
             ctx.tag_declared_var_name(fresh_tv, name.clone());
         }
-        remap.insert(tp, fresh);
+        remap.bind(tp, fresh);
     }
     for (fname, expr) in fields {
         let field = variant
@@ -2848,24 +2853,14 @@ fn infer_enum_variant_literal(
             span,
             "construct",
         )?;
-        let decl_ty = match &field.ty {
-            InferType::Var(v) => remap.get(v).cloned().unwrap_or_else(|| field.ty.clone()),
-            other => other.clone(),
-        };
+        let decl_ty = remap.apply(&field.ty);
         let expr_ty = infer_expr(expr, ctx, fun_generalizations)?;
-        if let (InferType::Var(_), InferType::RowView(source)) = (&expr_ty, &decl_ty) {
-            ctx.add_constraint(
-                source.as_ref().clone(),
-                InferType::RowView(Box::new(expr_ty.clone())),
-                span.clone(),
-            );
-        }
-        ctx.add_expected_constraint(expr_ty, decl_ty, span.clone());
+        constrain_constructor_field(ctx, expr_ty, decl_ty, span);
     }
     let type_args: Vec<InferType> = enum_info
         .type_params
         .iter()
-        .map(|tp| remap[tp].clone())
+        .map(|tp| remap.apply(&InferType::Var(*tp)))
         .collect();
     // metel-core#1137: same reasoning as `infer_struct_literal`'s matching fix
     // -- `enum_name` is written right here in this module's own source.
@@ -3035,15 +3030,8 @@ fn infer_struct_literal(
         )?;
         let decl_ty = apply_remap(&field.ty);
         let expr_ty = infer_expr(expr, ctx, fun_generalizations)?;
-        if let (InferType::Var(_), InferType::RowView(source)) = (&expr_ty, &decl_ty) {
-            ctx.add_constraint(
-                source.as_ref().clone(),
-                InferType::RowView(Box::new(expr_ty.clone())),
-                span.clone(),
-            );
-        }
         ctx.record_definition_value_boundary(expr.span().clone(), expr_ty.clone(), decl_ty.clone());
-        ctx.add_expected_constraint(expr_ty, decl_ty, span.clone());
+        constrain_constructor_field(ctx, expr_ty, decl_ty, span);
     }
     check_all_fields_present(&expected_fields, fields, &struct_name, span)?;
     let type_args: Vec<InferType> = type_params
@@ -3061,6 +3049,25 @@ fn infer_struct_literal(
         type_args,
         crate::data::types::NominalId(Some(type_id)),
     ))
+}
+
+fn constrain_constructor_field(
+    ctx: &mut InferContext,
+    actual: InferType,
+    declared: InferType,
+    span: &Span,
+) {
+    if let (InferType::Var(var), InferType::RowView(source)) = (&actual, &declared) {
+        // An open-row value parameter already denotes the anonymous row. A
+        // variable without that proof must keep an explicit extraction.
+        let row = if ctx.is_anonymous_row_var(*var) {
+            actual.clone()
+        } else {
+            InferType::RowView(Box::new(actual.clone()))
+        };
+        ctx.add_constraint(source.as_ref().clone(), row, span.clone());
+    }
+    ctx.add_expected_constraint(actual, declared, span.clone());
 }
 
 fn contains_dyn_erasure(ty: &InferType) -> bool {
@@ -3394,14 +3401,19 @@ fn infer_enum_variant_pattern(
             )
         })?
         .clone();
-    let mut remap: HashMap<TypeVar, InferType> = HashMap::new();
+    reserve_past_declared(
+        ctx,
+        &enum_info.type_params,
+        variant.fields.iter().map(|field| &field.ty),
+    );
+    let mut remap = Substitution::new();
     for &tp in &enum_info.type_params {
-        remap.insert(tp, ctx.fresh_var());
+        remap.bind(tp, ctx.fresh_var());
     }
     let type_args: Vec<InferType> = enum_info
         .type_params
         .iter()
-        .map(|tp| remap[tp].clone())
+        .map(|tp| remap.apply(&InferType::Var(*tp)))
         .collect();
     ctx.add_constraint(
         scrutinee_ty.clone(),
@@ -3433,11 +3445,7 @@ fn infer_enum_variant_pattern(
             pat_span,
             "pattern-match on",
         )?;
-        let field_ty = match &field.ty {
-            InferType::Var(v) => remap.get(v).cloned().unwrap_or_else(|| field.ty.clone()),
-            other => other.clone(),
-        };
-        ctx.bind_mono(field_name, field_ty, false);
+        ctx.bind_mono(field_name, remap.apply(&field.ty), false);
     }
     Ok(())
 }

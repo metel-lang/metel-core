@@ -570,20 +570,8 @@ fn type_expr_to_infer_in_context(
                  type_expr_to_infer; it is grammar-restricted to fun_decl_param"
             )
         }
-        // RFC-0121 item 2 (metel-core#1310), representation-only slice:
-        // `Session<..R>`. Unlike `OpenRecord`/`OpenRecordProjection`, this
-        // variant is reachable in *any* type-argument position, not just
-        // `fun_decl_param` -- `projections::check` is relied on to reject
-        // every occurrence before inference runs (it walks every
-        // type-bearing annotation program-wide), but this function is
-        // otherwise infallible by signature, so a placeholder rather than a
-        // panic is the safe fallback if that invariant is ever wrong.
-        // RFC-0121 item 2: a row variable passed as a generic argument
-        // (`Session<..R>`) *is* that row-kinded generic's type var -- a row
-        // argument is an ordinary (closed) record type once bound, so
-        // substitution, unification and field resolution need nothing new.
-        // An anonymous `..` (or a name not in scope) stays a placeholder;
-        // `projections::check` rejects both before inference runs.
+        // A bare binder is already a row. A written `..T` instead defers extraction
+        // until T is known. An anonymous `..` stays a placeholder until freshened.
         TypeExpr::RowArg(tail) => generics.and_then(|g| g.var_for_tail(tail)).map_or_else(
             || {
                 InferType::Named(
@@ -592,7 +580,14 @@ fn type_expr_to_infer_in_context(
                     crate::data::types::NominalId::NONE,
                 )
             },
-            |tv| InferType::RowView(Box::new(InferType::Var(tv))),
+            |tv| {
+                let variable = InferType::Var(tv);
+                if tail.bare {
+                    variable
+                } else {
+                    InferType::RowView(Box::new(variable))
+                }
+            },
         ),
     }
 }
