@@ -1,6 +1,6 @@
 //! The colon list and the `derives` clause of a struct or enum declaration (RFC-0207, metel-core#1800).
 //!
-//! The parser turns each entry into the marker impl it stands for, so the impls are checked like any
+//! Clause expansion turns each entry into the marker impl it stands for, so the impls are checked like any
 //! other (obligations of the aspect's super-aspects, `T0015` against a written `extend` of the same
 //! aspect, the `Copy` field rule). What is checked here is the entry itself (`T0003`, `T0046`):
 //! - a colon-list entry is a `declared` aspect with no methods: a user marker is an unchecked promise;
@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use crate::data::ast::{AspectDecl, AspectProperty, ClauseEntry, Decl, DeclClauses, Span};
+use crate::data::ast::{AspectDecl, AspectProperty, Block, ClauseEntry, Decl, DeclClauses, Span};
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::SymbolId;
 use crate::pipeline::name_resolution::name_resolver::ResolvedNames;
@@ -39,7 +39,10 @@ fn facts_of(ad: &AspectDecl) -> AspectFacts {
 }
 
 /// Check the entries of every struct and enum declaration's clauses.
-pub(super) fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
+pub(super) fn check(
+    graph: &NormalizedModuleGraph,
+    local_blocks: &[(&[String], &Block)],
+) -> Result<(), MetelError> {
     let names = &graph.names;
     let mut aspects: HashMap<SymbolId, AspectFacts> = HashMap::new();
     for module in graph.modules() {
@@ -51,15 +54,23 @@ pub(super) fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
             }
         }
     }
-    for module in graph.modules() {
-        for decl in &module.program.decls {
-            let (name, clauses) = match decl {
-                Decl::Struct(sd) => (&sd.name, &sd.clauses),
-                Decl::Enum(ed) => (&ed.name, &ed.clauses),
-                _ => continue,
-            };
-            check_clauses(names, &module.module_path, name, clauses, &aspects)?;
-        }
+    let module_decls = graph.modules().iter().flat_map(|module| {
+        module
+            .program
+            .decls
+            .iter()
+            .map(|decl| (module.module_path.as_slice(), decl))
+    });
+    let local_decls = local_blocks
+        .iter()
+        .flat_map(|&(module, block)| block.stmts.iter().map(move |decl| (module, decl)));
+    for (module, decl) in module_decls.chain(local_decls) {
+        let (name, clauses) = match decl {
+            Decl::Struct(sd) => (&sd.name, &sd.clauses),
+            Decl::Enum(ed) => (&ed.name, &ed.clauses),
+            _ => continue,
+        };
+        check_clauses(names, module, name, clauses, &aspects)?;
     }
     Ok(())
 }

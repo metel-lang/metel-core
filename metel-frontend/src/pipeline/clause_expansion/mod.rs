@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 
+mod bodies;
 mod flows;
 use flows::{Aspects, Kind, Scope, Table};
 
@@ -110,13 +111,7 @@ pub fn expand(graph: &mut ModuleGraph, names: &ResolvedNames) -> Result<(), Mete
     };
     for module in &mut graph.modules {
         let path = module.module_path.clone();
-        expand_decls(
-            &mut module.program.decls,
-            &path,
-            &ctx,
-            &[&module_flows],
-            true,
-        )?;
+        expand_decls(&mut module.program.decls, &path, &ctx, &[&module_flows])?;
     }
     Ok(())
 }
@@ -129,35 +124,17 @@ struct Ctx<'a> {
     flow_aspects: Aspects,
 }
 
-/// Expand a declaration list, and the declaration lists of the function bodies inside it.
-///
-/// `outer` holds the flow tables of the enclosing scopes, the module's first; a function body adds a table
-/// of its own local type declarations (`top` is the module's own list, which the module table covers).
+/// Expand one declaration scope. Enclosing tables precede the current scope's table.
 fn expand_decls(
     decls: &mut Vec<Decl>,
     module: &[String],
     ctx: &Ctx<'_>,
-    outer: &[&Table],
-    top: bool,
+    tables: &[&Table],
 ) -> Result<(), MetelError> {
-    let local;
-    let mut tables: Vec<&Table> = outer.to_vec();
-    if !top {
-        local = flows::local_table(decls, module, outer, ctx.names, &ctx.flow_aspects);
-        tables.push(&local);
-    }
-    let scope = Scope::new(&tables);
+    let scope = Scope::new(tables);
     let mut out: Vec<Decl> = Vec::with_capacity(decls.len());
     for mut decl in std::mem::take(decls) {
-        match &mut decl {
-            Decl::Fun(fun) => expand_decls(&mut fun.body.stmts, module, ctx, &tables, false)?,
-            Decl::Impl(block) => {
-                for method in &mut block.methods {
-                    expand_decls(&mut method.body.stmts, module, ctx, &tables, false)?;
-                }
-            }
-            _ => {}
-        }
+        bodies::expand_nested_bodies(&mut decl, module, ctx, tables)?;
         let impls = match &mut decl {
             Decl::Struct(sd) => {
                 let fields: Vec<TypeExpr> = sd.fields.iter().map(|f| f.type_ann.clone()).collect();
@@ -200,62 +177,7 @@ fn expand_decls(
         out.push(decl);
         out.extend(impls.into_iter().map(Decl::Impl));
     }
-    check_no_negative_copy(&out, module, ctx)?;
     *decls = out;
-    Ok(())
-}
-
-/// RFC-0224 rule 8: a type that derives `Copy` is `Copy` exactly by its flow, so a negative grant of `Copy`
-/// for it (`extend<T: Marker> Token<T>: !Copy;`) is an error at the grant. (A `Drop` impl is rejected by
-/// the `Copy: !Drop` exclusion, `T0015`.)
-fn check_no_negative_copy(
-    decls: &[Decl],
-    module: &[String],
-    ctx: &Ctx<'_>,
-) -> Result<(), MetelError> {
-    let Some(implicit) = ctx
-        .aspects
-        .iter()
-        .find(|(_, a)| a.implicit)
-        .map(|(id, _)| *id)
-    else {
-        return Ok(());
-    };
-    let is_copy = |block: &ImplBlock| {
-        block.aspect_name.as_deref().is_some_and(|name| {
-            super::coherence::resolve_id(ctx.names, module, name) == Some(implicit)
-        })
-    };
-    let target_name = |block: &ImplBlock| match &block.target_type {
-        TypeExpr::Named(name, ..) => Some(name.clone()),
-        _ => None,
-    };
-    let derived: std::collections::HashSet<String> = decls
-        .iter()
-        .filter_map(|d| match d {
-            Decl::Impl(b) if b.from_clause && b.polarity == Polarity::Positive && is_copy(b) => {
-                target_name(b)
-            }
-            _ => None,
-        })
-        .collect();
-    for decl in decls {
-        if let Decl::Impl(block) = decl
-            && !block.from_clause
-            && block.polarity == Polarity::Negative
-            && is_copy(block)
-            && let Some(name) = target_name(block)
-            && derived.contains(&name)
-        {
-            return Err(MetelError::type_error(
-                TypeErrorCode::T0015,
-                format!(
-                    "`{name}` derives `Copy`, so it is `Copy` exactly by its flow: a negative grant `extend {name}: !Copy` is an error (RFC-0224 rule 8)"
-                ),
-                &block.span,
-            ));
-        }
-    }
     Ok(())
 }
 

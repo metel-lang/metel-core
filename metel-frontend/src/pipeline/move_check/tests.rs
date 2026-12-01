@@ -5340,8 +5340,7 @@ fun main() {
 }
 
 #[test]
-#[ignore = "metel-core#2243: a block-local copy struct shadowing a non-Copy one is not Copy"]
-fn a_copy_record_shadowing_a_non_copy_one_is_copied() {
+fn a_copy_struct_shadowing_a_non_copy_one_is_copied() {
     assert_no_violations(
         r#"
 fun main() {

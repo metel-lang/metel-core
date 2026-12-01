@@ -1,0 +1,14 @@
+// metel-core#2243: the inner declaration's Copy clause applies to its own type.
+fun main() {
+    struct P { x: String }
+    let outer := P(x = "s");
+    let moved := outer;
+    if (true) {
+        copy struct P { x: i64 }
+        let inner := P(x = 1);
+        let first := inner;
+        let second := inner;
+        assert(first.x + second.x == 2);
+    }
+    assert(moved.x == "s");
+}
