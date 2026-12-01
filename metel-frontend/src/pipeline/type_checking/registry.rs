@@ -432,7 +432,7 @@ fn embedded_native_fun_scheme(
         }
     };
     let (open_row_param_vars, open_row_bounds, open_row_record_kinds, _tails) =
-        super::inference::collect_open_record_param_vars_with(fun, || type_var_gen.fresh())
+        super::inference::collect_open_record_param_vars_with(fun, &[], || type_var_gen.fresh())
             .unwrap_or_default();
     let params = fun
         .params
@@ -1333,23 +1333,22 @@ fn register_generic_impl_method_schemes(
         // method's own bounds in on a per-method copy; sharing the base maps
         // across methods but not mutating them keeps other methods in the
         // same impl block from seeing a bound that isn't theirs.
-        let open_rows = desugar_method_open_row_params(method, type_var_gen);
-        for (index, &source) in &open_rows.param_vars {
-            if let Some(TypeExpr::OpenRecord(fields, tail)) = &method.params[*index].type_ann
-                && let Some(&remainder) = tail.var.as_ref().and_then(|name| gen_map.get(name))
-            {
-                method_row_remainders.entry(remainder).or_default().push((
-                    source,
-                    fields.iter().map(|(label, _)| label.clone()).collect(),
-                ));
-            }
+        let open_rows = desugar_method_open_row_params(method, &ib.generics, type_var_gen);
+        for (remainder, source) in
+            super::inference::open_record_param_remainders(method, &open_rows.param_vars, &gen_map)
+        {
+            method_row_remainders
+                .entry(remainder)
+                .or_default()
+                .push(source);
         }
         let narrowing_rows = open_rows
             .param_vars
             .iter()
             .filter(|(index, _)| {
-                !matches!(&method.params[**index].type_ann,
-                Some(TypeExpr::OpenRecord(fields, _)) if fields.is_empty())
+                super::inference::open_record_param_narrows(
+                    method.params[**index].type_ann.as_ref(),
+                )
             })
             .map(|(_, var)| *var)
             .collect();
@@ -1361,7 +1360,9 @@ fn register_generic_impl_method_schemes(
                 .or_default()
                 .extend(bounds.iter().cloned());
         }
-        for (tv, bounds) in super::inference::collect_fun_type_var_bounds(method, &gen_map) {
+        for (tv, bounds) in
+            super::inference::collect_fun_type_var_bounds_in_scope(method, &ib.generics, &gen_map)
+        {
             method_by_var.entry(tv).or_default().extend(bounds);
         }
         let mut method_by_neg_var = by_neg_var.clone();
@@ -1389,8 +1390,8 @@ fn register_generic_impl_method_schemes(
             .enumerate()
             .filter(|(_, p)| p.receiver.is_none())
         {
-            if let Some(&tv) = open_rows.param_vars.get(&i) {
-                param_types.push(InferType::Var(tv));
+            if let (Some(ann), Some(&tv)) = (&p.type_ann, open_rows.param_vars.get(&i)) {
+                param_types.push(super::inference::open_record_param_type(ann, tv));
                 continue;
             }
             let ann = p
@@ -1514,14 +1515,22 @@ impl MethodOpenRowParams {
 
 fn desugar_method_open_row_params(
     method: &crate::data::ast::FunDecl,
+    enclosing_generics: &[GenericParam],
     type_var_gen: &mut TypeVarGenerator,
 ) -> MethodOpenRowParams {
     let (mut param_vars, bounds, record_kinds, _tails) =
-        super::inference::collect_open_record_param_vars_with(method, || type_var_gen.fresh())
-            .unwrap_or_default();
-    for (i, p) in method.params.iter().enumerate() {
-        if matches!(p.type_ann, Some(TypeExpr::OpenRecord(..))) && !param_vars.contains_key(&i) {
-            param_vars.insert(i, type_var_gen.fresh());
+        super::inference::collect_open_record_param_vars_with(method, enclosing_generics, || {
+            type_var_gen.fresh()
+        })
+        .unwrap_or_default();
+    for (i, param) in method.params.iter().enumerate() {
+        if param
+            .type_ann
+            .as_ref()
+            .and_then(super::inference::open_record_row_tail)
+            .is_some()
+        {
+            param_vars.entry(i).or_insert_with(|| type_var_gen.fresh());
         }
     }
     let vars = param_vars.values().copied().collect();
@@ -1615,7 +1624,7 @@ fn register_array_impl_method_schemes(
             quantified.push(tv);
             param_names.push(g.name.clone());
         }
-        let open_rows = desugar_method_open_row_params(method, type_var_gen);
+        let open_rows = desugar_method_open_row_params(method, &ib.generics, type_var_gen);
         open_rows.quantify(&mut quantified, &mut param_names);
         let method_by_var = open_rows.merged_bounds(&by_var);
         let mut param_types = vec![self_ty.clone()];
@@ -1625,8 +1634,8 @@ fn register_array_impl_method_schemes(
             .enumerate()
             .filter(|(_, p)| p.receiver.is_none())
         {
-            if let Some(&tv) = open_rows.param_vars.get(&i) {
-                param_types.push(InferType::Var(tv));
+            if let (Some(ann), Some(&tv)) = (&p.type_ann, open_rows.param_vars.get(&i)) {
+                param_types.push(super::inference::open_record_param_type(ann, tv));
                 continue;
             }
             let ann = p

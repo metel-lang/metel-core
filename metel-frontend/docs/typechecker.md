@@ -199,11 +199,13 @@ InferContext {
 **Row decomposition facts:** function and impl-method body scopes install typed
 `where` equations and open-parameter decompositions, together with their negative
 row bounds. A named open-parameter tail is recorded as a remainder derivation
-from the parameter's value type, so it remains available at calls even when the
-body only destructures it. Intermediate rows are quantified with the scheme;
-construction backfills chains independently of quantifier order. Following a
-decomposition must retain its final opaque tail;
-presence-only bounds do not enumerate that tail. The solver tracks row binders
+from the parameter's underlying record type, including through a reference, so
+it remains available at calls even when the body only destructures it. Method
+scheme registration and body inference resolve tail names using the method's
+generic scope and its enclosing `extend` block. The scheme quantifies intermediate
+rows, and construction backfills chains independently of quantifier order.
+Following a decomposition retains its final opaque tail. Presence-only bounds
+leave that tail opaque. The solver tracks row binders
 and anonymous open-row parameters by type-variable identity. At a value boundary
 it can equate a known anonymous record with its own extracted row without
 binding the variable to itself through a projection. An ordinary parameter with
