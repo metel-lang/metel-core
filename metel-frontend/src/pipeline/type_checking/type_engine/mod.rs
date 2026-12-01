@@ -1793,12 +1793,7 @@ fn apply_constraint_with_coercion(
     let lhs = registry.resolve_row_views(module, &subst.apply(&constraint.lhs));
     let rhs = registry.resolve_row_views(module, &subst.apply(&constraint.rhs));
     let attempt = if constraint.found_then_expected {
-        let is_anonymous_row = |var| {
-            anonymous_row_vars.contains(&var)
-                || anonymous_row_vars
-                    .iter()
-                    .any(|&row| subst.apply(&InferType::Var(row)) == InferType::Var(var))
-        };
+        let is_anonymous_row = |var| is_anonymous_row_var(anonymous_row_vars, subst, var);
         unify_expected(&lhs, &rhs, &is_anonymous_row)
     } else {
         unify(&lhs, &rhs)
@@ -1921,6 +1916,13 @@ fn apply_constraint_with_coercion(
         }
     }
     Ok(())
+}
+
+fn is_anonymous_row_var(vars: &HashSet<TypeVar>, subst: &Substitution, var: TypeVar) -> bool {
+    vars.contains(&var)
+        || vars
+            .iter()
+            .any(|&row| subst.apply(&InferType::Var(row)) == InferType::Var(var))
 }
 
 fn unify_expected(
@@ -5934,71 +5936,44 @@ impl TypeDefinitionRegistry {
                 };
                 let pos_bounds = scheme.bounds.get(index).map_or(&[][..], Vec::as_slice);
                 let neg_bounds = scheme.neg_bounds.get(index).map_or(&[][..], Vec::as_slice);
-                let declared_arg = match receiver_arg {
-                    InferType::RowView(source) => source.as_ref(),
-                    other => other,
-                };
-                if let InferType::Var(tv) = declared_arg {
-                    let declared = entailment.bounds.get(tv).map_or(&[][..], Vec::as_slice);
-                    let declared_negative = entailment
-                        .negative_bounds
-                        .get(tv)
-                        .map_or(&[][..], Vec::as_slice);
-                    let positive_entailed = pos_bounds.iter().all(|bound| match bound {
-                        GenericBound::Aspect(aspect) => self.infer_type_satisfies_aspect(
-                            current_module,
-                            receiver_arg,
-                            aspect,
-                            entailment.aspect_assumptions,
-                        ),
-                        GenericBound::Row(required) => declared.iter().any(|candidate| {
-                            matches!(candidate, GenericBound::Row(actual)
-                                if row_bound_entails(actual, required))
-                        }),
-                        // RFC-0173 D6: a field-wise entitlement is forwarded only
-                        // to the same field-wise requirement.  It is not an aspect
-                        // of the row itself, so neither weaker aspect matching nor
-                        // transitive closure is sound here.
-                        GenericBound::AllFields {
-                            aspects,
-                            except,
-                            ..
-                        } => self.all_fields_bound_entailed(
-                            current_module,
-                            aspects,
-                            except,
-                            declared,
-                            entailment,
-                        ),
-                    });
-                    let negative_entailed = neg_bounds.iter().all(|bound| match bound {
-                        GenericBound::Aspect(aspect) => declared_negative.iter().any(
-                            |candidate| matches!(candidate, GenericBound::Aspect(name) if name == aspect),
-                        ),
-                        GenericBound::Row(required) => negative_row_bound_failures(declared_negative, required).is_empty(),
-                        GenericBound::AllFields {
-                            aspects,
-                            except,
-                            ..
-                        } => declared_negative.iter().any(|candidate| {
-                            matches!(candidate, GenericBound::AllFields {
-                                aspects: declared_aspects,
-                                except: declared_except,
-                                ..
-                            } if declared_aspects == aspects && declared_except == except)
-                        }),
-                    });
-                    return positive_entailed && negative_entailed;
-                }
-                let pos_bounds = vec![pos_bounds.to_vec()];
-                let neg_bounds = vec![neg_bounds.to_vec()];
-                self.check_conditional_entry(
-                    current_module,
-                    std::slice::from_ref(receiver_arg),
-                    &pos_bounds,
-                    &neg_bounds,
-                    entailment.aspect_assumptions,
-                )
+                pos_bounds.iter().all(|bound| match bound {
+                    GenericBound::Aspect(aspect) => self.infer_type_satisfies_aspect(
+                        current_module,
+                        receiver_arg,
+                        aspect,
+                        entailment.aspect_assumptions,
+                    ),
+                    GenericBound::Row(row) => self.method_row_condition_holds(
+                        current_module,
+                        receiver_arg,
+                        row,
+                        false,
+                        entailment,
+                    ),
+                    GenericBound::AllFields {
+                        aspects, except, ..
+                    } => self.method_row_fields_hold(
+                        current_module,
+                        receiver_arg,
+                        aspects,
+                        except,
+                        entailment,
+                    ),
+                }) && neg_bounds.iter().all(|bound| match bound {
+                    GenericBound::Row(row) => self.method_row_condition_holds(
+                        current_module,
+                        receiver_arg,
+                        row,
+                        true,
+                        entailment,
+                    ),
+                    _ => self.negative_method_bound_holds(
+                        current_module,
+                        receiver_arg,
+                        bound,
+                        entailment,
+                    ),
+                })
             })
     }
 
@@ -6658,6 +6633,129 @@ impl TypeDefinitionRegistry {
                 .copied()
                 == Some(id)
         })
+    }
+
+    fn negative_method_bound_holds(
+        &self,
+        module: &[String],
+        receiver: &InferType,
+        bound: &GenericBound,
+        entailment: GenericMethodEntailment<'_>,
+    ) -> bool {
+        let source = match receiver {
+            InferType::RowView(source) => source.as_ref(),
+            other => other,
+        };
+        if let InferType::Var(var) = source {
+            return entailment.negative_bounds.get(var).is_some_and(|bounds| {
+                bounds.iter().any(|candidate| match (bound, candidate) {
+                    (GenericBound::Aspect(required), GenericBound::Aspect(actual)) => {
+                        required == actual
+                    }
+                    (
+                        GenericBound::AllFields {
+                            aspects, except, ..
+                        },
+                        GenericBound::AllFields {
+                            aspects: actual_aspects,
+                            except: actual_except,
+                            ..
+                        },
+                    ) => aspects == actual_aspects && except == actual_except,
+                    _ => false,
+                })
+            });
+        }
+        bound.aspect_name().is_none_or(|aspect| {
+            !self.infer_type_satisfies_aspect(
+                module,
+                receiver,
+                aspect,
+                entailment.aspect_assumptions,
+            )
+        })
+    }
+
+    /// Check a method's shape condition against fixed fields and the remaining
+    /// symbolic tail. A fixed label occurs only in the prefix of a well-formed extension.
+    fn method_row_condition_holds(
+        &self,
+        module: &[String],
+        receiver: &InferType,
+        required: &RowConstraint,
+        forbidden: bool,
+        entailment: GenericMethodEntailment<'_>,
+    ) -> bool {
+        if required.fields.is_empty() && (required.open || forbidden) {
+            return true;
+        }
+        let source = match receiver {
+            InferType::RowView(source) => source.as_ref(),
+            other => other,
+        };
+        match source {
+            InferType::Var(var) if forbidden => {
+                let bounds = entailment.negative_bounds.get(var).map_or(&[][..], Vec::as_slice);
+                negative_row_bound_failures(bounds, required).is_empty()
+            }
+            InferType::Var(var) => entailment.bounds.get(var).is_some_and(|bounds| {
+                bounds.iter().any(|bound| matches!(bound, GenericBound::Row(row) if row_bound_entails(row, required)))
+            }),
+            InferType::RowExtend { fields, tail } => {
+                let (prefix, rest) = required.fields.iter().cloned().partition(|field| {
+                    fields.iter().any(|(label, _)| &field.label == label)
+                });
+                self.row_condition_holds(
+                    module,
+                    &InferType::Record(fields.clone()),
+                    &RowConstraint { fields: prefix, ..required.clone() },
+                    forbidden,
+                ) && self.method_row_condition_holds(
+                    module,
+                    tail,
+                    &RowConstraint { fields: rest, ..required.clone() },
+                    forbidden,
+                    entailment,
+                )
+            }
+            _ => self.row_condition_holds(module, receiver, required, forbidden),
+        }
+    }
+
+    fn method_row_fields_hold(
+        &self,
+        module: &[String],
+        row: &InferType,
+        aspects: &[String],
+        except: &[String],
+        entailment: GenericMethodEntailment<'_>,
+    ) -> bool {
+        match row {
+            InferType::RowView(source) => {
+                self.method_row_fields_hold(module, source, aspects, except, entailment)
+            }
+            InferType::RowExtend { fields, tail } => {
+                fields
+                    .iter()
+                    .filter(|(label, _)| !except.contains(label))
+                    .all(|(_, ty)| {
+                        aspects.iter().all(|aspect| {
+                            self.infer_type_satisfies_aspect(
+                                module,
+                                ty,
+                                aspect,
+                                entailment.aspect_assumptions,
+                            )
+                        })
+                    })
+                    && self.method_row_fields_hold(module, tail, aspects, except, entailment)
+            }
+            InferType::Var(var) => {
+                let bounds = entailment.bounds.get(var).map_or(&[][..], Vec::as_slice);
+                self.all_fields_bound_entailed(module, aspects, except, bounds, entailment)
+            }
+            _ => self.all_fields_hold(module, row, aspects, except, entailment.aspect_assumptions),
+        }
     }
 
     /// A record-target impl's field-wise requirement on the whole receiver can
@@ -8152,6 +8250,10 @@ impl InferContext {
     #[must_use]
     pub fn into_registry(self) -> TypeDefinitionRegistry {
         self.registry
+    }
+
+    pub(crate) fn is_anonymous_row_var(&self, var: TypeVar) -> bool {
+        is_anonymous_row_var(&self.anonymous_row_vars, &self.cached_subst, var)
     }
 
     pub(crate) fn track_anonymous_rows(&mut self, vars: impl IntoIterator<Item = TypeVar>) {

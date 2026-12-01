@@ -1596,15 +1596,14 @@ fn infer_expr_inner(
             // row/all-fields bounds entail the selected impl's requirements.
             // A concrete record continues through `infer_record_method_call`
             // above, where its actual fields are checked directly.
-            if let InferType::Var(receiver_tv) = &peeled_recv {
+            let is_symbolic_record = match &peeled_recv {
+                InferType::RowView(_) | InferType::RowExtend { .. } => true,
+                InferType::Var(var) => ctx.is_anonymous_row_var(*var),
+                _ => false,
+            };
+            if is_symbolic_record {
                 let record_candidates = ctx.registry().record_method_scheme_variants_for(method);
-                if !record_candidates.is_empty()
-                    && ctx.bounds_for_type_var(*receiver_tv).is_some_and(|bounds| {
-                        bounds.iter().any(|bound| {
-                            matches!(bound, GenericBound::Row(_) | GenericBound::AllFields { .. })
-                        })
-                    })
-                {
+                if !record_candidates.is_empty() {
                     let assumptions = ctx.current_aspect_assumptions();
                     let (positive_bounds, negative_bounds) = ctx.resolved_method_bounds();
                     let Some(candidate) =

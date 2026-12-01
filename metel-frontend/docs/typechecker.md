@@ -455,9 +455,11 @@ Definition retention is independent of caller polymorphism: a declared generic
 used only inside the method body still retains its binder and bounds.
 Record-target aspect methods are inferred at definition time through a separate
 definition-local `Self` parameter; this does not replace their call-site schemes
-or runtime dispatch. The receiver's nominal identity is distinct from its field
-row, even for a pure-tail target. Field-wise `Copy` evidence is not a nominal
-`Copy` grant, and a method-owned parameter may shadow an impl row name.
+or runtime dispatch. `Self` in a record-target impl is an anonymous record.
+Method selection for symbolic anonymous records checks the fixed fields and tail
+bounds together. A structural bound on an ordinary type parameter grants field
+access and leaves method selection to the parameter's aspect bounds. A
+method-owned parameter may shadow an impl row name.
 Shadowed impl names are alpha-renamed only in definition-local enclosing facts;
 the source method and runtime/call schemes are not rewritten. Selected structural
 call contracts retain the candidate's declaring aspect identity and receiver
