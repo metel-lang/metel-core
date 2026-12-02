@@ -160,7 +160,9 @@ pub(super) fn construct_call(
     span: &Span,
     expected_ty: Option<&Type>,
     ctx: &mut ConstructCtx,
+    input_first: bool,
 ) -> Result<TypedExpr, MetelError> {
+    let order = crate::data::typed_ast::CallOrder::from_input_first(input_first);
     // RFC-0100 (metel-core#2199/#2201): a call that constructs a struct or a variant is typed as
     // the brace literal it is equivalent to. The unified namespace (metel-core#2198) guarantees a
     // name is never both a type and a function, so no argument-shape heuristic participates.
@@ -221,6 +223,7 @@ pub(super) fn construct_call(
                     callee.span().clone(),
                 );
                 let call = TypedExpr::Call {
+                    order,
                     callee: Box::new(typed_callee),
                     args: typed_args,
                     ty: entry.ret.clone(),
@@ -729,6 +732,7 @@ pub(super) fn construct_call(
                 ));
             }
             Ok(TypedExpr::Call {
+                order,
                 callee: Box::new(typed_callee),
                 args: typed_args,
                 ty: *ret.clone(),

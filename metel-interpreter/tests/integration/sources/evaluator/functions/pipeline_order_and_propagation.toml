@@ -1,0 +1,3 @@
+[options]
+move_check = true
+spec = ["spec.expressions.pipelines.dynamics-1", "spec.expressions.pipelines.dynamics-2"]

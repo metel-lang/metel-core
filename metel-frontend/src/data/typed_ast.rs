@@ -391,6 +391,46 @@ pub enum TypedPlace {
 
 /// Mirrors `ast::Expr` but every variant includes a `Type` field.
 /// This is the central type: after type inference, every expression is annotated with its type.
+/// Calls store arguments in parameter order. A pipeline evaluates its first
+/// argument before its callee and may evaluate keyword arguments out of slot order.
+#[derive(Debug, Clone)]
+pub enum CallOrder {
+    CalleeFirst,
+    /// Optional permutation from written argument order to parameter positions.
+    /// Both orders start with the pipeline input at index zero.
+    Pipeline(Option<Vec<usize>>),
+}
+
+impl CallOrder {
+    #[must_use]
+    pub fn from_input_first(input_first: bool) -> Self {
+        if input_first {
+            Self::Pipeline(None)
+        } else {
+            Self::CalleeFirst
+        }
+    }
+
+    #[must_use]
+    pub fn input_first(&self) -> bool {
+        matches!(self, Self::Pipeline(_))
+    }
+
+    pub fn remaining_indices(&self, len: usize) -> impl Iterator<Item = usize> + '_ {
+        let start = usize::from(self.input_first());
+        let order = match self {
+            Self::Pipeline(Some(order)) => &order[start..],
+            _ => &[],
+        };
+        let natural = if order.is_empty() {
+            start..len
+        } else {
+            len..len
+        };
+        order.iter().copied().chain(natural)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypedExpr {
     Literal(Literal, Type, Span),
@@ -452,6 +492,7 @@ pub enum TypedExpr {
     },
     Call {
         callee: Box<TypedExpr>,
+        order: CallOrder,
         args: Vec<TypedExpr>,
         ty: Type,
         /// Resolved overload definition (METEL-180): when the callee is an
@@ -463,6 +504,7 @@ pub enum TypedExpr {
     },
     MethodCall {
         receiver: Box<TypedExpr>,
+        order: CallOrder,
         method: String,
         args: Vec<TypedExpr>,
         ty: Type,

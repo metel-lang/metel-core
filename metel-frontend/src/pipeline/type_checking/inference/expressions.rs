@@ -813,6 +813,7 @@ fn infer_expr_inner(
             type_args,
             args,
             span,
+            ..
         } if let Some(construction) = inferred_construction(callee, ctx) => {
             // RFC-0100 (metel-core#2199/#2201): a call that constructs a struct or a variant is
             // inferred as the brace literal it is equivalent to (`construction_call`) -- checked
@@ -847,6 +848,7 @@ fn infer_expr_inner(
             type_args,
             args,
             span,
+            input_first,
         } if super::super::keyword_binding::has_keyword(args)
             && keyword_callee_is_defined(callee, ctx)
             && !super::super::overload::callee_name(callee)
@@ -857,6 +859,7 @@ fn infer_expr_inner(
             let positional = keyword_call_positional(callee, args, span, ctx)?;
             infer_expr(
                 &Expr::Call {
+                    input_first: *input_first,
                     callee: callee.clone(),
                     type_args: type_args.clone(),
                     args: positional,
@@ -871,6 +874,7 @@ fn infer_expr_inner(
             type_args,
             args,
             span,
+            ..
         } => {
             // RFC-0196: remember the arguments of a call to a monomorphic `let`-bound closure, so a
             // mismatch there reads "`id` has one type" instead of a bare `cannot unify`.
@@ -1372,7 +1376,8 @@ fn infer_expr_inner(
             type_args,
             args,
             span,
-        } if super::super::keyword_binding::has_keyword(args) => {
+            input_first,
+        } if !input_first && super::super::keyword_binding::has_keyword(args) => {
             // RFC-0223: bind the keywords against the method's declared names, then type the call as
             // the ordinary positional method call it is equivalent to.
             // Methods of one name that declare different names are told apart by the receiver's type.
@@ -1401,6 +1406,7 @@ fn infer_expr_inner(
             .args;
             infer_expr(
                 &Expr::MethodCall {
+                    input_first: *input_first,
                     receiver: receiver.clone(),
                     method: method.clone(),
                     type_args: type_args.clone(),
@@ -1416,8 +1422,19 @@ fn infer_expr_inner(
             method,
             args,
             span,
+            input_first,
             ..
         } => {
+            let input_ty = if *input_first {
+                let input = &args[0];
+                let ty = infer_expr(input, ctx, fun_generalizations)?;
+                if !matches!(ty, InferType::MutReference(_)) {
+                    ctx.note_consumed_infer(input);
+                }
+                Some(ty)
+            } else {
+                None
+            };
             let recv_ty = infer_expr(receiver, ctx, fun_generalizations)?;
             let solved = ctx.solve()?;
             let recv_ty = solved.apply(&recv_ty);
@@ -1439,10 +1456,34 @@ fn infer_expr_inner(
                 .registry()
                 .resolve_row_views(ctx.current_module_path(), &recv_ty);
 
-            let arg_tys: Vec<InferType> = args
-                .iter()
-                .map(|a| infer_expr(a, ctx, fun_generalizations))
-                .collect::<Result<_, _>>()?;
+            let bound_args = if *input_first && super::super::keyword_binding::has_keyword(args) {
+                let recv_head = super::super::keyword_binding::receiver_head(
+                    match &peel_all_references(&recv_ty) {
+                        InferType::Named(name, ..) => Some(name.as_str()),
+                        _ => None,
+                    },
+                    &recv_ty.to_string(),
+                );
+                std::borrow::Cow::Owned(
+                    super::super::keyword_binding::positional_for_method(
+                        method,
+                        args,
+                        span,
+                        ctx.method_params(),
+                        recv_head.as_deref(),
+                    )?
+                    .args,
+                )
+            } else {
+                std::borrow::Cow::Borrowed(args.as_slice())
+            };
+            let args = bound_args.as_ref();
+            let start = usize::from(input_ty.is_some());
+            let mut arg_tys = Vec::with_capacity(args.len());
+            arg_tys.extend(input_ty);
+            for arg in &args[start..] {
+                arg_tys.push(infer_expr(arg, ctx, fun_generalizations)?);
+            }
 
             if let Some(result) = builtin_pattern_method_type(&recv_ty, method, &arg_tys, span) {
                 ctx.record_definition_array_length(span.clone());

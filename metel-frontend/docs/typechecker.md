@@ -609,6 +609,17 @@ substitution — recovering, from field values alone, what the value's own type
 tag never recorded. See ADR-0043 for the full reasoning and the rejected
 alternative (tagging `Value` itself).
 
+### Pipeline calls
+
+The parser inserts the pipeline input at argument zero and marks the call for
+input-first evaluation. Type inference and construction use ordinary call and
+constructor binding. For a method stage, they check the input before selecting
+the receiver so a move or read in the input sees the right place state.
+Construction keeps the typed input available when the binder later reaches its
+parameter slot. Typed and retained generic calls preserve the evaluation order
+separately from parameter order so both move checking and evaluation can visit
+a keyword stage in written order.
+
 ### Closure Body Expected Type
 
 Capture entry types describe the current narrowed values before the closure body
