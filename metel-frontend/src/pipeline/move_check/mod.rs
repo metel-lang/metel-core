@@ -1,8 +1,8 @@
 use crate::data::ast::{CaptureSpec, ReceiverKind, Span};
 use crate::data::error::{InternalErrorCode, MetelError, TypeErrorCode};
 use crate::data::typed_ast::{
-    FunBody, MethodDispatch, TypedBlock, TypedDecl, TypedExpr, TypedForInit, TypedModule,
-    TypedModuleGraph, TypedPattern, TypedPlace, TypedStmt,
+    CallOrder, FunBody, MethodDispatch, TypedBlock, TypedDecl, TypedExpr, TypedForInit,
+    TypedModule, TypedModuleGraph, TypedPattern, TypedPlace, TypedStmt,
 };
 use crate::data::types::Type;
 use crate::pipeline::type_checking::type_engine::{
@@ -677,20 +677,26 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            TypedExpr::Call { callee, args, .. } => {
-                self.observe_call_expr(callee, args, current_module, state);
+            TypedExpr::Call {
+                callee,
+                args,
+                order,
+                ..
+            } => {
+                self.observe_call_expr(callee, args, order, current_module, state);
             }
             TypedExpr::MethodCall {
                 receiver,
                 method,
                 args,
                 dispatch,
+                order,
                 ..
             } => {
                 self.observe_method_call_expr(
                     receiver,
                     method,
-                    args,
+                    (args, order),
                     dispatch,
                     current_module,
                     state,
@@ -843,9 +849,22 @@ impl<'a> Checker<'a> {
         &mut self,
         callee: &TypedExpr,
         args: &[TypedExpr],
+        order: &CallOrder,
         current_module: &[String],
         state: &mut FlowState,
     ) {
+        let parameters = function_param_types(callee.ty());
+        if order.input_first() {
+            self.observe_call_arg(
+                &args[0],
+                parameters.and_then(|types| types.first()),
+                current_module,
+                state,
+            );
+            if state.diverged {
+                return;
+            }
+        }
         if matches!(
             callee.ty(),
             Type::Fun(_, _, crate::data::types::CallMultiplicity::Once, ..)
@@ -856,44 +875,67 @@ impl<'a> Checker<'a> {
         } else {
             self.observe_expr(callee, current_module, state);
         }
-        self.observe_call_args(
-            args,
-            function_param_types(callee.ty()),
-            current_module,
-            state,
-        );
+        self.observe_remaining_call_args(args, order, parameters, current_module, state);
     }
 
     fn observe_method_call_expr(
         &mut self,
         receiver: &TypedExpr,
         method: &str,
-        args: &[TypedExpr],
+        (args, order): (&[TypedExpr], &CallOrder),
         dispatch: &MethodDispatch,
         current_module: &[String],
         state: &mut FlowState,
     ) {
+        let parameters = self.method_param_types(receiver.ty(), method, current_module, dispatch);
+        let parameters = parameters.as_deref();
+        if order.input_first() {
+            self.observe_call_arg(
+                &args[0],
+                parameters.and_then(|types| types.first()),
+                current_module,
+                state,
+            );
+            if state.diverged {
+                return;
+            }
+        }
         self.consume_method_receiver(receiver, method, dispatch, current_module, state);
-        let param_types = self.method_param_types(receiver.ty(), method, current_module, dispatch);
-        self.observe_call_args(args, param_types.as_deref(), current_module, state);
+        self.observe_remaining_call_args(args, order, parameters, current_module, state);
     }
 
-    fn observe_call_args(
+    fn observe_remaining_call_args(
         &mut self,
         args: &[TypedExpr],
+        order: &CallOrder,
         param_types: Option<&[Type]>,
         current_module: &[String],
         state: &mut FlowState,
     ) {
-        for (index, arg) in args.iter().enumerate() {
-            let reborrow = param_types
-                .and_then(|params| params.get(index))
-                .is_some_and(|param_ty| is_reborrow(arg, param_ty));
-            if reborrow {
-                self.observe_expr(arg, current_module, state);
-            } else {
-                self.consume_expr(arg, current_module, state);
+        for index in order.remaining_indices(args.len()) {
+            if order.input_first() && state.diverged {
+                break;
             }
+            self.observe_call_arg(
+                &args[index],
+                param_types.and_then(|params| params.get(index)),
+                current_module,
+                state,
+            );
+        }
+    }
+
+    fn observe_call_arg(
+        &mut self,
+        arg: &TypedExpr,
+        parameter: Option<&Type>,
+        current_module: &[String],
+        state: &mut FlowState,
+    ) {
+        if parameter.is_some_and(|ty| is_reborrow(arg, ty)) {
+            self.observe_expr(arg, current_module, state);
+        } else {
+            self.consume_expr(arg, current_module, state);
         }
     }
 

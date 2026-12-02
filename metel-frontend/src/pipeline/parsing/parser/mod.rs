@@ -1404,6 +1404,7 @@ fn parse_expr(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Expr,
             parse_expr(inner, filename)
         }
         Rule::assign_expr => parse_assign_expr(pair, filename),
+        Rule::pipeline_expr => parse_pipeline_expr(pair, filename),
         Rule::or_expr
         | Rule::and_expr
         | Rule::cmp_expr
@@ -1680,6 +1681,7 @@ fn parse_string_literal_expr(text: &str, span: Span, filename: &str) -> Result<E
                 parse_interpolation_expr(&raw[expr_start..expr_end], &expr_span, filename)?;
             shift_expr_span(&mut expr, expr_span.start, expr_span.line, expr_span.col);
             parts.push(Expr::MethodCall {
+                input_first: false,
                 receiver: Box::new(expr),
                 method: "to_string".to_string(),
                 type_args: vec![],
@@ -2844,6 +2846,74 @@ fn parse_unary_expr(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result
 
 // ── Postfix ───────────────────────────────────────────────────────────────────
 
+fn parse_pipeline_expr(
+    pair: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<Expr, MetelError> {
+    let mut parts = pair.into_inner();
+    let input = parts
+        .next()
+        .ok_or_else(|| MetelError::internal("pipeline_expr: expected input"))?;
+    parts.try_fold(parse_expr(input, filename)?, |input, stage| {
+        parse_pipeline_stage(input, stage, filename)
+    })
+}
+
+fn parse_pipeline_stage(
+    input: Expr,
+    stage: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<Expr, MetelError> {
+    let span = Span::of(&stage, filename);
+    let mut parts = stage.clone().into_inner();
+    let primary_is_path = parts.next().is_some_and(|primary| {
+        primary
+            .into_inner()
+            .next()
+            .is_some_and(|inner| inner.as_rule() == Rule::path_expr)
+    });
+    let mut suffix = parts.next_back();
+    if suffix
+        .as_ref()
+        .is_some_and(|postfix| postfix.as_str() == "?")
+    {
+        suffix = parts.next_back();
+    }
+    let path_call = suffix.is_some() && primary_is_path && parts.next().is_none();
+    let method_call = suffix.is_some_and(|postfix| {
+        let written = postfix.as_str();
+        written.starts_with('.') && written.ends_with(')')
+    });
+    // Grouping a callee leaves no expression node, so validate its source shape.
+    let mut stage = parse_postfix_expr(stage, filename)?;
+    let call = match &mut stage {
+        Expr::PropagateError { expr, .. } => expr.as_mut(),
+        call => call,
+    };
+    match call {
+        Expr::Call {
+            args, input_first, ..
+        } if path_call => {
+            args.insert(0, input);
+            *input_first = true;
+        }
+        Expr::MethodCall {
+            args, input_first, ..
+        } if method_call => {
+            args.insert(0, input);
+            *input_first = true;
+        }
+        _ => {
+            return Err(MetelError::parse(
+                ParseErrorCode::P0001,
+                "a pipeline stage must be a written path or method call, optionally ending in `?`",
+                &span,
+            ));
+        }
+    }
+    Ok(stage)
+}
+
 fn parse_postfix_expr(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
@@ -2908,6 +2978,7 @@ fn apply_postfix(
             _ => vec![],
         };
         Ok(Expr::Call {
+            input_first: false,
             callee: Box::new(base),
             type_args,
             args,
@@ -2920,6 +2991,7 @@ fn apply_postfix(
             _ => vec![],
         };
         Ok(Expr::Call {
+            input_first: false,
             callee: Box::new(base),
             type_args: vec![],
             args,
@@ -2978,6 +3050,7 @@ fn apply_postfix(
                         _ => vec![],
                     };
                     Ok(Expr::MethodCall {
+                        input_first: false,
                         receiver: Box::new(base),
                         method: name,
                         type_args,
@@ -2993,6 +3066,7 @@ fn apply_postfix(
                         _ => vec![],
                     };
                     Ok(Expr::MethodCall {
+                        input_first: false,
                         receiver: Box::new(base),
                         method: name,
                         type_args: vec![],

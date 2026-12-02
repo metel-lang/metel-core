@@ -1,5 +1,10 @@
 use super::super::ResolvedInferenceFacts;
 use super::{AbstractSignature, AbstractType, SignatureFreezer, ordered_variables};
+use crate::data::typed_ast::CallOrder;
+use std::borrow::Cow;
+
+type BoundArguments<'expr> = (Cow<'expr, [Expr]>, Option<Vec<usize>>);
+
 use crate::data::abstract_body::{
     AbstractArgument, AbstractBinding, AbstractBlock, AbstractBody, AbstractBodyPreparation,
     AbstractBound, AbstractCall, AbstractCapture, AbstractCaptureMode, AbstractClosure,
@@ -1205,8 +1210,14 @@ impl BodyFreezer<'_, '_> {
                 return self.selection(self.index(object, index, &ty)?, ty, expression);
             }
             Expr::Call {
-                callee, args, span, ..
-            } => return self.call_or_construction(callee, args, span, ty, expression.span()),
+                callee,
+                args,
+                span,
+                input_first,
+                ..
+            } => {
+                return self.call_or_construction(callee, args, span, ty, *input_first);
+            }
             Expr::FieldAccess {
                 object,
                 field,
@@ -1217,16 +1228,9 @@ impl BodyFreezer<'_, '_> {
                 method,
                 args,
                 span,
+                input_first,
                 ..
-            } => {
-                if self.facts.definition_array_length(span) {
-                    AbstractExprKind::ArrayLength(Box::new(self.expression(receiver)?))
-                } else {
-                    let (kind, retained) =
-                        self.method_expression(receiver, method, args, span, &ty)?;
-                    return self.finish_expression(retained.unwrap_or(ty), kind, expression.span());
-                }
-            }
+            } => return self.method_or_length(receiver, method, args, span, ty, *input_first),
             Expr::Match(matched) => self.match_expression(matched, &ty)?,
             Expr::PropagateError { expr, span } => self.propagate_error(expr, span)?,
             Expr::Return(_)
@@ -1246,12 +1250,12 @@ impl BodyFreezer<'_, '_> {
         callee: &Expr,
         args: &'e [Expr],
         span: &Span,
-    ) -> Result<std::borrow::Cow<'e, [Expr]>, String> {
+    ) -> Result<BoundArguments<'e>, String> {
         use super::super::super::keyword_binding::{
             has_keyword, positional_for_call, positional_for_entry,
         };
         if !has_keyword(args) {
-            return Ok(std::borrow::Cow::Borrowed(args));
+            return Ok((Cow::Borrowed(args), None));
         }
         if let Some(name) = super::super::super::overload::callee_name(callee)
             && let Some(entries) = self.overloads.get(name)
@@ -1281,7 +1285,7 @@ impl BodyFreezer<'_, '_> {
             let entry = crate::pipeline::type_checking::overload::select(entries, &types)
                 .ok_or("overloaded call selection is not retained")?;
             return positional_for_entry(name, entry, args, span)
-                .map(|positional| std::borrow::Cow::Owned(positional.args))
+                .map(|positional| (Cow::Owned(positional.args), positional.written_to_param))
                 .map_err(|error| error.to_string());
         }
         let names = self
@@ -1292,7 +1296,7 @@ impl BodyFreezer<'_, '_> {
             .and_then(|symbol| self.identity.binding_spans.callee_params(symbol));
         let methods = self.identity.binding_spans.method_params();
         positional_for_call(callee, args, span, names, &methods)
-            .map(|positional| std::borrow::Cow::Owned(positional.args))
+            .map(|positional| (Cow::Owned(positional.args), positional.written_to_param))
             .map_err(|error| error.to_string())
     }
 
@@ -1303,10 +1307,10 @@ impl BodyFreezer<'_, '_> {
         method: &str,
         args: &'e [Expr],
         span: &Span,
-    ) -> Result<std::borrow::Cow<'e, [Expr]>, String> {
+    ) -> Result<BoundArguments<'e>, String> {
         use super::super::super::keyword_binding::{has_keyword, positional_for_method};
         if !has_keyword(args) {
-            return Ok(std::borrow::Cow::Borrowed(args));
+            return Ok((Cow::Borrowed(args), None));
         }
         let methods = self.identity.binding_spans.method_params();
         // Methods of one name that declare different names are told apart by the receiver's type.
@@ -1330,7 +1334,7 @@ impl BodyFreezer<'_, '_> {
             None
         };
         positional_for_method(method, args, span, &methods, head.as_deref())
-            .map(|positional| std::borrow::Cow::Owned(positional.args))
+            .map(|positional| (Cow::Owned(positional.args), positional.written_to_param))
             .map_err(|error| error.to_string())
     }
 
@@ -1885,14 +1889,32 @@ impl BodyFreezer<'_, '_> {
         args: &[Expr],
         span: &Span,
         ty: AbstractType,
-        at: &Span,
+        input_first: bool,
     ) -> Result<AbstractExpr, String> {
         if let Some(fields) = self.construction_call(callee, args, span, &ty)? {
             let kind = self.struct_literal(&fields)?;
-            return self.finish_expression(ty, kind, at);
+            return self.finish_expression(ty, kind, span);
         }
-        let (kind, retained) = self.call_expression(callee, args, span, &ty)?;
-        self.finish_expression(retained.unwrap_or(ty), kind, at)
+        let (kind, retained) = self.call_expression(callee, args, span, &ty, input_first)?;
+        self.finish_expression(retained.unwrap_or(ty), kind, span)
+    }
+
+    fn method_or_length(
+        &self,
+        receiver: &Expr,
+        method: &str,
+        args: &[Expr],
+        span: &Span,
+        ty: AbstractType,
+        input_first: bool,
+    ) -> Result<AbstractExpr, String> {
+        if self.facts.definition_array_length(span) {
+            let kind = AbstractExprKind::ArrayLength(Box::new(self.expression(receiver)?));
+            return self.finish_expression(ty, kind, span);
+        }
+        let (kind, retained) =
+            self.method_expression(receiver, method, args, span, &ty, input_first)?;
+        self.finish_expression(retained.unwrap_or(ty), kind, span)
     }
 
     /// A call that constructs a struct or enum variant (RFC-0100, metel-core#2199/#2201) as the brace
@@ -2502,9 +2524,13 @@ impl BodyFreezer<'_, '_> {
         args: &[Expr],
         span: &Span,
         ty: &AbstractType,
+        input_first: bool,
     ) -> Result<(AbstractExprKind, Option<AbstractType>), String> {
-        let args = self.positional_call_arguments(callee, args, span)?;
-        let (call, supplied) = self.call(callee, &args, span, ty)?;
+        let (args, written_order) = self.positional_call_arguments(callee, args, span)?;
+        let (mut call, supplied) = self.call(callee, &args, span, ty)?;
+        if input_first {
+            call.order = CallOrder::Pipeline(written_order);
+        }
         let retained = self.retained_call_result(span, &supplied);
         Ok((AbstractExprKind::Call(call), retained))
     }
@@ -2595,6 +2621,7 @@ impl BodyFreezer<'_, '_> {
         }
         Ok((
             AbstractCall {
+                order: CallOrder::CalleeFirst,
                 callee: Box::new(callee),
                 signature,
                 arguments,
@@ -2763,9 +2790,14 @@ impl BodyFreezer<'_, '_> {
         args: &[Expr],
         span: &Span,
         ty: &AbstractType,
+        input_first: bool,
     ) -> Result<(AbstractExprKind, Option<AbstractType>), String> {
-        let args = self.positional_method_arguments(receiver, method, args, span)?;
-        let (call, supplied) = self.method_call(receiver, method, &args, span, ty)?;
+        let (args, written_order) =
+            self.positional_method_arguments(receiver, method, args, span)?;
+        let (mut call, supplied) = self.method_call(receiver, method, &args, span, ty)?;
+        if input_first {
+            call.order = CallOrder::Pipeline(written_order);
+        }
         let retained = self
             .facts
             .definition_method_facts()
@@ -2844,6 +2876,7 @@ impl BodyFreezer<'_, '_> {
         };
         Ok((
             AbstractMethodCall {
+                order: CallOrder::CalleeFirst,
                 receiver: Box::new(receiver),
                 receiver_mode,
                 method: method.to_string(),

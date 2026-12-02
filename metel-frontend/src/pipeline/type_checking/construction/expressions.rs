@@ -422,12 +422,56 @@ pub(super) fn construct_stmt(stmt: &Stmt, ctx: &mut ConstructCtx) -> Result<Type
     }
 }
 
+pub(super) fn construct_expr(
+    expr: &Expr,
+    expected_ty: Option<&Type>,
+    ctx: &mut ConstructCtx,
+) -> Result<TypedExpr, MetelError> {
+    if let Some((span, input)) = &ctx.prepared_pipeline_input
+        && span == expr.span()
+    {
+        return Ok(input.clone());
+    }
+    let Expr::MethodCall {
+        input_first: true,
+        args,
+        ..
+    } = expr
+    else {
+        return construct_expr_inner(expr, expected_ty, ctx);
+    };
+    let input = &args[0];
+    if ctx
+        .prepared_pipeline_input
+        .as_ref()
+        .is_some_and(|(span, _)| span == input.span())
+    {
+        // Keyword binding rebuilds the same call with the same input.
+        return construct_expr_inner(expr, expected_ty, ctx);
+    }
+    let hint = ctx
+        .resolved_facts
+        .definition_expression_types()
+        .get(input.span())
+        .and_then(|inferred| resolved_to_type(inferred, ctx.subst, input.span()).ok());
+    let typed_input = construct_expr(input, hint.as_ref(), ctx)?;
+    if !matches!(typed_input.ty(), Type::MutReference(_)) {
+        ctx.note_consumed(&typed_input);
+    }
+    let outer = ctx
+        .prepared_pipeline_input
+        .replace((input.span().clone(), typed_input));
+    let result = construct_expr_inner(expr, expected_ty, ctx);
+    ctx.prepared_pipeline_input = outer;
+    result
+}
+
 // Exhaustive match over every AST/type-system variant; splitting it up would
 // scatter one coherent dispatch table across many small functions with no
 // real gain in clarity.
 #[allow(clippy::too_many_lines)]
 // arch-implements: ["arch.type-construction.requirement-6"]
-pub(super) fn construct_expr(
+fn construct_expr_inner(
     expr: &Expr,
     expected_ty: Option<&Type>,
     ctx: &mut ConstructCtx,
@@ -800,18 +844,28 @@ pub(super) fn construct_expr(
             type_args,
             args,
             span,
+            input_first,
         } if super::calls::construction_of(callee, ctx).is_some() => {
             // RFC-0100 (metel-core#2199/#2201): a call that constructs is checked ahead of the
             // keyword-call arm below, which assumes any callee it sees is a function value with
             // declared parameter names. `construct_call` builds the brace literal it is
             // equivalent to, so the raw, unrewritten arguments pass straight through.
-            construct_call(callee, type_args, args, span, expected_ty, ctx)
+            construct_call(
+                callee,
+                type_args,
+                args,
+                span,
+                expected_ty,
+                ctx,
+                *input_first,
+            )
         }
         Expr::Call {
             callee,
             type_args,
             args,
             span,
+            input_first,
         } if super::super::keyword_binding::has_keyword(args)
             && keyword_callee_is_defined(callee, ctx)
             && !super::super::overload::callee_name(callee)
@@ -828,7 +882,15 @@ pub(super) fn construct_expr(
             let positional = super::super::keyword_binding::positional_for_call(
                 callee, args, span, names, &methods,
             )?;
-            let call = construct_call(callee, type_args, &positional.args, span, expected_ty, ctx)?;
+            let call = construct_call(
+                callee,
+                type_args,
+                &positional.args,
+                span,
+                expected_ty,
+                ctx,
+                *input_first,
+            )?;
             if let TypedExpr::Call { args, .. } = &call {
                 for arg in args {
                     ctx.note_consumed(arg);
@@ -844,8 +906,17 @@ pub(super) fn construct_expr(
             type_args,
             args,
             span,
+            input_first,
         } => {
-            let call = construct_call(callee, type_args, args, span, expected_ty, ctx)?;
+            let call = construct_call(
+                callee,
+                type_args,
+                args,
+                span,
+                expected_ty,
+                ctx,
+                *input_first,
+            )?;
             // RFC-0137 slice 2: a by-value argument that is a partial move of a
             // struct field narrows the base binding from here on.
             if let TypedExpr::Call { args, .. } = &call {
@@ -1087,6 +1158,7 @@ pub(super) fn construct_expr(
             type_args,
             args,
             span,
+            input_first,
         } if super::super::keyword_binding::has_keyword(args) => {
             // RFC-0223: construct the ordinary positional method call the keyword call is equivalent to.
             let methods = ctx.identity.binding_spans.method_params();
@@ -1111,6 +1183,7 @@ pub(super) fn construct_expr(
             )?;
             let call = construct_expr(
                 &Expr::MethodCall {
+                    input_first: *input_first,
                     receiver: receiver.clone(),
                     method: method.clone(),
                     type_args: type_args.clone(),
@@ -1131,7 +1204,9 @@ pub(super) fn construct_expr(
             type_args,
             args,
             span,
+            input_first,
         } => {
+            let order = crate::data::typed_ast::CallOrder::from_input_first(*input_first);
             let typed_receiver = construct_expr(receiver, None, ctx)?;
             // Peel references before the builtin-pattern gate, matching what the
             // scheme-based path below already does and what
@@ -1218,6 +1293,7 @@ pub(super) fn construct_expr(
                 };
                 let dispatch = dispatch_for_resolved_method(ctx, winning_aspect.as_deref());
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: typed_args,
@@ -1236,6 +1312,7 @@ pub(super) fn construct_expr(
             {
                 let ty = residual.clone();
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: Vec::new(),
@@ -1268,6 +1345,7 @@ pub(super) fn construct_expr(
                     explicit_method_tys.as_deref(),
                     span,
                     ctx,
+                    order,
                 );
             }
 
@@ -1285,6 +1363,7 @@ pub(super) fn construct_expr(
                     .map(|a| construct_expr(a, None, ctx))
                     .collect::<Result<_, _>>()?;
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: typed_args,
@@ -1394,6 +1473,7 @@ pub(super) fn construct_expr(
                 };
 
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: typed_args,
@@ -1428,6 +1508,7 @@ pub(super) fn construct_expr(
                     explicit_method_tys.as_deref(),
                     span,
                     ctx,
+                    order,
                 );
             }
 
@@ -1441,6 +1522,7 @@ pub(super) fn construct_expr(
             {
                 let ty = outer.as_ref().clone();
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: Vec::new(),
@@ -1475,6 +1557,7 @@ pub(super) fn construct_expr(
                 }
                 let ty = provided.clone();
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: Vec::new(),
@@ -1580,6 +1663,7 @@ pub(super) fn construct_expr(
                 _ => return Err(MetelError::internal("method type is not a function")),
             };
             Ok(TypedExpr::MethodCall {
+                order,
                 receiver: Box::new(typed_receiver),
                 method: method.clone(),
                 args: typed_args,
@@ -2433,6 +2517,7 @@ fn construct_record_method_call(
     explicit_method_tys: Option<&[Type]>,
     span: &Span,
     ctx: &mut ConstructCtx,
+    order: crate::data::typed_ast::CallOrder,
 ) -> Result<TypedExpr, MetelError> {
     let candidates = ctx
         .registry
@@ -2457,6 +2542,7 @@ fn construct_record_method_call(
     };
     let dispatch = dispatch_for_resolved_method(ctx, winning_aspect.as_deref());
     Ok(TypedExpr::MethodCall {
+        order,
         receiver: Box::new(typed_receiver),
         method: method.to_string(),
         args: typed_args,
@@ -2473,11 +2559,20 @@ fn construct_record_method_call(
 /// written order is observable, each non-literal argument is bound to a temporary in written order and
 /// the call takes the temporaries, so no argument runs earlier or later than it was written. The typed
 /// AST has no block expression, so the temporaries sit in an always-taken `if` block.
-pub(super) fn in_written_order(call: TypedExpr, written_to_param: Option<&[usize]>) -> TypedExpr {
+pub(super) fn in_written_order(
+    mut call: TypedExpr,
+    written_to_param: Option<&[usize]>,
+) -> TypedExpr {
     use crate::data::typed_ast::{TypedBlock, TypedDecl, TypedLetDecl};
     let Some(written_to_param) = written_to_param else {
         return call;
     };
+    if let TypedExpr::Call { order, .. } | TypedExpr::MethodCall { order, .. } = &mut call
+        && order.input_first()
+    {
+        *order = crate::data::typed_ast::CallOrder::Pipeline(Some(written_to_param.to_vec()));
+        return call;
+    }
     let (args, ty, span) = match &call {
         TypedExpr::Call { args, ty, span, .. } | TypedExpr::MethodCall { args, ty, span, .. } => {
             (args.clone(), ty.clone(), span.clone())

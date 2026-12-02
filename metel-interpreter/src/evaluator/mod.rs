@@ -50,7 +50,7 @@ pub(super) fn attach_stack(err: MetelError) -> MetelError {
 }
 use crate::data::ast::Block;
 use crate::data::typed_ast::{
-    FunBody, MethodDispatch, RowGuard, TypedBlock, TypedDecl, TypedExpr, TypedForInit,
+    CallOrder, FunBody, MethodDispatch, RowGuard, TypedBlock, TypedDecl, TypedExpr, TypedForInit,
     TypedProgram, TypedStmt,
 };
 use crate::identity::symbols::SymbolId;
@@ -3455,6 +3455,45 @@ fn peel_static_type_references(ty: &crate::data::types::Type) -> &crate::data::t
     }
 }
 
+fn eval_pipeline_input(
+    order: &CallOrder,
+    args: &[TypedExpr],
+    env: &mut Environment,
+    runtime: &RuntimeRegistry,
+) -> Result<ControlFlow<Signal, Option<Value>>, MetelError> {
+    if !order.input_first() {
+        return Ok(ControlFlow::Continue(None));
+    }
+    eval_to_value(&args[0], env, runtime).map(|result| result.map_continue(Some))
+}
+
+fn eval_call_arguments(
+    order: &CallOrder,
+    args: &[TypedExpr],
+    input: Option<Value>,
+    env: &mut Environment,
+    runtime: &RuntimeRegistry,
+) -> Result<ControlFlow<Signal, Vec<Value>>, MetelError> {
+    let written_order = matches!(order, CallOrder::Pipeline(Some(_)));
+    let mut values = Vec::with_capacity(args.len());
+    values.extend(input);
+    if written_order {
+        values.resize_with(args.len(), Value::unit);
+    }
+    for index in order.remaining_indices(args.len()) {
+        let value = match eval_to_value(&args[index], env, runtime)? {
+            ControlFlow::Continue(value) => value,
+            ControlFlow::Break(signal) => return Ok(ControlFlow::Break(signal)),
+        };
+        if written_order {
+            values[index] = value;
+        } else {
+            values.push(value);
+        }
+    }
+    Ok(ControlFlow::Continue(values))
+}
+
 // Keep this as one dispatch table so receiver-mode handling stays in one place.
 #[allow(clippy::too_many_lines)]
 #[inline(never)]
@@ -3463,6 +3502,7 @@ fn eval_method_call_expr(
     receiver: &TypedExpr,
     method: &str,
     args: &[TypedExpr],
+    order: &CallOrder,
     dispatch: &MethodDispatch,
     impl_site: Option<&Span>,
     expected_ret: &crate::data::types::Type,
@@ -3470,18 +3510,18 @@ fn eval_method_call_expr(
     env: &mut Environment,
     runtime: &RuntimeRegistry,
 ) -> Result<Signal, MetelError> {
+    let input = match eval_pipeline_input(order, args, env, runtime)? {
+        ControlFlow::Continue(value) => value,
+        ControlFlow::Break(signal) => return Ok(signal),
+    };
     let recv_val = match eval_to_value(receiver, env, runtime)? {
         ControlFlow::Continue(value) => value,
         ControlFlow::Break(signal) => return Ok(signal),
     };
-    let mut arg_vals = Vec::with_capacity(args.len());
-    for arg in args {
-        let value = match eval_to_value(arg, env, runtime)? {
-            ControlFlow::Continue(value) => value,
-            ControlFlow::Break(signal) => return Ok(signal),
-        };
-        arg_vals.push(value);
-    }
+    let arg_vals = match eval_call_arguments(order, args, input, env, runtime)? {
+        ControlFlow::Continue(values) => values,
+        ControlFlow::Break(signal) => return Ok(signal),
+    };
     // metel-core#286: exact static argument types from the typed nodes, for a generic
     // body constructed at call time.
     let static_arg_tys: Vec<crate::data::types::Type> =
@@ -3772,13 +3812,17 @@ fn static_method_callee_fast_path(callee: &TypedExpr, runtime: &RuntimeRegistry)
 #[inline(never)]
 fn eval_call_expr(
     callee: &TypedExpr,
-    args: &[TypedExpr],
+    (args, order): (&[TypedExpr], &CallOrder),
     callee_id: Option<SymbolId>,
     expected_ret: &crate::data::types::Type,
     span: &Span,
     env: &mut Environment,
     runtime: &RuntimeRegistry,
 ) -> Result<Signal, MetelError> {
+    let input = match eval_pipeline_input(order, args, env, runtime)? {
+        ControlFlow::Continue(value) => value,
+        ControlFlow::Break(signal) => return Ok(signal),
+    };
     let func_val = if let Some(id) = callee_id {
         match runtime.get_symbol_value(id).cloned() {
             Some(value) => value,
@@ -3826,14 +3870,10 @@ fn eval_call_expr(
     } else {
         func_val
     };
-    let mut arg_vals = Vec::with_capacity(args.len());
-    for arg in args {
-        let value = match eval_to_value(arg, env, runtime)? {
-            ControlFlow::Continue(value) => value,
-            ControlFlow::Break(signal) => return Ok(signal),
-        };
-        arg_vals.push(value);
-    }
+    let arg_vals = match eval_call_arguments(order, args, input, env, runtime)? {
+        ControlFlow::Continue(values) => values,
+        ControlFlow::Break(signal) => return Ok(signal),
+    };
     // metel-core#286: the typed argument nodes already carry their exact static types.
     // Hand them down so a generic body constructed at call time does not have to
     // re-derive them from runtime values, which loses precision an empty collection
@@ -4602,6 +4642,7 @@ pub fn eval_expr(
             receiver,
             method,
             args,
+            order,
             ty,
             dispatch,
             impl_site,
@@ -4610,6 +4651,7 @@ pub fn eval_expr(
             receiver,
             method,
             args,
+            order,
             dispatch,
             impl_site.as_ref(),
             ty,
@@ -4621,11 +4663,11 @@ pub fn eval_expr(
         TypedExpr::Call {
             callee,
             args,
+            order,
             ty,
             callee_id,
             span,
-            ..
-        } => eval_call_expr(callee, args, *callee_id, ty, span, env, runtime),
+        } => eval_call_expr(callee, (args, order), *callee_id, ty, span, env, runtime),
 
         TypedExpr::Closure {
             captures,

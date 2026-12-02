@@ -1,0 +1,26 @@
+pub struct Point { pub x: i64, pub y: i64 }
+
+extend Point {
+    fun on_axis(x: i64) -> Point { Point(x, y = 0) }
+}
+
+fun twice(n: i64) -> i64 { n * 2 }
+fun identity<T>(value: T) -> T { value }
+fun apply(callback: | | -> i64) -> i64 { callback() }
+fun invert(value: boolean) -> boolean { !value }
+
+fun through_generic<T>(value: T) -> T {
+    value |> identity()
+}
+
+fun main() {
+    let negate := |n: i64| { -n };
+    let point := 3 |> negate() |> Point(y = 0);
+    assert(point.x == -3);
+    assert(point.y == 0);
+    assert((3 |> twice() |> Point::on_axis()).x == 6);
+    assert((3 |> identity::<i64>() |> through_generic()) == 3);
+    assert((|| { 42 } |> apply()) == 42);
+    assert((true || false |> invert()) == false);
+    assert((3 + 4 |> twice()) == 14);
+}

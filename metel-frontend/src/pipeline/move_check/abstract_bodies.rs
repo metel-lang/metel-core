@@ -715,12 +715,18 @@ impl Checker<'_> {
                 else {
                     return Err("abstract call has no callable contract".to_string());
                 };
+                if call.order.input_first() {
+                    self.consume_abstract_argument(&call.arguments[0], env, state)?;
+                    if state.diverged {
+                        return Ok(());
+                    }
+                }
                 if *multiplicity == CallMultiplicity::Once {
                     self.consume_abstract_receiver(&call.callee, env, state, MoveCause::Other)?;
                 } else {
                     self.observe_abstract_expr(&call.callee, env, state)?;
                 }
-                self.consume_abstract_arguments(&call.arguments, env, state)
+                self.consume_remaining_abstract_arguments(&call.arguments, &call.order, env, state)
             }
             AbstractExprKind::MethodCall(call) => {
                 self.observe_abstract_method_call(call, env, state)
@@ -789,12 +795,18 @@ impl Checker<'_> {
         env: &mut Environment<'_>,
         state: &mut FlowState,
     ) -> Result<(), String> {
+        if call.order.input_first() {
+            self.consume_abstract_argument(&call.arguments[0], env, state)?;
+            if state.diverged {
+                return Ok(());
+            }
+        }
         if call.receiver_mode == AbstractReceiverMode::Value {
             self.consume_abstract_receiver(&call.receiver, env, state, MoveCause::ByValueReceiver)?;
         } else {
             self.borrow_abstract_receiver(&call.receiver, env, state)?;
         }
-        self.consume_abstract_arguments(&call.arguments, env, state)
+        self.consume_remaining_abstract_arguments(&call.arguments, &call.order, env, state)
     }
 
     fn observe_abstract_place_inputs(
@@ -857,20 +869,33 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn consume_abstract_arguments(
+    fn consume_remaining_abstract_arguments(
         &mut self,
         arguments: &[crate::data::abstract_body::AbstractArgument],
+        order: &crate::data::typed_ast::CallOrder,
         env: &mut Environment<'_>,
         state: &mut FlowState,
     ) -> Result<(), String> {
-        for argument in arguments {
-            if argument.mode == AbstractPassingMode::MutableReference {
-                self.observe_abstract_expr(&argument.value, env, state)?;
-            } else {
-                self.consume_abstract_expr(&argument.value, env, state, MoveCause::Other)?;
+        for index in order.remaining_indices(arguments.len()) {
+            if order.input_first() && state.diverged {
+                break;
             }
+            self.consume_abstract_argument(&arguments[index], env, state)?;
         }
         Ok(())
+    }
+
+    fn consume_abstract_argument(
+        &mut self,
+        argument: &crate::data::abstract_body::AbstractArgument,
+        env: &mut Environment<'_>,
+        state: &mut FlowState,
+    ) -> Result<(), String> {
+        if argument.mode == AbstractPassingMode::MutableReference {
+            self.observe_abstract_expr(&argument.value, env, state)
+        } else {
+            self.consume_abstract_expr(&argument.value, env, state, MoveCause::Other)
+        }
     }
 
     fn consume_abstract_receiver(

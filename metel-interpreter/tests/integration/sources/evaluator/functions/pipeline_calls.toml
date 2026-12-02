@@ -1,0 +1,2 @@
+[options]
+spec = ["spec.expressions.pipelines.legality-1", "spec.expressions.pipelines.legality-2"]

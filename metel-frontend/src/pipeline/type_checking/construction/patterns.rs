@@ -20,6 +20,7 @@ pub(super) fn builtin_pattern_method_expr(
         && args.is_empty()
     {
         return Some(Ok(TypedExpr::MethodCall {
+            order: crate::data::typed_ast::CallOrder::CalleeFirst,
             receiver: Box::new(receiver),
             method: method.to_string(),
             args,

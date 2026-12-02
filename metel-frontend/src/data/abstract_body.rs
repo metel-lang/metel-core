@@ -424,6 +424,7 @@ pub enum AbstractExprKind {
 
 #[derive(Debug, Clone)]
 pub struct AbstractMethodCall {
+    pub order: super::typed_ast::CallOrder,
     pub receiver: Box<AbstractExpr>,
     pub receiver_mode: AbstractReceiverMode,
     pub method: String,
@@ -463,6 +464,7 @@ pub enum AbstractFieldSelection {
 
 #[derive(Debug, Clone)]
 pub struct AbstractCall {
+    pub order: super::typed_ast::CallOrder,
     pub callee: Box<AbstractExpr>,
     /// The solved, instantiated contract, not the callee's polymorphic scheme.
     pub signature: AbstractType,

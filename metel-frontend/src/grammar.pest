@@ -241,7 +241,8 @@ for_in_stmt  = { "for" ~ "(" ~ (("let" ~ mut_kw?) | mut_kw)? ~ ident ~ "in" ~ ex
 
 // ── Expressions (precedence via layering) ─────────────────────────────────────
 
-expr             = { or_expr }
+expr             = { pipeline_expr }
+pipeline_expr    = { or_expr ~ ("|>" ~ postfix_expr)* }
 // A value expression never assigns; a statement position (`stmt_expr`) may. `assign_expr` is tried
 // first: it needs an `assign_op` after a unary target, which no value expression continues with.
 stmt_expr        = { assign_expr | expr }

@@ -1,0 +1,11 @@
+struct Sink {}
+
+extend Sink {
+    fun accept<T>(self, payload: T) -> () {}
+}
+
+fun sink_for<T>(payload: &T) -> Sink { Sink() }
+
+fun run<T>(payload: T) -> () {
+    payload |> sink_for(&payload).accept();
+}

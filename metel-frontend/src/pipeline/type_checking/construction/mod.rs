@@ -198,6 +198,9 @@ struct ConstructCtx<'a> {
     /// Reset per body in `construct_fun_decl` / `construct_impl_method`; see
     /// `construction/narrowing.rs`.
     flow: FlowState,
+    // Keep the pipeline input typed in its original flow state while selecting the method
+    // and binding its arguments from the post-input receiver.
+    prepared_pipeline_input: Option<(Span, TypedExpr)>,
 }
 
 /// Root string of a local in the shared move/narrowing lattice (`FlowState` keys places by a
@@ -258,6 +261,7 @@ impl<'a> ConstructCtx<'a> {
             module_fn_decls: HashMap::new(),
             closure_owned_captures: Vec::new(),
             flow: FlowState::default(),
+            prepared_pipeline_input: None,
         };
         // Derive concrete types for all monomorphic entries in scheme_ids.
         // Both builtins and user functions are populated here — no second registration site.
