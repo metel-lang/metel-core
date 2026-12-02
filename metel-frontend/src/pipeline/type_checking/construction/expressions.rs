@@ -1,4 +1,5 @@
 use super::super::closure_uses::{capture_name, capture_span, collect_closure_body_uses};
+use super::super::conversions::{AssocResolveCtx, type_expr_to_infer_by_identity};
 use super::{
     AssignTarget, ConstructCtx, Expr, ForInit, GenericArgs, GenericScope, HashMap, InferType,
     Literal, MetelError, MethodDispatch, Param, Span, Stmt, Substitution, Type, TypeErrorCode,
@@ -14,8 +15,7 @@ use super::{
     instantiate_scheme_for_call, maybe_dyn_coerce, maybe_fn_move_coerce, maybe_singleton_coerce,
     merge_branch_types, peel_type_references, resolve_expected_enum, resolve_generic_method_call,
     resolve_unqualified_variant_expr, resolved_to_type, type_chain_provides_mut_access,
-    type_expr_to_infer_in_scope, type_to_infer, typed_place_ty, unify,
-    unqualified_variant_needs_annotation_error,
+    type_to_infer, typed_place_ty, unify, unqualified_variant_needs_annotation_error,
 };
 use crate::identity::TypeParamId;
 use crate::identity::symbols::SymbolId;
@@ -681,7 +681,12 @@ fn construct_expr_inner(
                         .find(|(expected_name, _)| expected_name == name)
                         .map(|(_, ty)| ty)
                 });
-                typed_fields.push((name.clone(), construct_expr(expr, hint, ctx)?));
+                let value = construct_expr(expr, hint, ctx)?;
+                let value = match hint {
+                    Some(hint) => maybe_dyn_coerce(hint, value, expr.span(), ctx)?,
+                    None => value,
+                };
+                typed_fields.push((name.clone(), value));
             }
             let typed_spread = spread
                 .as_ref()
@@ -1033,6 +1038,15 @@ fn construct_expr_inner(
                 },
                 _ => None,
             };
+            if matches!(target, AssignTarget::Deref { .. })
+                && matches!(value_hint, Some(Type::Dyn { .. }))
+            {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0006,
+                    "cannot replace the entire value through an erased borrow",
+                    span,
+                ));
+            }
             let typed_value = construct_expr(value, value_hint.as_ref(), ctx)?;
             // RFC-0008 §6: reassigning an existing `dyn Aspect` binding needs
             // the same coercion its original `let`/`var` got.
@@ -1384,26 +1398,38 @@ fn construct_expr_inner(
             // separate pass) resolves it to `Aspect { aspect_id }` by inspecting
             // the receiver's own `Type::Dyn`, the same way the concrete-struct
             // fast path below defers to elaboration too.
-            if let Type::Dyn { aspect, type_args } = peel_type_references(typed_receiver.ty()) {
+            if let Type::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } = peel_type_references(typed_receiver.ty())
+            {
                 let aspect = aspect.clone();
-                let type_args = type_args.clone();
-                let method_def = ctx
+                let (method_aspect, entry, method_def) = ctx
                     .registry
-                    .aspect_method_defs_in(ctx.current_module, &aspect)
-                    .and_then(|methods| methods.iter().find(|m| m.name == *method).cloned())
+                    .erased_aspect_method(ctx.current_module, &aspect, *aspect_id, method)
                     .ok_or_else(|| {
                         MetelError::type_error(
                             TypeErrorCode::T0003,
-                            format!("no method `{method}` on `dyn {aspect}`"),
+                            format!("no unambiguous method `{method}` on `dyn {aspect}`"),
                             span,
                         )
                     })?;
-
-                let aspect_generics = ctx
-                    .registry
-                    .aspect_generics_in(ctx.current_module, &aspect)
-                    .cloned()
-                    .unwrap_or_default();
+                if !method_def.generics.is_empty() {
+                    return Err(MetelError::type_error(
+                        TypeErrorCode::T0003,
+                        format!(
+                            "generic method `{method}` is excluded from `dyn {aspect}` dispatch"
+                        ),
+                        span,
+                    ));
+                }
+                let aspect_generics = entry.generics.len();
+                let type_args = if method_aspect == *aspect_id {
+                    type_args.clone()
+                } else {
+                    vec![]
+                };
                 let mut local_subst = Substitution::new();
                 // The aspect's own parameters come first in the method's declared list; each
                 // takes the type argument at its position.
@@ -1412,10 +1438,7 @@ fn construct_expr_inner(
                     .identity
                     .binding_spans
                     .declared_type_params(&method_def.span);
-                for ((_, id), arg_ty) in declared
-                    .iter()
-                    .take(aspect_generics.len())
-                    .zip(type_args.iter())
+                for ((_, id), arg_ty) in declared.iter().take(aspect_generics).zip(type_args.iter())
                 {
                     let tv = ctx.type_var_gen.fresh();
                     generics_map.insert(*id, tv);
@@ -1427,6 +1450,12 @@ fn construct_expr_inner(
                     names: None,
                 };
 
+                let assoc_ctx = AssocResolveCtx {
+                    registry: ctx.registry,
+                    current_module: &entry.declaring_module,
+                    current_aspect: None,
+                    local_types: &[],
+                };
                 let declared_params: Vec<&Param> = method_def
                     .params
                     .iter()
@@ -1449,11 +1478,20 @@ fn construct_expr_inner(
                         .type_ann
                         .as_ref()
                         .map(|ann| {
-                            let infer_ty = type_expr_to_infer_in_scope(ann, generic_scope);
+                            let infer_ty = type_expr_to_infer_by_identity(
+                                ann,
+                                generic_scope,
+                                None,
+                                &assoc_ctx,
+                            );
                             resolved_to_type(&infer_ty, &local_subst, span)
                         })
                         .transpose()?;
-                    typed_args.push(construct_expr(arg_expr, expected.as_ref(), ctx)?);
+                    let typed = construct_expr(arg_expr, expected.as_ref(), ctx)?;
+                    typed_args.push(match expected {
+                        Some(expected) => maybe_dyn_coerce(&expected, typed, arg_expr.span(), ctx)?,
+                        None => typed,
+                    });
                 }
 
                 // No mutable-access guard here, unlike the array fast path
@@ -1466,7 +1504,8 @@ fn construct_expr_inner(
                 // nothing here.
                 let ret_ty = match &method_def.return_type {
                     Some(rt) => {
-                        let infer_ty = type_expr_to_infer_in_scope(rt, generic_scope);
+                        let infer_ty =
+                            type_expr_to_infer_by_identity(rt, generic_scope, None, &assoc_ctx);
                         resolved_to_type(&infer_ty, &local_subst, span)?
                     }
                     None => Type::unit(),
@@ -1479,7 +1518,9 @@ fn construct_expr_inner(
                     args: typed_args,
                     ty: ret_ty,
                     impl_site: None,
-                    dispatch: MethodDispatch::Dynamic,
+                    dispatch: method_aspect.map_or(MethodDispatch::Dynamic, |aspect_id| {
+                        MethodDispatch::Aspect { aspect_id }
+                    }),
                     span: span.clone(),
                 });
             }

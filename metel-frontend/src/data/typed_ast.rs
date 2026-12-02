@@ -276,6 +276,15 @@ pub struct RowGuard {
 
 /// Carried in `TypedDecl` for structural completeness; the evaluator produces no
 /// runtime representation for aspect declarations.
+/// A slot in the erased interface and the implementation selected at packing.
+#[derive(Debug, Clone)]
+pub struct ErasedMethod {
+    pub aspect_id: SymbolId,
+    pub name: String,
+    /// Absent for embedded implementations and structural impls represented by row guards.
+    pub impl_site: Option<Span>,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct TypedAspectDecl {
@@ -643,16 +652,11 @@ pub enum TypedExpr {
         ty: Type,
         span: Span,
     },
-    /// RFC-0008 §6: implicit coercion of a concrete value to an aspect object
-    /// (`dyn Aspect`). `ty` is always `Type::Dyn { aspect, type_args }` — the
-    /// erasure target — and carries everything the evaluator needs to rebuild it
-    /// on the runtime `Value::DynAspect` (so erasure round-trips through
-    /// generic-body reconstruction, #286). `aspect_id` is `aspect`'s own
-    /// `SymbolId`, resolved once here rather than re-resolved by name at every
-    /// dispatch (mirrors `StructLiteral::type_id`).
+    /// Package a concrete value or borrow with its erased interface.
     DynCoerce {
         inner: Box<TypedExpr>,
         aspect_id: SymbolId,
+        methods: Vec<ErasedMethod>,
         ty: Type,
         span: Span,
     },

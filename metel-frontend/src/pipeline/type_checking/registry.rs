@@ -794,6 +794,7 @@ fn register_program_decls(
     for decl in decls {
         if let Decl::Impl(ib) = decl {
             registry.register_nominal_ownership_candidate(current_module_path, ib);
+            registry.register_erased_impl(current_module_path, ib);
             let nominal_target_name = match &ib.target_type {
                 TypeExpr::Named(name, _, _) => Some(name.clone()),
                 _ => None,
@@ -2070,7 +2071,7 @@ pub(super) fn register_primitive_type_bindings(
     // std::core source and registered by build_registry's decl pass (METEL-181).
 }
 
-fn resolve_declaring_nominals(
+pub(super) fn resolve_declaring_nominals(
     ty: &mut InferType,
     registry: &TypeDefinitionRegistry,
     module: &[String],
@@ -2091,8 +2092,13 @@ fn resolve_declaring_nominals(
             resolve_declaring_nominals(result, registry, module);
         }
         InferType::Dyn {
-            type_args: items, ..
+            aspect,
+            aspect_id,
+            type_args: items,
         } => {
+            if aspect_id.is_none() {
+                *aspect_id = registry.resolve_type_id(module, aspect);
+            }
             for item in items {
                 resolve_declaring_nominals(item, registry, module);
             }

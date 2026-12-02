@@ -1,0 +1,10 @@
+runner = "full_pipeline"
+prelude = "default"
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+
+[options]
+error = ["T0001"]
+spec = ["spec.declarations.aspects.dyn-aspect.legality-1"]

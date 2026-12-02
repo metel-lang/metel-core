@@ -1,0 +1,4 @@
+aspect Counter { fun inc(&var self); }
+struct C { n: i64 }
+extend C: Counter { fun inc(&var self) { self.n = self.n + 1; } }
+fun main() { let c := C(n = 0); let d: &var dyn Counter := &c; d.inc(); }

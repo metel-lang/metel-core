@@ -1178,9 +1178,13 @@ fn compare_aspect_arguments(
     let Some(concrete) = var_to_type.get(tv) else {
         return Ok(());
     };
-    let Some(recorded) =
+    let recorded = if let Type::Dyn { type_args, .. } = concrete {
+        std::slice::from_ref(type_args)
+    } else if let Some(recorded) =
         registry.unconditional_aspect_impl_arguments(current_module, concrete, aspect)
-    else {
+    {
+        recorded
+    } else {
         return Ok(());
     };
     let mut wanted = Vec::with_capacity(expected.len());
@@ -1983,6 +1987,25 @@ pub(super) fn check_type_satisfies_bounds(
         }
     }
 
+    if let Type::Dyn {
+        aspect, aspect_id, ..
+    } = concrete
+    {
+        for bound in bounds.iter().filter_map(GenericBound::aspect_name) {
+            if registry.erased_aspect_supports_bound(current_module, aspect, *aspect_id, bound) {
+                continue;
+            }
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0012,
+                format!(
+                    "`{concrete}` does not supply the full `{bound}` interface required by `{fun_name}`"
+                ),
+                span,
+            ));
+        }
+        return Ok(());
+    }
+
     let type_name = match concrete {
         Type::Named(n, ..) => n.clone(),
         Type::Array(elem) => {
@@ -2260,18 +2283,15 @@ pub(super) fn instantiate_scheme_for_call(
     for (param, arg_ty) in params.iter().zip(arg_types.iter()) {
         let arg_infer = type_to_infer(arg_ty);
         let applied = subst.apply(param);
-        // `unify` itself accepts a `dyn Aspect` paired with a concrete type as a
-        // coercion (RFC-0008 §6) rather than failing -- whether `arg_ty` actually
-        // implements the aspect is deferred to `maybe_dyn_coerce`, which runs
-        // later against the constructed argument with full module-visibility
-        // context and raises T0012 if it doesn't.
-        let s = unify(&applied, &arg_infer).map_err(|_| {
-            MetelError::type_error(
-                TypeErrorCode::T0001,
-                format!("argument type mismatch: expected `{applied}`, got `{arg_infer}`"),
-                span,
-            )
-        })?;
+        let s = type_engine::unify_dyn_boundary(&arg_infer, &applied)
+            .unwrap_or_else(|| unify(&applied, &arg_infer))
+            .map_err(|_| {
+                MetelError::type_error(
+                    TypeErrorCode::T0001,
+                    format!("argument type mismatch: expected `{applied}`, got `{arg_infer}`"),
+                    span,
+                )
+            })?;
         // RFC-0219: `unify` accepts a move-only function where a `copy` one is expected (the orientation of a
         // scheme check is not fixed there), so the first-order requirement is checked here, where the
         // expected parameter and the actual argument are known.

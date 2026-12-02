@@ -1101,7 +1101,12 @@ impl BodyFreezer<'_, '_> {
                     })
                     .collect::<Result<_, _>>()?,
             },
-            InferType::Dyn { aspect, type_args } => AbstractType::Dyn {
+            InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } => AbstractType::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 arguments: type_args
                     .iter()

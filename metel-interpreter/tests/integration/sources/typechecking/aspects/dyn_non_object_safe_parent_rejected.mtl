@@ -1,0 +1,4 @@
+aspect Base { fun duplicate(&self) -> Self; }
+aspect Child requires Base { fun child(&self) -> i64; }
+fun broken(d: dyn Child) -> i64 { d.child() }
+fun main() {}

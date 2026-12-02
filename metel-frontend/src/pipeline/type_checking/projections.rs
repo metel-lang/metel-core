@@ -704,24 +704,23 @@ impl Cx<'_> {
                 let TypeExpr::Named(aspect_name, _, _) = bound.as_ref() else {
                     unreachable!("dyn_type grammar only ever produces a named_type bound")
                 };
-                let methods = self
-                    .registry
-                    .aspect_method_defs_in(self.current_module, aspect_name)
-                    .map_or(&[][..], Vec::as_slice);
-                let assoc_type_names: HashSet<&str> = self
-                    .registry
-                    .aspect_assoc_type_decls_in(self.current_module, aspect_name)
-                    .map(|decls| decls.iter().map(|d| d.name.as_str()).collect())
-                    .unwrap_or_default();
-                if let Err(violation) = check_object_safe(methods, &assoc_type_names) {
-                    return Err(MetelError::type_error(
-                        TypeErrorCode::T0025,
-                        format!(
-                            "aspect {aspect_name} is not object-safe\n       reason: {aspect_name}::{} {}\n       use impl {aspect_name} (static dispatch) instead",
-                            violation.method_name, violation.reason
-                        ),
-                        span,
-                    ));
+                let aspect_id = self.registry.resolve_type_id(self.current_module, aspect_name);
+                let name = self.registry.canonicalize_type_name(self.current_module, aspect_name);
+                for (name, _, entry) in self.registry.erased_aspect_interface(
+                    self.current_module, name.as_deref().unwrap_or(aspect_name), aspect_id,
+                ) {
+                    let assoc_type_names = entry.assoc_type_decls.iter()
+                        .map(|decl| decl.name.as_str()).collect();
+                    if let Err(violation) = check_object_safe(&entry.method_defs, &assoc_type_names) {
+                        return Err(MetelError::type_error(
+                            TypeErrorCode::T0025,
+                            format!(
+                                "aspect {aspect_name} is not object-safe\n       reason: {name}::{} {}\n       use impl {aspect_name} (static dispatch) instead",
+                                violation.method_name, violation.reason
+                            ),
+                            span,
+                        ));
+                    }
                 }
                 Ok(())
             }

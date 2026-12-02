@@ -1346,7 +1346,7 @@ fn infer_expr_inner(
             ctx.note_consumed_infer(value);
             match op {
                 AssignOp::Assign => {
-                    ctx.add_constraint(target_ty, value_ty, span.clone());
+                    ctx.add_expected_constraint(value_ty, target_ty, span.clone());
                     ctx.note_reassigned_infer(target);
                 }
                 AssignOp::AddAssign
@@ -2017,19 +2017,30 @@ fn infer_expr_inner(
             // generic params against this `dyn Aspect`'s type args (`dyn
             // Callable<A, B>`'s `A`/`B`).
             let peeled_recv_for_dyn = peel_all_references(&recv_ty);
-            if let InferType::Dyn { aspect, type_args } = &peeled_recv_for_dyn {
-                let method_def = ctx
-                    .get_aspect_method_defs(aspect)
-                    .and_then(|methods| methods.iter().find(|m| m.name == *method).cloned())
+            if let InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } = &peeled_recv_for_dyn
+            {
+                let (method_aspect, entry, method_def) = ctx
+                    .registry()
+                    .erased_aspect_method(ctx.current_module_path(), aspect, *aspect_id, method)
                     .ok_or_else(|| {
                         MetelError::type_error(
                             TypeErrorCode::T0003,
-                            format!("no method `{method}` on `dyn {aspect}`"),
+                            format!("no unambiguous method `{method}` on `dyn {aspect}`"),
                             span,
                         )
                     })?;
-
-                let aspect_generics = ctx.aspect_generics(aspect).cloned().unwrap_or_default();
+                let aspect_generics = entry.generics.clone();
+                let method_def = method_def.clone();
+                let declaring_module = entry.declaring_module.clone();
+                let type_args = if method_aspect == *aspect_id {
+                    type_args.as_slice()
+                } else {
+                    &[]
+                };
                 if !method_def.generics.is_empty() {
                     return Err(MetelError::type_error(
                         TypeErrorCode::T0003,
@@ -2072,7 +2083,12 @@ fn infer_expr_inner(
                 for ((arg, arg_ty), param) in args.iter().zip(&arg_tys).zip(declared_params.iter())
                 {
                     if let Some(ann) = &param.type_ann {
-                        let param_ty = signature_type_expr_to_infer(ann, &env);
+                        let mut param_ty = signature_type_expr_to_infer(ann, &env);
+                        super::super::registry::resolve_declaring_nominals(
+                            &mut param_ty,
+                            ctx.registry(),
+                            &declaring_module,
+                        );
                         note_closure_argument(arg, &param_ty, ctx);
                         ctx.add_expected_constraint(arg_ty.clone(), param_ty, span.clone());
                     }
@@ -2097,17 +2113,36 @@ fn infer_expr_inner(
                             span,
                         ));
                     }
-                    if let Expr::Ident(name, recv_span) = receiver.as_ref() {
-                        let _ = ctx.lookup_for_receiver_write(name, recv_span)?;
+                    if let Some((name, recv_span)) = super::root_binding_for_write(receiver)
+                        && let Some(root) = ctx.lookup_mono_raw(name)
+                    {
+                        let root = ctx.apply_cached_subst(&root);
+                        if is_shared_reference_chain(&root) {
+                            return Err(MetelError::type_error(
+                                TypeErrorCode::T0006,
+                                format!(
+                                    "cannot call `&var self` method `{method}` through a shared reference"
+                                ),
+                                span,
+                            ));
+                        }
+                        if !chain_provides_mut_access(&root) {
+                            ctx.lookup_for_receiver_write(name, recv_span)?;
+                        }
                     }
                 }
 
-                let ret_ty = method_def
+                let mut ret_ty = method_def
                     .return_type
                     .as_ref()
                     .map_or(InferType::unit(), |rt| {
                         signature_type_expr_to_infer(rt, &env)
                     });
+                super::super::registry::resolve_declaring_nominals(
+                    &mut ret_ty,
+                    ctx.registry(),
+                    &declaring_module,
+                );
                 let ret_var = ctx.fresh_var();
                 ctx.add_constraint(ret_var.clone(), ret_ty, span.clone());
                 return Ok(ret_var);

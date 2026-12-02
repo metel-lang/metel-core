@@ -1,0 +1,4 @@
+pub aspect Kind { fun get(&self) -> String; }
+struct S {}
+extend S: Kind { fun get(&self) -> String { "wrong" } }
+pub fun make() -> dyn Kind { S() }

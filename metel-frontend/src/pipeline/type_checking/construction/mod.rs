@@ -24,8 +24,7 @@ use crate::pipeline::type_checking::type_engine::{
 use super::SchemeIds;
 use super::conversions::{
     AssocResolveCtx, GenericScope, infer_type_to_type, resolved_to_type,
-    type_expr_to_infer_by_identity, type_expr_to_infer_in_assoc_ctx, type_expr_to_infer_in_scope,
-    type_to_infer,
+    type_expr_to_infer_by_identity, type_expr_to_infer_in_assoc_ctx, type_to_infer,
 };
 use super::handoff::ResolvedInferenceFacts;
 
@@ -1791,7 +1790,9 @@ fn type_to_type_expr(ty: &Type) -> TypeExpr {
             fields: fields.iter().map(|(name, _)| name.clone()).collect(),
             span: Span::new(0, 0, ""),
         },
-        Type::Dyn { aspect, type_args } => TypeExpr::DynAspect {
+        Type::Dyn {
+            aspect, type_args, ..
+        } => TypeExpr::DynAspect {
             bound: Box::new(TypeExpr::Named(
                 aspect.clone(),
                 type_args.iter().map(type_to_type_expr).collect(),
@@ -2411,74 +2412,78 @@ fn maybe_dyn_coerce(
     {
         return Err(copy_requirement_error(expected, actual.ty(), span));
     }
-    // `&dyn Aspect`/`&var dyn Aspect`: no runtime wrapping is needed here --
-    // an ordinary reference to the concrete value, dispatched by its own
-    // erased static type (RFC-0008 §1) -- a binding's/param's later uses
-    // always resolve through its own *declared* type, never the RHS
-    // expression's constructed type, so nothing downstream needs `actual`
-    // itself retyped. But the aspect-satisfaction check still has to run
-    // here: Pass 1's `unify` is deliberately permissive for *any* `Dyn`
-    // pairing, reference-wrapped or not, precisely because it defers this
-    // check to this function -- so without this branch, coercion behind a
-    // reference was never actually checked anywhere, at any site.
-    if let (
-        Type::Reference(exp_inner) | Type::MutReference(exp_inner),
-        Type::Reference(act_inner) | Type::MutReference(act_inner),
-    ) = (expected, actual.ty())
-        && let Type::Dyn { aspect, .. } = exp_inner.as_ref()
-    {
-        if !matches!(act_inner.as_ref(), Type::Dyn { .. })
-            && !ctx
-                .registry
-                .type_satisfies_aspect(ctx.current_module, act_inner, aspect)
-        {
-            return Err(MetelError::type_error(
-                TypeErrorCode::T0012,
-                format!(
-                    "`{act_inner}` does not implement `{aspect}` (required to coerce to `&dyn {aspect}`)"
-                ),
-                span,
+    let (target, source) = match (expected, actual.ty()) {
+        (
+            Type::Reference(target) | Type::MutReference(target),
+            Type::Reference(source) | Type::MutReference(source),
+        ) if matches!(target.as_ref(), Type::Dyn { .. }) => {
+            if matches!(expected, Type::MutReference(_))
+                && matches!(actual.ty(), Type::Reference(_))
+            {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0006,
+                    format!("cannot coerce a shared reference to `{expected}`"),
+                    span,
+                ));
+            }
+            (target.as_ref(), source.as_ref())
+        }
+        (target @ Type::Dyn { .. }, source) => (target, source),
+        _ => return Ok(actual),
+    };
+    let Type::Dyn {
+        aspect,
+        aspect_id,
+        type_args,
+    } = target
+    else {
+        unreachable!("the erasure target is an aspect object");
+    };
+    let actual_ty = source.clone();
+    if &actual_ty == target {
+        if matches!(expected, Type::Reference(_)) && matches!(actual.ty(), Type::MutReference(_)) {
+            let referent =
+                TypedExpr::UnaryOp(UnaryOp::Deref, Box::new(actual), actual_ty, span.clone());
+            return Ok(TypedExpr::UnaryOp(
+                UnaryOp::Ref,
+                Box::new(referent),
+                expected.clone(),
+                span.clone(),
             ));
         }
         return Ok(actual);
     }
-    let Type::Dyn { aspect, .. } = expected else {
-        return Ok(actual);
-    };
-    let actual_ty = actual.ty().clone();
-    if &actual_ty == expected {
+    if actual_ty == Type::Never {
         return Ok(actual);
     }
-    // Already `dyn`-typed but under a different aspect (or the same aspect with
-    // different type args): a real mismatch Pass 1's `unify` already rejects
-    // (the `Dyn` unify arm only matches an identical `Dyn`) — nothing here to
-    // coerce, so don't mask that error by falling through to the aspect check
-    // below, which asks a different question (concrete-type membership) that a
-    // `dyn`-typed `actual` can't meaningfully answer the same way.
     if matches!(actual_ty, Type::Dyn { .. }) {
-        return Ok(actual);
-    }
-    if !ctx
-        .registry
-        .type_satisfies_aspect(ctx.current_module, &actual_ty, aspect)
-    {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
-            format!(
-                "`{actual_ty}` does not implement `{aspect}` (required to coerce to `dyn {aspect}`)"
-            ),
+            format!("cannot coerce `{actual_ty}` to `{expected}`"),
             span,
         ));
     }
-    let aspect_id = resolve_aspect_id(ctx, aspect).ok_or_else(|| {
-        MetelError::internal(format!(
-            "dyn Aspect coercion: `{aspect}` passed object-safety and aspect-satisfaction \
-             checks but has no resolvable SymbolId"
-        ))
-    })?;
+    let unsupported = || {
+        MetelError::type_error(
+            TypeErrorCode::T0012,
+            format!(
+                "`{actual_ty}` does not implement `{}` (required for erasure)",
+                target.to_string().trim_start_matches("dyn "),
+            ),
+            span,
+        )
+    };
+    let aspect_id = aspect_id
+        .or_else(|| resolve_aspect_id(ctx, aspect))
+        .ok_or_else(unsupported)?;
+    let methods = ctx
+        .registry
+        .erased_method_evidence(ctx.current_module, &actual_ty, aspect, aspect_id, type_args)
+        .ok_or_else(unsupported)?;
     Ok(TypedExpr::DynCoerce {
         inner: Box::new(actual),
         aspect_id,
+        methods,
         ty: expected.clone(),
         span: span.clone(),
     })
