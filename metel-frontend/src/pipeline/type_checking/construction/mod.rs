@@ -2403,7 +2403,7 @@ fn maybe_dyn_coerce(
     ctx: &ConstructCtx,
 ) -> Result<TypedExpr, MetelError> {
     // RFC-0219: every site that coerces a value to its expected type (a binding, a return, a block or branch
-    // tail, an array element, a call argument) requires a copyable function value where `copy |T| -> U` is
+    // tail, an array element, a call argument) requires a copyable function value where `copy fun(T): U` is
     // expected: `unify` accepts the other direction, so the requirement is checked here.
     if let (
         Type::Fun(.., crate::data::types::UseMultiplicity::Copy, _),
@@ -2489,7 +2489,7 @@ fn maybe_dyn_coerce(
     })
 }
 
-/// RFC-0166: a written function type `|T| -> U` is move-only. When a `let` / `var`
+/// RFC-0166: a written function type `fun(T): U` is move-only. When a `let` / `var`
 /// binding (or a `for`-init binding) is annotated with a function type, the
 /// binding takes that written type — not the value's own. A function value the
 /// compiler proved copyable (a named function, a capture-free closure) is

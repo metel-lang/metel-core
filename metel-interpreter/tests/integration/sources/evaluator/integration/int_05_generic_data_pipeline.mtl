@@ -14,14 +14,14 @@ enum Maybe<T> {
     Nothing {},
 }
 
-fun maybe_map<T, U>(m: Maybe<T>, f: |T| -> U) -> Maybe<U> {
+fun maybe_map<T, U>(m: Maybe<T>, f: fun(T): U) -> Maybe<U> {
     match (m) {
         Maybe::Just { val } => Maybe::Just(val = f(val)),
         _                   => Maybe::Nothing,
     }
 }
 
-fun maybe_flat_map<T, U>(m: Maybe<T>, f: |T| -> Maybe<U>) -> Maybe<U> {
+fun maybe_flat_map<T, U>(m: Maybe<T>, f: fun(T): Maybe<U>) -> Maybe<U> {
     match (m) {
         Maybe::Just { val } => f(val),
         _                   => Maybe::Nothing,
@@ -49,7 +49,7 @@ struct Record<K, V> {
     value: V,
 }
 
-fun record_map_val<K, V, W>(r: Record<K, V>, f: |V| -> W) -> Record<K, W> {
+fun record_map_val<K, V, W>(r: Record<K, V>, f: fun(V): W) -> Record<K, W> {
     Record(key = r.key, value = f(r.value))
 }
 
@@ -59,7 +59,7 @@ fun record_swap<K, V>(r: Record<K, V>) -> Record<V, K> {
 
 // ── Generic pipeline combinators ──────────────────────────────────────────────
 
-fun filter_array<T: Clone>(arr: [T], pred: |&T| -> boolean) -> [T] {
+fun filter_array<T: Clone>(arr: [T], pred: fun(&T): boolean) -> [T] {
     var out: List<T> := List::new();
     var i := 0;
     while (i < arr.len()) {
@@ -71,13 +71,13 @@ fun filter_array<T: Clone>(arr: [T], pred: |&T| -> boolean) -> [T] {
     out.as_slice()
 }
 
-fun map_array<T, U>(arr: [T], f: |&T| -> U) -> [U] {
+fun map_array<T, U>(arr: [T], f: fun(&T): U) -> [U] {
     var out: List<U> := List::new();
     for (x in arr) { out.push(f(&x)); }
     out.as_slice()
 }
 
-fun zip_with<A: Copy, B: Copy, C>(a: [A], b: [B], f: |A, B| -> C) -> [C] {
+fun zip_with<A: Copy, B: Copy, C>(a: [A], b: [B], f: fun(A, B): C) -> [C] {
     var out: List<C> := List::new();
     let len := if (a.len() < b.len()) a.len() else b.len();
     var i := 0;
@@ -88,14 +88,14 @@ fun zip_with<A: Copy, B: Copy, C>(a: [A], b: [B], f: |A, B| -> C) -> [C] {
     out.as_slice()
 }
 
-fun any<T>(arr: [T], pred: |&T| -> boolean) -> boolean {
+fun any<T>(arr: [T], pred: fun(&T): boolean) -> boolean {
     for (x in arr) {
         if (pred(&x)) { return true; }
     }
     false
 }
 
-fun all<T>(arr: [T], pred: |&T| -> boolean) -> boolean {
+fun all<T>(arr: [T], pred: fun(&T): boolean) -> boolean {
     for (x in arr) {
         if (!pred(&x)) { return false; }
     }

@@ -9,7 +9,7 @@ extend Box {
 fun log_all(items: [i64]) { }
 fun double(x: i64) -> i64 { x * 2 }
 let triple := |x: i64| { x * 3 };
-fun apply(f: |i64| -> i64, x: i64) -> i64 { f(x) }
+fun apply(f: fun(i64): i64, x: i64) -> i64 { f(x) }
 fun main() {
     let b := Box(v = 4);
     b.touch();

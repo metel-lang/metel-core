@@ -1,8 +1,8 @@
 // metel-core#2078 with RFC-0219 rule 7: the clone of a Copy struct holding a `copy var` closure owns an independent copy of
 // the closure's state, as a use by value does.
-copy struct Counter { next: copy var || -> i64 }
+copy struct Counter { next: copy var fun(): i64 }
 
-fun run(c: copy var || -> i64) -> i64 {
+fun run(c: copy var fun(): i64) -> i64 {
     let h := Counter(next = c);
     var a := h.clone();
     var b := h.clone();

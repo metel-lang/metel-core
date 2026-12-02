@@ -3,7 +3,7 @@
 
 // The ordering comes in as a closure: no aspect grants `<` on a bare `T` yet
 // (RFC-0173 D5, GAP-TYPES-005), so a generic body cannot compare two `T`s itself.
-fun clamp<T: Copy>(v: T, lo: T, hi: T, lt: |T, T| -> boolean) -> T {
+fun clamp<T: Copy>(v: T, lo: T, hi: T, lt: fun(T, T): boolean) -> T {
     if (lt(v, lo)) { lo }
     else if (lt(hi, v)) { hi }
     else { v }
@@ -14,7 +14,7 @@ fun clamp<T: Copy>(v: T, lo: T, hi: T, lt: |T, T| -> boolean) -> T {
 // so requiring `Copy` keeps the callbacks and the turbofish call sites exactly as they
 // were — the alternative, `f: (&T) -> U`, would put a deref in every closure of a fixture
 // that is about sized numeric types, not references.
-fun map_to_list<T: Copy, U>(src: [T], f: |T| -> U) -> List<U> {
+fun map_to_list<T: Copy, U>(src: [T], f: fun(T): U) -> List<U> {
     var out: List<U> := List::new();
     for (x in src) {
         out.push(f(x));

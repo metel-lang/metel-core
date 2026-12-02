@@ -1,6 +1,6 @@
 struct Pair { left: String, right: String }
 type Empty := Pair.{};
-type Callback := once || -> Pair;
+type Callback := once fun(): Pair;
 
 fun empty() -> Pair.{} {
     let pair := Pair(left = "old", right = "gone");

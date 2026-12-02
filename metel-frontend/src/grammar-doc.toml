@@ -895,6 +895,11 @@ mode = "named"
 name = "FunType"
 section = "Types"
 [[rule]]
+pest = "retired_fun_type"
+mode = "named"
+name = "RetiredFunType"
+section = "Types"
+[[rule]]
 pest = "fun_type_qualifier"
 mode = "named"
 name = "FunTypeQualifier"

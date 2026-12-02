@@ -24,7 +24,7 @@ fun test_mutable_fun_ptr_call() {
 }
 
 // Function taking &() -> T and calling it directly
-fun call_via_ptr(f: &|| -> i64) -> i64 {
+fun call_via_ptr(f: &fun(): i64) -> i64 {
     return f();
 }
 
@@ -34,7 +34,7 @@ fun test_fun_ptr_param() {
 }
 
 // Array<&() -> ()> — iteration and call via auto-deref
-fun apply_ptrs(fns: Array<&|| -> ()>) {
+fun apply_ptrs(fns: Array<&fun(): ()>) {
     for (f in fns) {
         f();
     }
@@ -59,7 +59,7 @@ fun test_closure_captures_fun_ptr() {
     var x := 0;
     var p: &var i64 := &var x;
     var inc := [&var p] var || { *p += 1; };
-    var inc_ptr: &var var || -> () := &var inc;
+    var inc_ptr: &var var fun(): () := &var inc;
     var double_via_ptr := [&var inc_ptr] var || -> () {
         inc_ptr();                   // auto-deref: calls the captured reference
         inc_ptr();

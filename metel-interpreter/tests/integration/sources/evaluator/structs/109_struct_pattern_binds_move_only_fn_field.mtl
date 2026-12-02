@@ -3,7 +3,7 @@
 // (RFC-0154 pipe notation), and that binding is move-only (RFC-0166). Calling
 // the bound closure once is fine; the negative half -- using it twice by value
 // -- is covered by typechecking/structs/neg_49.
-struct Pair { op: |i64| -> i64, n: i64 }
+struct Pair { op: fun(i64): i64, n: i64 }
 
 fun main() {
     let p := Pair(op = |x: i64| { x * 2 }, n = 5);

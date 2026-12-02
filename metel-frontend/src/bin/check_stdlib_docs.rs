@@ -98,8 +98,8 @@ fn render_type(t: &TypeExpr) -> String {
         TypeExpr::Reference(inner) => format!("&{}", render_type(inner)),
         TypeExpr::MutReference(inner) => format!("&var {}", render_type(inner)),
         // The doc's own convention for a function-type parameter uses
-        // ordinary parens (`(T) -> U`), not the real `|T| -> U` written-type
-        // syntax (RFC-0154) -- e.g. `.map(f)`'s documented signature is
+        // ordinary parens (`(T) -> U`), not the real `fun(T): U` written-type
+        // syntax (RFC-0240) -- e.g. `.map(f)`'s documented signature is
         // `<U>((T) -> U) -> Option<U>`. Matched here, not the literal
         // source spelling, since that's what a correct row actually reads.
         TypeExpr::Fun {

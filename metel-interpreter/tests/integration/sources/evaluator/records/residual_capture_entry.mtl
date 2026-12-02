@@ -1,5 +1,5 @@
 struct Pair { left: String, right: String }
-type Callback := once var || -> Pair;
+type Callback := once var fun(): Pair;
 
 fun main() {
     var pair := Pair(left = "old", right = "gone");

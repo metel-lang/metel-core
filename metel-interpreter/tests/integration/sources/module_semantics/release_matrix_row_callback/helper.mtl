@@ -1,6 +1,6 @@
 pub struct Packet<R> { pub id: i64, pub data: .{ ..R } }
 pub type EmptyPacket := Packet<.{}>;
-pub type Callback := once || -> i64;
+pub type Callback := once fun(): i64;
 
 pub fun make<..R>(id: i64, data: .{ R }) -> Packet<R> {
     Packet(id = id, data = data)

@@ -9,7 +9,7 @@ fun main() {
     assert(s.k == 5);
     let t := (Local(n = 2), 3);
     assert(t.0.describe() == 2);
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     let u := .{ .f = inc, .l = Local(n = 3) };
     assert((u.f)(1) == 2);
     assert(u.l.describe() == 3);

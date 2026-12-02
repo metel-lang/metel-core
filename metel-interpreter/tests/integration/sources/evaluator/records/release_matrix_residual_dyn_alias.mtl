@@ -6,7 +6,7 @@ extend<..R: .{ .name: String, .. }> .{ R }: Describe {
     fun describe(&self) -> String { self.name.clone() }
 }
 type View := dyn Describe;
-type Callback := once || -> String;
+type Callback := once fun(): String;
 fun display(value: &View) -> String { value.describe() }
 
 fun main() {

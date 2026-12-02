@@ -13,14 +13,14 @@ enum MyResult<T, E> {
     Err { error: E },
 }
 
-fun result_map<T, U, E>(r: MyResult<T, E>, f: |T| -> U) -> MyResult<U, E> {
+fun result_map<T, U, E>(r: MyResult<T, E>, f: fun(T): U) -> MyResult<U, E> {
     match (r) {
         MyResult::Ok  { value } => MyResult::Ok(value = f(value)),
         MyResult::Err { error } => MyResult::Err(error = error),
     }
 }
 
-fun result_and_then<T, U, E>(r: MyResult<T, E>, f: |T| -> MyResult<U, E>) -> MyResult<U, E> {
+fun result_and_then<T, U, E>(r: MyResult<T, E>, f: fun(T): MyResult<U, E>) -> MyResult<U, E> {
     match (r) {
         MyResult::Ok  { value } => f(value),
         MyResult::Err { error } => MyResult::Err(error = error),
@@ -88,7 +88,7 @@ fun stack_empty(s: &Stack) -> boolean {
 
 // ── Generic array combinators ─────────────────────────────────────────────────
 
-fun filter<T: Clone>(arr: [T], pred: |&T| -> boolean) -> [T] {
+fun filter<T: Clone>(arr: [T], pred: fun(&T): boolean) -> [T] {
     var out: List<T> := List::new();
     var i := 0;
     while (i < arr.len()) {
@@ -100,19 +100,19 @@ fun filter<T: Clone>(arr: [T], pred: |&T| -> boolean) -> [T] {
     out.as_slice()
 }
 
-fun map_arr<T, U>(arr: [T], f: |&T| -> U) -> [U] {
+fun map_arr<T, U>(arr: [T], f: fun(&T): U) -> [U] {
     var out: List<U> := List::new();
     for (x in arr) { out.push(f(&x)); }
     out.as_slice()
 }
 
-fun fold<T, A>(arr: [T], init: A, f: |A, &T| -> A) -> A {
+fun fold<T, A>(arr: [T], init: A, f: fun(A, &T): A) -> A {
     var acc := init;
     for (x in arr) { acc = f(acc, &x); }
     acc
 }
 
-fun zip_with<A: Copy, B: Copy, C>(a: [A], b: [B], f: |A, B| -> C) -> [C] {
+fun zip_with<A: Copy, B: Copy, C>(a: [A], b: [B], f: fun(A, B): C) -> [C] {
     var out: List<C> := List::new();
     let len := if (a.len() < b.len()) a.len() else b.len();
     var i := 0;
@@ -123,14 +123,14 @@ fun zip_with<A: Copy, B: Copy, C>(a: [A], b: [B], f: |A, B| -> C) -> [C] {
     out.as_slice()
 }
 
-fun any<T>(arr: [T], pred: |&T| -> boolean) -> boolean {
+fun any<T>(arr: [T], pred: fun(&T): boolean) -> boolean {
     for (x in arr) {
         if (pred(&x)) { return true; }
     }
     false
 }
 
-fun all<T>(arr: [T], pred: |&T| -> boolean) -> boolean {
+fun all<T>(arr: [T], pred: fun(&T): boolean) -> boolean {
     for (x in arr) {
         if (!pred(&x)) { return false; }
     }
@@ -204,7 +204,7 @@ fun concat_int(a: [i64], b: [i64]) -> [i64] {
 
 // ── Option<T> combinators ────────────────────────────────────────────────────
 
-fun find_first<T: Clone>(arr: [T], pred: |&T| -> boolean) -> Option<T> {
+fun find_first<T: Clone>(arr: [T], pred: fun(&T): boolean) -> Option<T> {
     var i := 0;
     while (i < arr.len()) {
         if (pred(&arr[i as u64])) {

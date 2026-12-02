@@ -201,7 +201,7 @@ fun best_attacker_idx(party: [Fighter]) -> Option<i64> {
 fun simulate_rounds(
     f1_init:   Fighter,
     f2_init:   Fighter,
-    action_fn: |&Fighter, &Fighter| -> Action,
+    action_fn: fun(&Fighter, &Fighter): Action,
     n:         i64
 ) -> (Fighter, Fighter) {
     var f1 := f1_init;
@@ -224,9 +224,9 @@ fun simulate_rounds(
 // Uses RFC-0019: `return Option::Some { value: ... }` and `return None`.
 fun battle(
     f1_init:    Fighter,
-    s1:         |&Fighter, &Fighter| -> Action,
+    s1:         fun(&Fighter, &Fighter): Action,
     f2_init:    Fighter,
-    s2:         |&Fighter, &Fighter| -> Action,
+    s2:         fun(&Fighter, &Fighter): Action,
     max_rounds: i64
 ) -> Option<String> {
     var f1 := f1_init;

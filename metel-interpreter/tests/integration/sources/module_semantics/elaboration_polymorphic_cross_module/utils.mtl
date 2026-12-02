@@ -4,4 +4,4 @@ pub fun identity<T>(x: T) -> T { x }
 
 pub fun first<T>(a: T, b: T) -> T { a }
 
-pub fun apply<T>(f: |T| -> T, x: T) -> T { f(x) }
+pub fun apply<T>(f: fun(T): T, x: T) -> T { f(x) }

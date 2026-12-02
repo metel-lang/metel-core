@@ -37,14 +37,14 @@ extend Option<T> {
         }
     }
     // Transform the contained value, leaving `None` untouched.
-    pub fun map<U>(self, f: |T| -> U) -> Option<U> {
+    pub fun map<U>(self, f: fun(T): U) -> Option<U> {
         match (self) {
             Option::Some { value } => Option::Some { value = f(value) },
             _ => Option::None,
         }
     }
     // Chain a computation that itself returns a `Option`.
-    pub fun and_then<U>(self, f: |T| -> Option<U>) -> Option<U> {
+    pub fun and_then<U>(self, f: fun(T): Option<U>) -> Option<U> {
         match (self) {
             Option::Some { value } => f(value),
             _ => Option::None,
@@ -58,7 +58,7 @@ extend Option<T> {
         }
     }
     // The contained value, or the result of `f()` when `None`.
-    pub fun unwrap_or_else(self, f: || -> T) -> T {
+    pub fun unwrap_or_else(self, f: fun(): T) -> T {
         match (self) {
             Option::Some { value } => value,
             _ => f(),
@@ -104,14 +104,14 @@ extend Result<T, E> {
         }
     }
     // Transform the success value, leaving `Err` untouched.
-    pub fun map<U>(self, f: |T| -> U) -> Result<U, E> {
+    pub fun map<U>(self, f: fun(T): U) -> Result<U, E> {
         match (self) {
             Result::Ok { value } => Result::Ok { value = f(value) },
             Result::Err { error } => Result::Err { error = error },
         }
     }
     // Chain a computation that itself returns a `Result`.
-    pub fun and_then<U>(self, f: |T| -> Result<U, E>) -> Result<U, E> {
+    pub fun and_then<U>(self, f: fun(T): Result<U, E>) -> Result<U, E> {
         match (self) {
             Result::Ok { value } => f(value),
             Result::Err { error } => Result::Err { error = error },
@@ -125,7 +125,7 @@ extend Result<T, E> {
         }
     }
     // The success value, or the result of `f()` when `Err`.
-    pub fun unwrap_or_else(self, f: || -> T) -> T {
+    pub fun unwrap_or_else(self, f: fun(): T) -> T {
         match (self) {
             Result::Ok { value } => value,
             _ => f(),
@@ -142,7 +142,7 @@ extend Result<T, E> {
     }
     // Applies `f` to the `Err` value, leaving `Ok` unchanged. Useful for
     // converting between error types.
-    pub fun map_err<F>(self, f: |E| -> F) -> Result<T, F> {
+    pub fun map_err<F>(self, f: fun(E): F) -> Result<T, F> {
         match (self) {
             Result::Ok { value } => Result::Ok { value = value },
             Result::Err { error } => Result::Err { error = f(error) },
@@ -257,7 +257,7 @@ extend List<T> {
     // iterator architecture.
 
     // Apply `f` to each element, collecting the results into a new list.
-    pub fun map<U>(&self, f: |T| -> U) -> List<U> {
+    pub fun map<U>(&self, f: fun(T): U) -> List<U> {
         var out: List<U> := List::new();
         for (x in self.as_slice()) {
             out.push(f(x));
@@ -265,7 +265,7 @@ extend List<T> {
         out
     }
     // Keep only the elements for which `pred` holds.
-    pub fun filter(&self, pred: |T| -> boolean) -> List<T> {
+    pub fun filter(&self, pred: fun(T): boolean) -> List<T> {
         var out: List<T> := List::new();
         for (x in self.as_slice()) {
             if (pred(x)) {
@@ -275,7 +275,7 @@ extend List<T> {
         out
     }
     // Reduce the list to a single value, left to right.
-    pub fun fold<A>(&self, init: A, f: |A, T| -> A) -> A {
+    pub fun fold<A>(&self, init: A, f: fun(A, T): A) -> A {
         var acc := init;
         for (x in self.as_slice()) {
             acc = f(acc, x);
@@ -283,7 +283,7 @@ extend List<T> {
         acc
     }
     // The first element satisfying `pred`, or `None`.
-    pub fun find(&self, pred: |T| -> boolean) -> Option<T> {
+    pub fun find(&self, pred: fun(T): boolean) -> Option<T> {
         for (x in self.as_slice()) {
             if (pred(x)) {
                 return Option::Some(value = x);

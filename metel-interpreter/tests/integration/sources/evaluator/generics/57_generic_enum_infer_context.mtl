@@ -8,7 +8,7 @@ enum Either<L, R> {
     Right { val: R },
 }
 
-fun either_map_left<L, R, M>(e: Either<L, R>, f: |L| -> M) -> Either<M, R> {
+fun either_map_left<L, R, M>(e: Either<L, R>, f: fun(L): M) -> Either<M, R> {
     match (e) {
         Either::Left  { val } => Either::Left(val = f(val)),
         Either::Right { val } => Either::Right(val = val),

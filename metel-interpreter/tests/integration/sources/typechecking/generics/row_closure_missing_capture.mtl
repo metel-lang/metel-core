@@ -1,4 +1,4 @@
-type Callback := once || -> i64;
+type Callback := once fun(): i64;
 fun invoke(f: Callback) -> i64 { f() }
 
 fun transition<..R: !{.token}>(r: .{ R }) -> .{ .token: String, R } {

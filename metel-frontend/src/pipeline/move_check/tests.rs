@@ -1965,8 +1965,8 @@ fn abstract_ownership_reports_preparation_and_consumer_fallbacks_without_partial
         r#"
 aspect Marker;
 fun item(k: i64) -> i64 { k }
-struct Takes<T> { f: |T| -> i64 }
-fun preparation<T>(value: T, other: |i64| -> i64) { fun nested<U>(held: U) -> U { held } let held := Takes(f = |k: T| -> i64 { 0 }); }
+struct Takes<T> { f: fun(T): i64 }
+fun preparation<T>(value: T, other: fun(i64): i64) { fun nested<U>(held: U) -> U { held } let held := Takes(f = |k: T| -> i64 { 0 }); }
 fun ownership<T>(value: T, holder: dyn Marker) {
     let first := value; let second := value; let held := holder;
 }
@@ -2330,27 +2330,27 @@ fun main() {}
 fn abstract_ownership_checks_callable_boundaries_without_reconstruction() {
     let report = move_report_for_source_with(
         r#"
-fun invoke(callback: once || -> i64) -> i64 { callback() }
-fun returned<T>(value: T) -> once || -> T { [value] once || { value } }
+fun invoke(callback: once fun(): i64) -> i64 { callback() }
+fun returned<T>(value: T) -> once fun(): T { [value] once || { value } }
 fun annotated<T: Copy>(value: T) {
-    let callback: once || -> T := [value] once || { value };
+    let callback: once fun(): T := [value] once || { value };
     let first := callback; let second := callback;
 }
 fun argument<T>(value: T) {
     let callback := [value] once || { 1 };
     invoke(callback); callback();
 }
-fun explicit<T>(value: T) -> once || -> T { return [value] once || { value }; }
-fun branch<T>(value: T, other: T, flag: boolean) -> once || -> T {
+fun explicit<T>(value: T) -> once fun(): T { return [value] once || { value }; }
+fun branch<T>(value: T, other: T, flag: boolean) -> once fun(): T {
     if (flag) { [value] once || { value } } else { [other] once || { other } }
 }
 fun ascribed<T: Copy>(value: T) {
-    let callback := ([value] once || { value }: once || -> T);
+    let callback := ([value] once || { value }: once fun(): T);
     let first := callback; let second := callback;
 }
 fun preserved<T: Copy>(value: T) {
     let source := [value] once || -> T { value };
-    let callback: once || -> T := source;
+    let callback: once fun(): T := source;
     source();
     let first := callback; let second := callback;
 }
@@ -4165,7 +4165,7 @@ fn function_values_are_copy() {
         r#"
 fun increment(value: i64) -> i64 { value + 1 }
 
-fun apply(f: |i64| -> i64) -> i64 { f(1) }
+fun apply(f: fun(i64): i64) -> i64 { f(1) }
 
 fun main() {
 let f := increment;

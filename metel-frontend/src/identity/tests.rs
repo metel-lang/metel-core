@@ -995,7 +995,7 @@ fn a_name_that_is_not_a_generic_parameter_has_no_parameter_identity() {
 #[test]
 fn a_method_sees_its_impls_parameters_and_its_own() {
     let source =
-        "struct W<T> { v: T } extend<T> W<T> { fun map<U>(self, f: |T| -> U) -> U { f(self.v) } }";
+        "struct W<T> { v: T } extend<T> W<T> { fun map<U>(self, f: fun(T): U) -> U { f(self.v) } }";
     let program = crate::pipeline::parsing::parser::parse(source, "test.mtl").expect("parse");
     let fixture = Fixture::build(source);
     let crate::data::ast::Decl::Impl(impl_block) = &program.decls[1] else {

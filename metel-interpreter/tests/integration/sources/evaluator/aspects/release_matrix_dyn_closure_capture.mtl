@@ -5,7 +5,7 @@ extend User: Describe {
 }
 
 type View := dyn Describe;
-type Callback := once || -> String;
+type Callback := once fun(): String;
 
 fun main() {
     let user := User(name = "captured");

@@ -1,8 +1,8 @@
 // v0.16.0 integration: the `copy` function-type qualifier x dotted row labels x tuples as rows x record spread x assignment.
 // A copy function value is stored in a record and a tuple, survives a spread, is duplicated by value and called.
-fun apply(f: copy |i64| -> i64, x: i64) -> i64 { f(x) }
+fun apply(f: copy fun(i64): i64, x: i64) -> i64 { f(x) }
 fun main() {
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     let r := .{ .f = inc, .n = 1 };
     let t := (inc, 2);
     let s := .{ ..r, .n = 5 };

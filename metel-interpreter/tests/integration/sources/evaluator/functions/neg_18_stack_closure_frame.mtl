@@ -1,7 +1,7 @@
 // An anonymous closure passed as an argument and then called must appear in
 // the stack trace as "<closure>".
 
-fun apply(f: || -> i64) -> i64 {
+fun apply(f: fun(): i64) -> i64 {
     f()
 }
 

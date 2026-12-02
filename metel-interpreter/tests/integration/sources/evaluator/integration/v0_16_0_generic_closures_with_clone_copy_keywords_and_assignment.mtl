@@ -6,7 +6,7 @@ copy struct Holder { pub tag: Tag, pub boxed: Boxed<i64> }
 
 fun scale(factor: i64, value: i64) -> i64 { factor * value }
 
-fun run<T: Clone>(seed: T, f: copy |i64| -> i64, h: Holder) -> i64 {
+fun run<T: Clone>(seed: T, f: copy fun(i64): i64, h: Holder) -> i64 {
     let spare := seed.clone();
     let boxed := Option::Some(value = seed.clone());
     let again := boxed.clone();
@@ -19,14 +19,14 @@ fun run<T: Clone>(seed: T, f: copy |i64| -> i64, h: Holder) -> i64 {
     acc
 }
 
-fun twice<T>(f: copy |i64| -> i64, unused: T) -> i64 {
+fun twice<T>(f: copy fun(i64): i64, unused: T) -> i64 {
     let a := f;
     let b := f;
     a(1) + b(2)
 }
 
 fun main() {
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     let h := Holder(tag = Tag(n = 1), boxed = Boxed(value = 2));
     assert(run("s", inc, h) == 11);
     assert(twice(inc, 0) == 5);

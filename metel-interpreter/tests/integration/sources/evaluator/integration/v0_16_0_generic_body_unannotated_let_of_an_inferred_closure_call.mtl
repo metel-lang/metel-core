@@ -10,7 +10,7 @@ fun with_param<T>(unused: T) -> i64 {
     let r := g(3);
     r + 1
 }
-fun through_copy_function<T>(unused: T, f: copy |i64| -> i64) -> i64 {
+fun through_copy_function<T>(unused: T, f: copy fun(i64): i64) -> i64 {
     let g := || { f(3) };
     let r := g();
     r + 1
@@ -26,7 +26,7 @@ fun nested<T>(unused: T) -> i64 {
     r + 1
 }
 fun main() {
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     assert(literal(0) == 4);
     assert(with_param(0) == 4);
     assert(through_copy_function(0, inc) == 5);

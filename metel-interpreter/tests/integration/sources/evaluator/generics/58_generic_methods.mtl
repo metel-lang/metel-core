@@ -15,7 +15,7 @@ extend Box<T> {
         self.value
     }
     // Method-level generic `U` recovered from the closure argument.
-    fun map<U>(self, f: |T| -> U) -> Box<U> {
+    fun map<U>(self, f: fun(T): U) -> Box<U> {
         Box { value = f(self.value) }
     }
     fun get(self) -> T {
@@ -42,7 +42,7 @@ extend Maybe<T> {
             _ => fallback,
         }
     }
-    fun map<U>(self, f: |T| -> U) -> Maybe<U> {
+    fun map<U>(self, f: fun(T): U) -> Maybe<U> {
         match (self) {
             Maybe::Just { value } => Maybe::Just { value = f(value) },
             _ => Maybe::Nothing,

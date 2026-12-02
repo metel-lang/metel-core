@@ -1,9 +1,9 @@
 // Closure returning a closure (currying).
-fun add_n(n: i64) -> |i64| -> i64 {
+fun add_n(n: i64) -> fun(i64): i64 {
     |x: i64| -> i64 { n + x }
 }
-fun scale_then_add(factor: i64) -> |i64| -> |i64| -> i64 {
-    |base: i64| -> |i64| -> i64 {
+fun scale_then_add(factor: i64) -> fun(i64): fun(i64): i64 {
+    |base: i64| -> fun(i64): i64 {
         |x: i64| -> i64 { factor * base + x }
     }
 }

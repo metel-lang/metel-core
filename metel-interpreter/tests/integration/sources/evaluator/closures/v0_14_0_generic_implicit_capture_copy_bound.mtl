@@ -1,5 +1,5 @@
 // The same shape is legal when the definition grants `Copy` (#273).
-fun keep<A: Copy>(a: A) -> |i64| -> (i64, A) {
+fun keep<A: Copy>(a: A) -> fun(i64): (i64, A) {
     |b: i64| -> (i64, A) { (b, a) }
 }
 

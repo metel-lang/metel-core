@@ -166,7 +166,7 @@ impl std::fmt::Display for InferType {
             InferType::Var(v) => write!(f, "{v}"),
             InferType::Never => write!(f, "!"),
             InferType::Fun(params, ret, call_mult, use_mult, call_mutation) => {
-                // RFC-0219: a copyable function type is written `copy |T| -> U`.
+                // RFC-0219: a copyable function type is written `copy fun(T): U`.
                 if *use_mult == UseMultiplicity::Copy {
                     write!(f, "copy ")?;
                 }
@@ -176,14 +176,14 @@ impl std::fmt::Display for InferType {
                 if *call_mutation == CallMutation::Mutating {
                     write!(f, "var ")?;
                 }
-                write!(f, "|")?;
+                write!(f, "fun(")?;
                 for (i, p) in params.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
                     write!(f, "{p}")?;
                 }
-                write!(f, "| -> {ret}")
+                write!(f, "): {ret}")
             }
             // RFC-0151: a one-element tuple is written `(A,)`.
             // The empty closed row is the unit type and prints as `()` (RFC-0231).
@@ -366,7 +366,7 @@ fn render_with_names(
             .cloned()
             .unwrap_or_else(|| ty.to_string()),
         InferType::Fun(params, ret, call_mult, use_mult, call_mutation) => format!(
-            "{}{}{}|{}| -> {}",
+            "{}{}{}fun({}): {}",
             if *use_mult == UseMultiplicity::Copy {
                 "copy "
             } else {
