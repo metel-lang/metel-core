@@ -730,7 +730,9 @@ fn lower_projections_in_expr(expr: &Expr, generics: &std::collections::HashSet<S
             type_args,
             args,
             span,
+            input_first,
         } => Expr::Call {
+            input_first: *input_first,
             callee: Box::new(go(callee)),
             type_args: type_args
                 .iter()
@@ -745,7 +747,9 @@ fn lower_projections_in_expr(expr: &Expr, generics: &std::collections::HashSet<S
             type_args,
             args,
             span,
+            input_first,
         } => Expr::MethodCall {
+            input_first: *input_first,
             receiver: Box::new(go(receiver)),
             method: method.clone(),
             type_args: type_args

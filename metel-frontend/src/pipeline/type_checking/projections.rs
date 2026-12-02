@@ -1224,6 +1224,7 @@ impl Cx<'_> {
                 type_args,
                 args,
                 span,
+                ..
             } => {
                 self.expr(callee, generics, self_allowed, self_target, local_types)?;
                 for ty in type_args {

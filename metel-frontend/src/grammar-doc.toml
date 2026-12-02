@@ -500,6 +500,12 @@ mode = "named"
 name = "AssignOp"
 section = "Expressions"
 [[rule]]
+pest = "pipeline_expr"
+mode = "named"
+name = "PipelineExpression"
+section = "Expressions"
+
+[[rule]]
 pest = "or_expr"
 mode = "named"
 name = "LogicalOrExpression"

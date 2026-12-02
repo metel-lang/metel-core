@@ -839,12 +839,14 @@ pub enum Expr {
     },
     Call {
         callee: Box<Expr>,
+        input_first: bool,
         type_args: Vec<TypeExpr>,
         args: Vec<Expr>,
         span: Span,
     },
     MethodCall {
         receiver: Box<Expr>,
+        input_first: bool,
         method: String,
         type_args: Vec<TypeExpr>,
         args: Vec<Expr>,
