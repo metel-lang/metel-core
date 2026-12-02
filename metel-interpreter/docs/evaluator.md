@@ -354,22 +354,19 @@ Method dispatch no longer looks up synthetic environment keys. `eval_expr` resol
 
 ### Aspect object dispatch — `dyn Aspect` (v0.13.0, RFC-0008)
 
-> *Runtime shape recorded in ADR-0053.*
+The frontend emits `TypedExpr::DynCoerce` with the erased type and its method
+evidence. The type identifies the principal aspect by declaration and type
+arguments. Each method slot names its declaring aspect, including inherited
+methods. An ordinary written implementation supplies a checked implementation
+site. Embedded implementations and structural cases that use existing row
+guards are resolved while packing.
 
-A `dyn Aspect` value is `Value::DynAspect { data: Rc<RefCell<Value>>, type_id, aspect_id,
-aspect_name, type_args }` — a tagged wrapper, **not** a fat pointer, and there is **no
-generated vtable**. `type_id` is the wrapped value's concrete type, resolved once by
-`resolve_value_type_id` at coercion time. A method call on a `dyn Aspect` goes through the
-exact same path as any method call: `resolve_value_type_id` returns `type_id` directly, and
-`get_regular_method(type_id, name)` finds the concrete type's method — the type-keyed
-registry *is* the dispatch table. `aspect_id` is not consulted at call time (it is for
-`value_to_type` and object-safety diagnostics). `&var dyn` mutable-receiver dispatch works
-because `data` is a shared `RefCell`.
-
-Coercion is an explicit `TypedExpr::DynCoerce` node the checker plants at every
-expected-`dyn` position (argument, `let`, array / `List` element, `return`, `break`);
-object safety (RFC-0008 §3) is enforced entirely in the frontend, so a value only reaches
-`DynCoerce` if its aspect already passed.
+The evaluator stores the selected methods with the payload in
+`Value::DynAspect`. Later calls read that table directly. Generic argument
+reconstruction keeps the erased type and does not expose the payload type.
+A borrowed package keeps the original cell or field path. For an owned
+package stored in a field or array element, a method uses its payload cell and
+leaves the package in place.
 
 ---
 

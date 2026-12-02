@@ -388,7 +388,9 @@ fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
                     // the fat pointer isn't known until the receiver value
                     // exists at runtime, so there's nothing here to look up by
                     // type name).
-                    Type::Dyn { aspect, .. } => resolve_dyn_dispatch(cx, aspect),
+                    Type::Dyn {
+                        aspect, aspect_id, ..
+                    } => resolve_dyn_dispatch(cx, aspect, *aspect_id),
                     ty => {
                         let recv_type = receiver_type_name(ty);
                         let recv_id = receiver_type_id(ty, recv_type.as_deref(), cx);
@@ -509,7 +511,14 @@ fn elaborate_match_arm(arm: &mut TypedMatchArm, cx: &ElabCtx<'_>) {
 /// on `Type::Dyn` is resolved to its declaring module in the scope of the module the call
 /// appears in, then to that aspect's `SymbolId`. `Inherent` when it doesn't resolve —
 /// same fallback as before this was module-aware.
-fn resolve_dyn_dispatch(cx: &ElabCtx<'_>, aspect: &str) -> MethodDispatch {
+fn resolve_dyn_dispatch(
+    cx: &ElabCtx<'_>,
+    aspect: &str,
+    identity: Option<SymbolId>,
+) -> MethodDispatch {
+    if let Some(aspect_id) = identity {
+        return MethodDispatch::Aspect { aspect_id };
+    }
     cx.map
         .registry
         .aspect_declaring_module_in(cx.current_module, aspect)

@@ -1,0 +1,285 @@
+//! Impl selection and interface construction for aspect objects.
+
+use super::{
+    AspectAssumptions, AspectEntry, AspectMethod, GenericBound, InferType, Span, SymbolId, Type,
+    TypeDefinitionRegistry, TypeVar, TypeVarGenerator, contains_type_var, dyn_heads_match,
+    nested_fun_axes_match_at, type_to_infer, unify,
+};
+
+#[derive(Debug, Clone)]
+pub(super) struct ErasedImpl {
+    target: InferType,
+    arguments: Vec<InferType>,
+    variables: Vec<TypeVar>,
+    positive: Vec<Vec<GenericBound>>,
+    negative: Vec<Vec<GenericBound>>,
+    module: Vec<String>,
+    pub(super) span: Span,
+}
+
+impl TypeDefinitionRegistry {
+    pub(in crate::pipeline::type_checking) fn register_erased_impl(
+        &mut self,
+        module: &[String],
+        implementation: &crate::data::ast::ImplBlock,
+    ) {
+        use super::super::registry::{
+            collect_negative_type_param_bounds, collect_type_param_bounds,
+            type_expr_to_infer_for_registry,
+        };
+        use crate::data::ast::Polarity;
+
+        let Some(aspect_id) = implementation
+            .aspect_name
+            .as_ref()
+            .and_then(|name| self.resolve_type_id(module, name))
+        else {
+            return;
+        };
+        if implementation.polarity != Polarity::Positive {
+            return;
+        }
+        let mut generator = TypeVarGenerator::new();
+        let variables: Vec<_> = implementation
+            .generics
+            .iter()
+            .map(|_| generator.fresh())
+            .collect();
+        let scope = implementation
+            .generics
+            .iter()
+            .zip(&variables)
+            .map(|(param, var)| (param.name.clone(), *var))
+            .collect();
+        let lower = |ty| type_expr_to_infer_for_registry(ty, &scope, self, module);
+        let target = lower(&implementation.target_type);
+        let arguments = implementation.aspect_type_args.iter().map(lower).collect();
+        let positive = collect_type_param_bounds(
+            &implementation.generics,
+            implementation.where_clause.as_ref(),
+        );
+        let negative = collect_negative_type_param_bounds(
+            &implementation.generics,
+            implementation.where_clause.as_ref(),
+        );
+        let candidates = self.erased_impls.entry(aspect_id).or_default();
+        if !candidates
+            .iter()
+            .any(|entry| entry.span == implementation.span)
+        {
+            candidates.push(ErasedImpl {
+                target,
+                arguments,
+                variables,
+                positive,
+                negative,
+                module: module.to_vec(),
+                span: implementation.span.clone(),
+            });
+        }
+    }
+
+    /// Resolve the exact erased impl against the complete instantiated header.
+    pub(in crate::pipeline::type_checking) fn erased_impl_site(
+        &self,
+        source: &InferType,
+        aspect_id: SymbolId,
+        arguments: &[InferType],
+    ) -> Option<&Span> {
+        self.erased_impls
+            .get(&aspect_id)?
+            .iter()
+            .find_map(|candidate| {
+                if arguments.len() != candidate.arguments.len() {
+                    return None;
+                }
+                let mut substitution = unify(&candidate.target, source).ok()?;
+                for (pattern, actual) in candidate.arguments.iter().zip(arguments) {
+                    let pattern = substitution.apply(pattern);
+                    substitution = substitution.compose(&unify(&pattern, actual).ok()?);
+                }
+                // Impl matching uses exact types. Ordinary unification permits
+                // conversions such as owning arrays to array views.
+                let matches_exactly = |pattern: &InferType, actual: &InferType| {
+                    let resolved = substitution.apply(pattern);
+                    resolved == *actual && nested_fun_axes_match_at(&resolved, actual, 1)
+                };
+                if !matches_exactly(&candidate.target, source)
+                    || !candidate
+                        .arguments
+                        .iter()
+                        .zip(arguments)
+                        .all(|(pattern, actual)| matches_exactly(pattern, actual))
+                {
+                    return None;
+                }
+                let resolved: Vec<_> = candidate
+                    .variables
+                    .iter()
+                    .map(|var| substitution.apply(&InferType::Var(*var)))
+                    .collect();
+                if resolved.iter().any(contains_type_var)
+                    || !self.check_conditional_entry(
+                        &candidate.module,
+                        &resolved,
+                        &candidate.positive,
+                        &candidate.negative,
+                        &AspectAssumptions::new(),
+                    )
+                {
+                    return None;
+                }
+                Some(&candidate.span)
+            })
+    }
+
+    pub(in crate::pipeline::type_checking) fn erased_method_evidence(
+        &self,
+        module: &[String],
+        actual: &Type,
+        aspect: &str,
+        aspect_id: SymbolId,
+        type_args: &[Type],
+    ) -> Option<Vec<crate::data::typed_ast::ErasedMethod>> {
+        let interface = self.erased_aspect_interface(module, aspect, Some(aspect_id));
+        if interface.is_empty() {
+            return None;
+        }
+        let source = type_to_infer(actual);
+        let arguments: Vec<_> = type_args.iter().map(type_to_infer).collect();
+        let mut methods = Vec::new();
+        for (name, id, entry) in interface {
+            let id = id?;
+            let arguments = if id == aspect_id {
+                arguments.as_slice()
+            } else {
+                &[]
+            };
+            let site = self.erased_impl_site(&source, id, arguments);
+            if site.is_none()
+                && (!arguments.is_empty()
+                    || self
+                        .aspects
+                        .get(&name)
+                        .is_some_and(|entries| entries.len() > 1)
+                    || !self.type_satisfies_aspect(&entry.declaring_module, actual, &name))
+            {
+                return None;
+            }
+            methods.extend(
+                entry
+                    .method_defs
+                    .iter()
+                    .filter(|method| method.generics.is_empty())
+                    .map(|method| crate::data::typed_ast::ErasedMethod {
+                        aspect_id: id,
+                        name: method.name.clone(),
+                        impl_site: site.cloned(),
+                    }),
+            );
+        }
+        Some(methods)
+    }
+
+    pub(crate) fn erased_aspect_interface(
+        &self,
+        module: &[String],
+        name: &str,
+        identity: Option<SymbolId>,
+    ) -> Vec<(String, Option<SymbolId>, &AspectEntry)> {
+        let mut interface: Vec<(String, Option<SymbolId>, &AspectEntry)> = Vec::new();
+        let mut pending = Vec::new();
+        if let Some((name, id, entry)) = self.erased_aspect_entry(module, name, identity) {
+            pending.push((name, id, entry));
+        }
+        while let Some((name, id, entry)) = pending.pop() {
+            if interface
+                .iter()
+                .any(|(n, i, _)| dyn_heads_match(n, *i, &name, id))
+            {
+                continue;
+            }
+            interface.push((name, id, entry));
+            for parent in entry.supers.iter().rev() {
+                if let Some(parent) =
+                    self.erased_aspect_entry(&entry.declaring_module, parent, None)
+                {
+                    pending.push(parent);
+                }
+            }
+        }
+        interface
+    }
+
+    fn erased_aspect_entry(
+        &self,
+        module: &[String],
+        name: &str,
+        identity: Option<SymbolId>,
+    ) -> Option<(String, Option<SymbolId>, &AspectEntry)> {
+        let identity = identity.or_else(|| self.resolve_type_id(module, name));
+        let canonical = identity
+            .and_then(|id| self.declared_type_name_for_id(id))
+            .or_else(|| self.canonicalize_type_name(module, name))
+            .unwrap_or_else(|| name.to_owned());
+        let entry = if let Some(id) = identity {
+            self.aspects.get(&canonical)?.iter().find(|entry| {
+                self.resolve_type_id(&entry.declaring_module, &canonical) == Some(id)
+            })?
+        } else {
+            self.aspect_entry_in(module, &canonical)?
+        };
+        Some((canonical, identity, entry))
+    }
+
+    pub(in crate::pipeline::type_checking) fn erased_aspect_supports_bound(
+        &self,
+        module: &[String],
+        principal: &str,
+        identity: Option<SymbolId>,
+        bound: &str,
+    ) -> bool {
+        let Some((bound, required, entry)) = self.erased_aspect_entry(module, bound, None) else {
+            return false;
+        };
+        self.erased_aspect_interface(module, principal, identity)
+            .iter()
+            .any(|(name, id, _)| dyn_heads_match(name, *id, &bound, required))
+            && self
+                .erased_aspect_interface(&entry.declaring_module, &bound, required)
+                .iter()
+                .all(|(_, _, entry)| {
+                    entry
+                        .method_defs
+                        .iter()
+                        .all(|method| method.generics.is_empty())
+                })
+    }
+
+    pub(crate) fn erased_aspect_method(
+        &self,
+        module: &[String],
+        name: &str,
+        identity: Option<SymbolId>,
+        method: &str,
+    ) -> Option<(Option<SymbolId>, &AspectEntry, &AspectMethod)> {
+        let mut matches = self
+            .erased_aspect_interface(module, name, identity)
+            .into_iter()
+            .filter_map(|(_, id, entry)| {
+                Some((
+                    id,
+                    entry,
+                    entry.method_defs.iter().find(|m| m.name == method)?,
+                ))
+            });
+        let first = matches.next()?;
+        if first.0 == identity.or_else(|| self.resolve_type_id(module, name))
+            || matches.next().is_none()
+        {
+            Some(first)
+        } else {
+            None
+        }
+    }
+}

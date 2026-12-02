@@ -1,0 +1,7 @@
+aspect Base { fun base(&self) -> i64; }
+aspect Child requires Base { fun child(&self) -> i64; }
+struct S {}
+extend S: Base { fun base(&self) -> i64 { 17 } }
+extend S: Child { fun child(&self) -> i64 { 23 } }
+fun helper<T: Child>(x: &T) -> i64 { x.base() }
+fun main() { let d: dyn Child := S(); assert(d.base() == 17); assert(helper(&d) == 17); }

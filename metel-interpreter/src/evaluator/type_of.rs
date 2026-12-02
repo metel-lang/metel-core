@@ -121,10 +121,12 @@ pub(super) fn value_to_type(value: &Value, registry: &TypeDefinitionRegistry, sp
         // type underneath `data` — that's the entire point of the fat pointer.
         Value::DynAspect {
             aspect_name,
+            aspect_id,
             type_args,
             ..
         } => Type::Dyn {
             aspect: aspect_name.clone(),
+            aspect_id: Some(*aspect_id),
             type_args: type_args.clone(),
         },
     }

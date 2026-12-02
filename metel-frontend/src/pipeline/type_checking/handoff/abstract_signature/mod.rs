@@ -275,7 +275,12 @@ impl SignatureFreezer<'_> {
                 brand: brand.clone(),
                 fields: self.fields(fields)?,
             },
-            InferType::Dyn { aspect, type_args } => AbstractType::Dyn {
+            InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } => AbstractType::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 arguments: self.items(type_args)?,
             },

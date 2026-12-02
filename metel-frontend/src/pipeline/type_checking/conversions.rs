@@ -472,6 +472,8 @@ fn type_expr_to_infer_in_context(
                 unreachable!("dyn_type grammar only ever produces a named_type bound")
             };
             // An aspect imported `as Alias` names the declared aspect (metel-core#1223).
+            let aspect_id =
+                assoc_ctx.and_then(|ctx| ctx.registry.resolve_type_id(ctx.current_module, aspect));
             let aspect = assoc_ctx
                 .and_then(|ctx| {
                     ctx.registry
@@ -479,6 +481,7 @@ fn type_expr_to_infer_in_context(
                 })
                 .unwrap_or_else(|| aspect.clone());
             InferType::Dyn {
+                aspect_id,
                 aspect,
                 type_args: args
                     .iter()
@@ -644,11 +647,6 @@ pub(super) fn type_expr_to_infer_with_assoc_ctx(
     )
 }
 
-/// Convert `te` with the parameters in `scope` and nothing else resolved from context.
-pub(super) fn type_expr_to_infer_in_scope(te: &TypeExpr, scope: GenericScope<'_>) -> InferType {
-    type_expr_to_infer_in_context(te, Some(scope), None, None)
-}
-
 /// As [`type_expr_to_infer_with_assoc_ctx`] with no generic parameter in scope.
 pub(super) fn type_expr_to_infer_in_assoc_ctx(
     te: &TypeExpr,
@@ -757,7 +755,12 @@ pub(super) fn infer_type_to_type(ty: &InferType, span: &Span) -> Result<Type, Me
                 .map(|(name, ty)| Ok((name.clone(), infer_type_to_type(ty, span)?)))
                 .collect::<Result<Vec<_>, MetelError>>()?,
         }),
-        InferType::Dyn { aspect, type_args } => Ok(Type::Dyn {
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => Ok(Type::Dyn {
+            aspect_id: *aspect_id,
             aspect: aspect.clone(),
             type_args: type_args
                 .iter()

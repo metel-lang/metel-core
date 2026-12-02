@@ -1,0 +1,4 @@
+aspect Produce<T> { fun get(&self) -> T; }
+struct Number {}
+extend Number: Produce<i64> { fun get(&self) -> i64 { 42 } }
+fun main() { let d: dyn Produce<String> := Number(); println(d.get()); }

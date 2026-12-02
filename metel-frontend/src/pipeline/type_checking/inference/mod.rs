@@ -18,6 +18,7 @@ use super::conversions::{
     type_expr_to_infer_with_generics, type_expr_to_infer_with_generics_and_self,
     type_expr_to_infer_with_self, type_to_infer,
 };
+use super::type_engine::contains_dyn_erasure;
 
 /// A resolved struct field alongside the declaration metadata needed to
 /// finish typing the access: the substitution-ready field entry, its
@@ -274,7 +275,12 @@ fn freshen_anonymous_row_args(ty: InferType, ctx: &mut InferContext) -> InferTyp
             use_,
             mutation,
         ),
-        InferType::Dyn { aspect, type_args } => InferType::Dyn {
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => InferType::Dyn {
+            aspect_id,
             aspect,
             type_args: type_args
                 .into_iter()
@@ -323,13 +329,8 @@ fn dyn_array_elem_ann(ann: &TypeExpr) -> Option<&TypeExpr> {
 /// the same use case via `push`, one element at a time, so this is the
 /// array-literal-specific gap).
 ///
-/// Constraining each element against `elem_ty` (rather than unifying them
-/// against each other) reuses the ordinary `ctx.add_constraint` mechanism —
-/// nothing new: the already-existing permissive `Dyn`-vs-concrete `unify`
-/// arm (RFC-0008 slice 2) already accepts any concrete element against a
-/// `Dyn` element type, deferring the real aspect-satisfaction check to
-/// `maybe_dyn_coerce` in Pass 2 construction, same as every other coercion
-/// site.
+/// Each literal element gets its own expected-type constraint so that erasure
+/// can be checked and emitted for each value during construction.
 ///
 /// Scoped narrowly to the two call sites that already have a genuine
 /// annotation in hand (`Decl::Let`/`Decl::Mut`) — a heterogeneous array
@@ -346,9 +347,41 @@ fn infer_dyn_array_literal(
 ) -> Result<InferType, MetelError> {
     for elem in elems {
         let ty = infer_expr(elem, ctx, fun_generalizations)?;
-        ctx.add_constraint(ty, elem_ty.clone(), span.clone());
+        ctx.add_expected_constraint(ty, elem_ty.clone(), span.clone());
     }
     Ok(InferType::Array(Box::new(elem_ty.clone())))
+}
+
+fn infer_annotated_dyn_fields(
+    expr: &Expr,
+    expected: &InferType,
+    ctx: &mut InferContext,
+    generalizations: &mut Vec<FunGeneralization>,
+) -> Result<InferType, MetelError> {
+    if let (
+        Expr::RecordLiteral {
+            fields,
+            spread: None,
+            ..
+        },
+        InferType::Record(declared),
+    ) = (expr, expected)
+        && contains_dyn_erasure(expected)
+    {
+        let mut result = Vec::with_capacity(fields.len());
+        for (name, value) in fields {
+            let field = if let Some((_, hint)) = declared.iter().find(|(label, _)| label == name) {
+                let found = infer_annotated_dyn_fields(value, hint, ctx, generalizations)?;
+                constrain_at_declared_boundary(ctx, found, hint.clone(), value.span().clone())
+            } else {
+                infer_expr(value, ctx, generalizations)?
+            };
+            result.push((name.clone(), field));
+        }
+        result.sort_by(|(a, _), (b, _)| crate::data::types::label_cmp(a, b));
+        return Ok(InferType::Record(result));
+    }
+    infer_expr(expr, ctx, generalizations)
 }
 
 /// Register the names of all direct `FunDecl`s in `decls` with fresh type
@@ -504,11 +537,16 @@ fn infer_type_to_concrete_if_closed(ty: &InferType) -> Option<Type> {
             .map(infer_type_to_concrete_if_closed)
             .collect::<Option<Vec<_>>>()
             .map(|args| Type::Named(name.clone(), args, crate::data::types::NominalId::NONE)),
-        InferType::Dyn { aspect, type_args } => type_args
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => type_args
             .iter()
             .map(infer_type_to_concrete_if_closed)
             .collect::<Option<Vec<_>>>()
             .map(|type_args| Type::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 type_args,
             }),
@@ -653,7 +691,12 @@ fn substitute_impl_params(
                 .map(|(label, field_ty)| (label.clone(), go(field_ty)))
                 .collect(),
         },
-        InferType::Dyn { aspect, type_args } => InferType::Dyn {
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => InferType::Dyn {
+            aspect_id: *aspect_id,
             aspect: aspect.clone(),
             type_args: type_args.iter().map(go).collect(),
         },
@@ -939,7 +982,7 @@ pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
                             crate::data::types::NominalId::NONE,
                         );
                     }
-                    type_expr_to_infer_with_generics(te, &generic_map)
+                    type_expr_to_infer_with_ctx(te, &generic_map, ctx)
                 };
 
                 let param_types: Vec<InferType> = fun
@@ -993,7 +1036,7 @@ pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
                             let tv = ctx.fresh_type_var_raw();
                             extended_map.insert(placeholder.clone(), tv);
                         }
-                        type_expr_to_infer_with_generics(&rewritten, &extended_map)
+                        type_expr_to_infer_with_ctx(&rewritten, &extended_map, ctx)
                     } else {
                         te_to_infer(ann, ctx)
                     }
@@ -1852,6 +1895,7 @@ fn signature_type_expr_to_infer(te: &TypeExpr, env: &SignatureEnv) -> InferType 
             };
             InferType::Dyn {
                 aspect: aspect.clone(),
+                aspect_id: None,
                 type_args: args.iter().map(go).collect(),
             }
         }
@@ -3067,30 +3111,6 @@ fn constrain_constructor_field(
         ctx.add_constraint(source.as_ref().clone(), row, span.clone());
     }
     ctx.add_expected_constraint(actual, declared, span.clone());
-}
-
-fn contains_dyn_erasure(ty: &InferType) -> bool {
-    match ty {
-        InferType::Dyn { .. } => true,
-        InferType::RowView(inner)
-        | InferType::Reference(inner)
-        | InferType::MutReference(inner)
-        | InferType::Array(inner)
-        | InferType::SizedArray(inner, _) => contains_dyn_erasure(inner),
-        InferType::Named(_, items, _) => items.iter().any(contains_dyn_erasure),
-        InferType::Record(fields) => fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)),
-        InferType::Residual { args, fields, .. } => {
-            args.iter().any(contains_dyn_erasure)
-                || fields.iter().any(|(_, ty)| contains_dyn_erasure(ty))
-        }
-        InferType::RowExtend { fields, tail } => {
-            fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)) || contains_dyn_erasure(tail)
-        }
-        InferType::Fun(params, ret, ..) => {
-            params.iter().any(contains_dyn_erasure) || contains_dyn_erasure(ret)
-        }
-        InferType::Var(_) | InferType::Concrete(_) | InferType::Never => false,
-    }
 }
 
 /// Walk an lvalue chain to the root identifier for mutability checking.

@@ -153,6 +153,7 @@ pub enum Type {
     /// concrete implementor (that asymmetry is what makes it existential).
     Dyn {
         aspect: String,
+        aspect_id: Option<crate::identity::symbols::SymbolId>,
         type_args: Vec<Type>,
     },
 }
@@ -347,7 +348,9 @@ impl std::fmt::Display for Type {
                 }
                 write!(f, " }}")
             }
-            Type::Dyn { aspect, type_args } => {
+            Type::Dyn {
+                aspect, type_args, ..
+            } => {
                 write!(f, "dyn {aspect}")?;
                 if !type_args.is_empty() {
                     write!(f, "<")?;

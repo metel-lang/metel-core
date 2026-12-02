@@ -22,7 +22,10 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
+mod erasure;
 mod ownership_rules;
+
+use erasure::ErasedImpl;
 
 // ── Phase 1: Type Variables ───────────────────────────────────────────────────
 
@@ -103,6 +106,7 @@ pub enum InferType {
     /// of the same aspect and args, never with a `Named` concrete implementor).
     Dyn {
         aspect: String,
+        aspect_id: Option<crate::identity::symbols::SymbolId>,
         type_args: Vec<InferType>,
     },
 }
@@ -236,7 +240,9 @@ impl std::fmt::Display for InferType {
                 write_type_args(f, args)?;
                 write_residual_fields(f, brand, fields)
             }
-            InferType::Dyn { aspect, type_args } => {
+            InferType::Dyn {
+                aspect, type_args, ..
+            } => {
                 write!(f, "dyn {aspect}")?;
                 if !type_args.is_empty() {
                     write!(f, "<")?;
@@ -577,7 +583,12 @@ impl Substitution {
                     .map(|(name, ty)| (name.clone(), self.apply(ty)))
                     .collect(),
             },
-            InferType::Dyn { aspect, type_args } => InferType::Dyn {
+            InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } => InferType::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 type_args: type_args.iter().map(|a| self.apply(a)).collect(),
             },
@@ -853,14 +864,28 @@ fn nested_fun_axes_match_at(a: &InferType, b: &InferType, fun_depth: usize) -> b
         (
             InferType::Dyn {
                 aspect: aa,
+                aspect_id: aid,
                 type_args: at,
             },
             InferType::Dyn {
                 aspect: ba,
+                aspect_id: bid,
                 type_args: bt,
             },
-        ) => aa == ba && at.len() == bt.len() && at.iter().zip(bt).all(|(a, b)| same(a, b)),
+        ) => {
+            dyn_heads_match(aa, *aid, ba, *bid)
+                && at.len() == bt.len()
+                && at.iter().zip(bt).all(|(a, b)| same(a, b))
+        }
         _ => true,
+    }
+}
+
+fn dyn_heads_match(a: &str, a_id: Option<SymbolId>, b: &str, b_id: Option<SymbolId>) -> bool {
+    match (a_id, b_id) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => a == b,
+        _ => false,
     }
 }
 
@@ -951,7 +976,7 @@ fn unify_with_rows(
 ) -> Result<Substitution, MetelError> {
     // A row view of a known anonymous record is that same row. The proof
     // follows the type variable through compound types, even nominal arguments.
-    if a == b
+    if (a == b && (!contains_dyn_erasure(a) || nested_fun_axes_match_at(a, b, 1)))
         || matches!((a, b),
         (value @ InferType::Var(var), InferType::RowView(source))
         | (InferType::RowView(source), value @ InferType::Var(var))
@@ -1114,6 +1139,12 @@ fn unify_with_rows(
             }
             unify_with_rows(t1, t2, is_anonymous_row)
         }
+        (InferType::Reference(left), InferType::MutReference(right))
+        | (InferType::MutReference(left), InferType::Reference(right))
+            if contains_dyn_erasure(left) || contains_dyn_erasure(right) =>
+        {
+            Err(MetelError::internal(format!("cannot unify {a} with {b}")))
+        }
         // [T; N] coerces to T[] (one-directional). `unify` callers use the
         // actual type on the left and the expected type on the right.
         (InferType::Array(t1) | InferType::SizedArray(t1, _), InferType::Array(t2))
@@ -1198,14 +1229,16 @@ fn unify_with_rows(
         (
             InferType::Dyn {
                 aspect: aspect1,
+                aspect_id: id1,
                 type_args: args1,
             },
             InferType::Dyn {
                 aspect: aspect2,
+                aspect_id: id2,
                 type_args: args2,
             },
         ) => {
-            if aspect1 != aspect2 || args1.len() != args2.len() {
+            if !dyn_heads_match(aspect1, *id1, aspect2, *id2) || args1.len() != args2.len() {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
             let mut subst = Substitution::new();
@@ -1214,17 +1247,6 @@ fn unify_with_rows(
             }
             Ok(subst)
         }
-        // RFC-0008 §6: a concrete type coercing to `dyn Aspect` (or the reverse
-        // pairing -- unify is symmetric here). Exactly one side is `Dyn` at this
-        // point, since a `Dyn`-vs-`Dyn` pair already matched the arm above.
-        // Whether the concrete side actually implements the aspect is deferred
-        // to `maybe_dyn_coerce` (Pass 2 construction), which has the
-        // module-visibility context this purely structural function doesn't --
-        // this only accepts the *shape*, wherever `unify` is reached, including
-        // recursively through `&`/`&var` (RFC-0008 §1's borrowed forms) and any
-        // other structural position, so it isn't reported as a hard unify
-        // failure before that real check gets a chance to run.
-        (InferType::Dyn { .. }, _) | (_, InferType::Dyn { .. }) => Ok(Substitution::new()),
         // RFC-0137 slice 2 (metel-core#858): a narrowed residual meeting the whole
         // brand it came from, or a wider residual of it, is a partially-moved
         // value used where more of it is required. Name that specifically rather
@@ -1786,6 +1808,61 @@ fn apply_constraint(
     )
 }
 
+pub(super) fn contains_dyn_erasure(ty: &InferType) -> bool {
+    match ty {
+        InferType::Dyn { .. } => true,
+        InferType::RowView(inner)
+        | InferType::Reference(inner)
+        | InferType::MutReference(inner)
+        | InferType::Array(inner)
+        | InferType::SizedArray(inner, _) => contains_dyn_erasure(inner),
+        InferType::Named(_, items, _) => items.iter().any(contains_dyn_erasure),
+        InferType::Record(fields) => fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(contains_dyn_erasure)
+                || fields.iter().any(|(_, ty)| contains_dyn_erasure(ty))
+        }
+        InferType::RowExtend { fields, tail } => {
+            fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)) || contains_dyn_erasure(tail)
+        }
+        InferType::Fun(params, ret, ..) => {
+            params.iter().any(contains_dyn_erasure) || contains_dyn_erasure(ret)
+        }
+        InferType::Var(_) | InferType::Concrete(_) | InferType::Never => false,
+    }
+}
+
+/// Erasure changes the type at a value boundary, including through one borrow.
+pub(super) fn unify_dyn_boundary(
+    found: &InferType,
+    expected: &InferType,
+) -> Option<Result<Substitution, MetelError>> {
+    let source = match (found, expected) {
+        (InferType::MutReference(source), InferType::Reference(target))
+            if matches!(source.as_ref(), InferType::Dyn { .. })
+                && matches!(target.as_ref(), InferType::Dyn { .. }) =>
+        {
+            return Some(unify(source, target));
+        }
+        (
+            InferType::Reference(source) | InferType::MutReference(source),
+            InferType::Reference(target),
+        )
+        | (InferType::MutReference(source), InferType::MutReference(target))
+            if matches!(target.as_ref(), InferType::Dyn { .. }) =>
+        {
+            source.as_ref()
+        }
+        (source, InferType::Dyn { .. }) => source,
+        _ => return None,
+    };
+    (!matches!(
+        source,
+        InferType::Dyn { .. } | InferType::Var(_) | InferType::Never
+    ))
+    .then(|| Ok(Substitution::new()))
+}
+
 /// Registry-aware counterpart of `apply_constraint`, used by `InferContext::solve`.
 /// RFC-0078 §3.3: when a constraint's two sides are substituted to (by now, usually
 /// fully concrete) types that don't unify directly, retry via inhabited-singleton
@@ -1813,7 +1890,12 @@ fn apply_constraint_with_coercion(
     let lhs = registry.resolve_row_views(module, &subst.apply(&constraint.lhs));
     let rhs = registry.resolve_row_views(module, &subst.apply(&constraint.rhs));
     let is_anonymous_row = |var| is_anonymous_row_var(anonymous_row_vars, subst, var);
-    let attempt = unify_with_rows(&lhs, &rhs, &is_anonymous_row);
+    let erasure = if constraint.found_then_expected {
+        unify_dyn_boundary(&lhs, &rhs)
+    } else {
+        None
+    };
+    let attempt = erasure.unwrap_or_else(|| unify_with_rows(&lhs, &rhs, &is_anonymous_row));
     let solved = if let Ok(s) = attempt {
         s
     } else {
@@ -3139,6 +3221,15 @@ pub fn type_to_infer(ty: &Type) -> InferType {
             args.iter().map(type_to_infer).collect(),
             id.clone(),
         ),
+        Type::Dyn {
+            aspect,
+            aspect_id,
+            type_args,
+        } => InferType::Dyn {
+            aspect: aspect.clone(),
+            aspect_id: *aspect_id,
+            type_args: type_args.iter().map(type_to_infer).collect(),
+        },
         other => InferType::Concrete(other.clone()),
     }
 }
@@ -3426,6 +3517,7 @@ pub struct TypeDefinitionRegistry {
     /// would make a local `From`/`Iterable` declaration invisibly shadow the builtin
     /// one for this bookkeeping — a real regression caught by that exact test.
     impl_aspect_env: HashMap<(SymbolId, String), Vec<Vec<Type>>>,
+    erased_impls: HashMap<SymbolId, Vec<ErasedImpl>>,
     /// Unlike the legacy name-keyed table, these entries identify the aspect
     /// and certify an unrestricted target rather than a concrete specialization.
     unconditional_ownership_impls: HashSet<(SymbolId, SymbolId)>,
@@ -3893,6 +3985,7 @@ impl TypeDefinitionRegistry {
             implicit_aspect: None,
             symbolic_named_aspects: HashMap::new(),
             impl_aspect_env: HashMap::new(),
+            erased_impls: HashMap::new(),
             unconditional_ownership_impls: HashSet::new(),
             uncertain_ownership_impls: HashSet::new(),
             ownership_rules: HashMap::new(),
@@ -4571,6 +4664,7 @@ impl TypeDefinitionRegistry {
         let Some(id) = self.local_type_decl_ids.get(name).copied() else {
             return;
         };
+        self.register_erased_impl(module, ib);
         let generic_names = self
             .struct_generic_names_by_id(id)
             .cloned()
@@ -5339,7 +5433,12 @@ impl TypeDefinitionRegistry {
                     .map(|(n, t)| (n.clone(), resolve(t)))
                     .collect(),
             },
-            InferType::Dyn { aspect, type_args } => InferType::Dyn {
+            InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } => InferType::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 type_args: type_args.iter().map(resolve).collect(),
             },
@@ -5881,12 +5980,9 @@ impl TypeDefinitionRegistry {
                 }
                 self.impl_aspect_env_has(current_module, name, aspect_name)
             }
-            // A `dyn Aspect` value satisfies exactly the aspect it's existentially
-            // quantified over -- no impl lookup needed, that's what the erasure
-            // already guarantees at the coercion site (RFC-0008 §6). Marker
-            // aspects (`dyn Aspect + Send`, RFC-0008 §9) aren't part of this
-            // slice's representation yet, so there is nothing else to check here.
-            InferType::Dyn { aspect, .. } => aspect == aspect_name,
+            InferType::Dyn {
+                aspect, aspect_id, ..
+            } => self.erased_aspect_supports_bound(current_module, aspect, *aspect_id, aspect_name),
         }
     }
 
@@ -7374,6 +7470,14 @@ impl TypeDefinitionRegistry {
             self.symbolic_named_aspects
                 .entry(name.clone())
                 .or_insert_with(|| aspects.clone());
+        }
+        for (id, incoming) in &other.erased_impls {
+            let entries = self.erased_impls.entry(*id).or_default();
+            for entry in incoming {
+                if !entries.iter().any(|existing| existing.span == entry.span) {
+                    entries.push(entry.clone());
+                }
+            }
         }
         for (k, v) in &other.impl_aspect_env {
             self.impl_aspect_env

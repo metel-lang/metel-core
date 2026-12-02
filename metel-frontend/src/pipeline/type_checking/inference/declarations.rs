@@ -35,6 +35,11 @@ pub(super) fn infer_decl(
             {
                 let elem_ty = ann_to_infer(elem_ann, ctx);
                 infer_dyn_array_literal(elems, &elem_ty, arr_span, ctx, fun_generalizations)?
+            } else if let (Expr::RecordLiteral { spread: None, .. }, Some(ann)) =
+                (&ld.value, &ld.type_ann)
+            {
+                let expected = ann_to_infer(ann, ctx);
+                super::infer_annotated_dyn_fields(&ld.value, &expected, ctx, fun_generalizations)?
             } else {
                 infer_expr(&ld.value, ctx, fun_generalizations)?
             };
@@ -229,6 +234,11 @@ pub(super) fn infer_decl(
             {
                 let elem_ty = ann_to_infer(elem_ann, ctx);
                 infer_dyn_array_literal(elems, &elem_ty, arr_span, ctx, fun_generalizations)?
+            } else if let (Expr::RecordLiteral { spread: None, .. }, Some(ann)) =
+                (&md.value, &md.type_ann)
+            {
+                let expected = ann_to_infer(ann, ctx);
+                super::infer_annotated_dyn_fields(&md.value, &expected, ctx, fun_generalizations)?
             } else {
                 infer_expr(&md.value, ctx, fun_generalizations)?
             };

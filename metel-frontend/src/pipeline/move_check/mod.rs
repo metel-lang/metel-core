@@ -2175,7 +2175,12 @@ fn infer_to_type(ty: &crate::pipeline::type_checking::type_engine::InferType) ->
                 .map(|(name, ty)| infer_to_type(ty).map(|ty| (name.clone(), ty)))
                 .collect::<Option<Vec<_>>>()?,
         }),
-        InferType::Dyn { aspect, type_args } => Some(Type::Dyn {
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => Some(Type::Dyn {
+            aspect_id: *aspect_id,
             aspect: aspect.clone(),
             type_args: type_args
                 .iter()

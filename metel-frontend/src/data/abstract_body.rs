@@ -49,6 +49,7 @@ pub enum AbstractType {
     },
     Dyn {
         aspect: String,
+        aspect_id: Option<crate::identity::symbols::SymbolId>,
         arguments: Vec<Self>,
     },
 }

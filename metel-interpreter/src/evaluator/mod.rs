@@ -137,25 +137,12 @@ pub enum Value {
         root: Rc<RefCell<Value>>,
         path: Vec<PathSegment>,
     },
-    /// An aspect object (RFC-0008 `dyn Aspect`) — a fat pointer: a data pointer to
-    /// the concrete value plus a `(type_id, aspect_id)` pair standing in for the
-    /// vtable pointer (RFC-0008 slice 2's own design call: reuse
-    /// `RuntimeRegistry::get_aspect_method_by_id`'s existing `(type_id, aspect_id)`
-    /// lookup instead of a separately-generated vtable). `type_id` is present for
-    /// nominal values and absent for structural values; `concrete_type` retains
-    /// the latter's compile-time receiver shape for row/pattern dispatch. `aspect_id` is the
-    /// principal aspect the value was coerced to (§9 UQ1: at most one
-    /// method-bearing aspect). `aspect_name`/`type_args` duplicate what `aspect_id`
-    /// already identifies (same redundancy `Struct`/`Enum` already keep between
-    /// `name` and `type_id`) — needed so `value_to_type` can reconstruct
-    /// `Type::Dyn { aspect, type_args }` *without* unwrapping `data`: the whole
-    /// point of erasure is that a `dyn Aspect` value's static type must stay `dyn
-    /// Aspect`, never leak back out as the wrapped concrete type, including when a
-    /// generic function's body is reconstructed from a runtime argument (#286).
+    /// An erased payload and the method evidence chosen at coercion.
+    /// The public type survives reconstruction without exposing the payload type.
     DynAspect {
         data: Rc<RefCell<Value>>,
+        methods: Rc<HashMap<(SymbolId, String), RuntimeMethod>>,
         type_id: Option<SymbolId>,
-        concrete_type: crate::data::types::Type,
         aspect_id: SymbolId,
         aspect_name: String,
         type_args: Vec<crate::data::types::Type>,
@@ -537,6 +524,7 @@ pub struct RuntimeRegistry {
     /// targets, and host-built values whose `type_id` was not threaded. Not a method
     /// lookup — it only maps a name to an id, which then keys `types`.
     type_ids: HashMap<String, SymbolId>,
+    erased_impl_methods: HashMap<Span, HashMap<String, RuntimeMethod>>,
     pattern_methods: HashMap<RuntimeTypePattern, HashMap<String, RuntimeMethod>>,
     /// Aspect-tagged methods for structural (pattern-dispatched) targets, e.g.
     /// `impl<T: Display> Display for T[]` -- mirrors `RuntimeTypeEntry::aspect_impls`,
@@ -1463,11 +1451,134 @@ fn deref_value(value: &Value, span: &Span) -> Result<Option<Value>, MetelError> 
     Ok(Some(current))
 }
 
+fn pack_erased_value(
+    value: Value,
+    source_type: &crate::data::types::Type,
+    ty: &crate::data::types::Type,
+    aspect_id: SymbolId,
+    methods: &[crate::data::typed_ast::ErasedMethod],
+    span: &Span,
+    runtime: &RuntimeRegistry,
+) -> Result<Value, MetelError> {
+    use crate::data::types::Type;
+    let concrete = deref_value(&value, span)?.unwrap_or_else(|| value.clone());
+    let type_id = runtime.resolve_value_type_id(&concrete);
+    let borrowed = matches!(ty, Type::Reference(_) | Type::MutReference(_));
+    let concrete_type = if borrowed {
+        peel_static_type_references(source_type)
+    } else {
+        source_type
+    };
+    let Type::Dyn {
+        aspect, type_args, ..
+    } = peel_static_type_references(ty)
+    else {
+        unreachable!("DynCoerce targets an aspect object")
+    };
+    let receiver = receiver_type_arguments(concrete_type, None);
+    let mut entries = HashMap::new();
+    for method in methods {
+        let owner = method.aspect_id;
+        let name = &method.name;
+        let entry = if let Some(site) = &method.impl_site {
+            runtime
+                .erased_impl_methods
+                .get(site)
+                .and_then(|methods| methods.get(name))
+                .cloned()
+        } else {
+            type_id
+                .and_then(|id| runtime.get_aspect_method_by_id(id, owner, name, &receiver))
+                .or_else(|| {
+                    if matches!(concrete_type, Type::Record(_) | Type::Residual { .. }) {
+                        runtime.get_record_aspect_method(Some(owner), name, &receiver)
+                    } else {
+                        runtime_type_pattern(&concrete).and_then(|pattern| {
+                            runtime.get_pattern_aspect_method_by_id(&pattern, owner, name)
+                        })
+                    }
+                })
+        }
+        .ok_or_else(|| {
+            MetelError::internal_with_code(
+                InternalErrorCode::I0006,
+                format!(
+                    "missing implementation of `{aspect}::{name}` while erasing `{concrete_type}`"
+                ),
+            )
+        })?;
+        entries.insert((owner, name.clone()), entry);
+    }
+    let data = match value {
+        Value::Reference(cell) | Value::MutReference(cell) if borrowed => cell,
+        other => Rc::new(RefCell::new(other)),
+    };
+    let package = Value::DynAspect {
+        data,
+        methods: Rc::new(entries),
+        type_id,
+        aspect_id,
+        aspect_name: aspect.clone(),
+        type_args: type_args.clone(),
+    };
+    let value = match ty {
+        Type::Reference(_) => Value::Reference(Rc::new(RefCell::new(package))),
+        Type::MutReference(_) => Value::MutReference(Rc::new(RefCell::new(package))),
+        _ => package,
+    };
+    Ok(value)
+}
+
+fn erased_receiver(value: &Value, span: &Span) -> Result<Option<Value>, MetelError> {
+    let mut value = value.clone();
+    loop {
+        value = match value {
+            Value::DynAspect { .. } => return Ok(Some(value)),
+            Value::Reference(cell) | Value::MutReference(cell) => cell.borrow().clone(),
+            Value::FieldReference { root, path } | Value::MutFieldReference { root, path } => {
+                read_path(&root.borrow(), &path, span)?
+            }
+            _ => return Ok(None),
+        };
+    }
+}
+
+fn receiver_type_arguments(
+    ty: &crate::data::types::Type,
+    prefer: Option<&Span>,
+) -> ReceiverTypeArgs {
+    use crate::data::types::Type;
+    let (names, tys) = match peel_static_type_references(ty) {
+        Type::Named(_, args, ..) => (args.iter().map(ToString::to_string).collect(), args.clone()),
+        record @ (Type::Record(_) | Type::Residual { .. }) => (vec![], vec![record.clone()]),
+        _ => (vec![], vec![]),
+    };
+    ReceiverTypeArgs {
+        names,
+        tys,
+        prefer: prefer.cloned(),
+    }
+}
+
+fn receiver_payload_cell(mut cell: Rc<RefCell<Value>>) -> Rc<RefCell<Value>> {
+    loop {
+        let next = match &*cell.borrow() {
+            Value::Reference(inner) | Value::MutReference(inner) => Some(Rc::clone(inner)),
+            Value::DynAspect { data, .. } => Some(Rc::clone(data)),
+            _ => None,
+        };
+        match next {
+            Some(next) => cell = next,
+            None => return cell,
+        }
+    }
+}
+
 fn receiver_cell_from_value(value: &Value) -> Option<Rc<RefCell<Value>>> {
     match value {
-        Value::Reference(rc) | Value::MutReference(rc) => Some(Rc::clone(rc)),
-        // Same reasoning as the `TypedExpr::Ident` receiver loop above -- an
-        // owned `dyn Aspect` value's own cell isn't the concrete receiver.
+        Value::Reference(cell) | Value::MutReference(cell) => {
+            Some(receiver_payload_cell(Rc::clone(cell)))
+        }
         Value::DynAspect { data, .. } => Some(Rc::clone(data)),
         _ => None,
     }
@@ -2419,6 +2530,11 @@ pub(crate) fn register_impl_block(
                     body_callable,
                 );
                 if let Some(aspect_name) = &impl_block.aspect_name {
+                    runtime
+                        .erased_impl_methods
+                        .entry(impl_block.span.clone())
+                        .or_default()
+                        .insert(method.name.clone(), runtime_method.clone());
                     let aspect_type_args = impl_block
                         .aspect_type_args
                         .iter()
@@ -2467,6 +2583,9 @@ pub(crate) fn register_impl_block(
                 );
                 methods.insert(method.name.clone(), runtime_method);
             }
+            runtime
+                .erased_impl_methods
+                .insert(impl_block.span.clone(), methods.clone());
             runtime.register_record_aspect_impl(
                 aspect_name,
                 impl_block.aspect_id,
@@ -2516,6 +2635,13 @@ pub(crate) fn register_impl_block(
                     method,
                     body_callable,
                 );
+                if impl_block.aspect_id.is_some() {
+                    runtime
+                        .erased_impl_methods
+                        .entry(impl_block.span.clone())
+                        .or_default()
+                        .insert(method.name.clone(), runtime_method.clone());
+                }
                 if runtime_method.receiver.is_some() {
                     // Also register aspect-tagged (issue #272), mirroring the
                     // `TypeExpr::Named` arm above: `register_pattern_method`
@@ -3543,139 +3669,122 @@ fn eval_method_call_expr(
     // can prefer an exact per-instantiation `extend` (`extend W<i64>: Tag`)
     // over a blanket one, instead of picking whichever was registered last
     // regardless of which instantiation actually declared it.
-    let receiver_target_type_args: ReceiverTypeArgs =
-        match peel_static_type_references(&static_receiver_ty) {
-            crate::data::types::Type::Named(_, args, ..) => ReceiverTypeArgs {
-                names: args.iter().map(ToString::to_string).collect(),
-                tys: args.clone(),
-                prefer: impl_site.cloned(),
-            },
-            // A record receiver *is* the row its impl's guard checks (RFC-0121 §3): the
-            // record type sits at position 0, as a nominal target's row argument would.
-            record_ty @ (crate::data::types::Type::Record(_)
-            | crate::data::types::Type::Residual { .. }) => ReceiverTypeArgs {
-                names: vec![],
-                tys: vec![record_ty.clone()],
-                prefer: impl_site.cloned(),
-            },
-            _ => ReceiverTypeArgs {
-                prefer: impl_site.cloned(),
-                ..ReceiverTypeArgs::default()
-            },
-        };
-
+    let receiver_target_type_args = receiver_type_arguments(&static_receiver_ty, impl_site);
+    let erased = erased_receiver(&recv_val, span)?;
     let recv_type_view = deref_value(&recv_val, span)?.unwrap_or_else(|| recv_val.clone());
-    let method_entry = match dispatch {
-        MethodDispatch::Aspect { aspect_id } => runtime
-            .resolve_value_type_id(&recv_type_view)
-            .and_then(|tid| {
-                runtime.get_aspect_method_by_id(tid, *aspect_id, method, &receiver_target_type_args)
-            })
-            .or_else(|| {
-                let Value::DynAspect {
-                    data,
-                    type_id: None,
-                    concrete_type,
-                    ..
-                } = &recv_type_view
-                else {
-                    return None;
-                };
-                match concrete_type {
-                    crate::data::types::Type::Record(_)
-                    | crate::data::types::Type::Residual { .. } => runtime
-                        .get_record_aspect_method(
-                            Some(*aspect_id),
-                            method,
-                            &ReceiverTypeArgs {
-                                names: vec![],
-                                tys: vec![concrete_type.clone()],
-                                prefer: None,
-                            },
-                        ),
-                    _ => runtime_type_pattern(&data.borrow()).and_then(|pattern| {
-                        runtime.get_pattern_aspect_method_by_id(&pattern, *aspect_id, method)
-                    }),
-                }
-            })
-            .or_else(|| {
-                // Structural receivers (arrays/tuples/etc.) have no type_id, so
-                // `resolve_value_type_id` above is always `None` for them --
-                // check the pattern-keyed aspect table instead (issue #272).
-                runtime_type_pattern(&recv_type_view).and_then(|pattern| {
-                    runtime.get_pattern_aspect_method_by_id(&pattern, *aspect_id, method)
-                })
-            })
-            .or_else(|| {
-                matches!(recv_type_view, Value::Record { .. })
-                    .then(|| {
-                        runtime.get_record_aspect_method(
-                            Some(*aspect_id),
-                            method,
-                            &receiver_target_type_args,
-                        )
-                    })
-                    .flatten()
-            })
-            .or_else(|| {
-                runtime.get_method_for_value(&recv_type_view, method, &receiver_target_type_args)
-            }),
-        MethodDispatch::Inherent | MethodDispatch::Dynamic => {
-            runtime.get_method_for_value(&recv_type_view, method, &receiver_target_type_args)
+    let method_entry = if let Some(Value::DynAspect { methods, .. }) = &erased {
+        match dispatch {
+            MethodDispatch::Aspect { aspect_id } => {
+                methods.get(&(*aspect_id, method.to_owned())).cloned()
+            }
+            _ => None,
         }
-    }
-    .or_else(|| {
-        // A nominal record with no brand-keyed method of this name: a record-target
-        // impl applies when its row guard holds for the value's own fields (RFC-0121 §3).
-        let Value::Struct { fields, .. } = &recv_type_view else {
-            return None;
-        };
-        // A partially moved nominal record has a static residual row. Its runtime
-        // value still physically retains the moved field, so reconstructing the
-        // row from `fields` here would incorrectly make a row-conditional impl
-        // see that field again. For an ordinary record, the static row is equally
-        // precise; only a whole nominal value needs the runtime field view.
-        if matches!(
-            peel_static_type_references(&static_receiver_ty),
-            crate::data::types::Type::Record(_) | crate::data::types::Type::Residual { .. }
-        ) {
+        .ok_or_else(|| {
+            MetelError::internal_with_code(
+                InternalErrorCode::I0006,
+                format!("method `{method}` is absent from the erased interface"),
+            )
+        })
+    } else {
+        match dispatch {
+            MethodDispatch::Aspect { aspect_id } => runtime
+                .resolve_value_type_id(&recv_type_view)
+                .and_then(|tid| {
+                    runtime.get_aspect_method_by_id(
+                        tid,
+                        *aspect_id,
+                        method,
+                        &receiver_target_type_args,
+                    )
+                })
+                .or_else(|| {
+                    // Structural receivers (arrays/tuples/etc.) have no type_id, so
+                    // `resolve_value_type_id` above is always `None` for them --
+                    // check the pattern-keyed aspect table instead (issue #272).
+                    runtime_type_pattern(&recv_type_view).and_then(|pattern| {
+                        runtime.get_pattern_aspect_method_by_id(&pattern, *aspect_id, method)
+                    })
+                })
+                .or_else(|| {
+                    matches!(recv_type_view, Value::Record { .. })
+                        .then(|| {
+                            runtime.get_record_aspect_method(
+                                Some(*aspect_id),
+                                method,
+                                &receiver_target_type_args,
+                            )
+                        })
+                        .flatten()
+                })
+                .or_else(|| {
+                    runtime.get_method_for_value(
+                        &recv_type_view,
+                        method,
+                        &receiver_target_type_args,
+                    )
+                }),
+            MethodDispatch::Inherent | MethodDispatch::Dynamic => {
+                runtime.get_method_for_value(&recv_type_view, method, &receiver_target_type_args)
+            }
+        }
+        .or_else(|| {
+            // A nominal record with no brand-keyed method of this name: a record-target
+            // impl applies when its row guard holds for the value's own fields (RFC-0121 §3).
+            let Value::Struct { fields, .. } = &recv_type_view else {
+                return None;
+            };
+            // A partially moved nominal record has a static residual row. Its runtime
+            // value still physically retains the moved field, so reconstructing the
+            // row from `fields` here would incorrectly make a row-conditional impl
+            // see that field again. For an ordinary record, the static row is equally
+            // precise; only a whole nominal value needs the runtime field view.
+            if matches!(
+                peel_static_type_references(&static_receiver_ty),
+                crate::data::types::Type::Record(_) | crate::data::types::Type::Residual { .. }
+            ) {
+                let aspect_id = match dispatch {
+                    MethodDispatch::Aspect { aspect_id } => Some(*aspect_id),
+                    _ => None,
+                };
+                return runtime.get_record_aspect_method(
+                    aspect_id,
+                    method,
+                    &receiver_target_type_args,
+                );
+            }
+            let registry =
+                crate::pipeline::type_checking::type_engine::TypeDefinitionRegistry::new();
+            let mut row: Vec<(String, crate::data::types::Type)> = fields
+                .iter()
+                .map(|(label, value)| {
+                    (
+                        label.clone(),
+                        type_of::value_to_type(value, &registry, span),
+                    )
+                })
+                .collect();
+            row.sort_by(|a, b| crate::data::types::label_cmp(&a.0, &b.0));
+            let receiver = ReceiverTypeArgs {
+                names: vec![],
+                tys: vec![crate::data::types::Type::Record(row)],
+                prefer: impl_site.cloned(),
+            };
             let aspect_id = match dispatch {
                 MethodDispatch::Aspect { aspect_id } => Some(*aspect_id),
                 _ => None,
             };
-            return runtime.get_record_aspect_method(aspect_id, method, &receiver_target_type_args);
-        }
-        let registry = crate::pipeline::type_checking::type_engine::TypeDefinitionRegistry::new();
-        let mut row: Vec<(String, crate::data::types::Type)> = fields
-            .iter()
-            .map(|(label, value)| {
-                (
-                    label.clone(),
-                    type_of::value_to_type(value, &registry, span),
-                )
-            })
-            .collect();
-        row.sort_by(|a, b| crate::data::types::label_cmp(&a.0, &b.0));
-        let receiver = ReceiverTypeArgs {
-            names: vec![],
-            tys: vec![crate::data::types::Type::Record(row)],
-            prefer: impl_site.cloned(),
-        };
-        let aspect_id = match dispatch {
-            MethodDispatch::Aspect { aspect_id } => Some(*aspect_id),
-            _ => None,
-        };
-        runtime.get_record_aspect_method(aspect_id, method, &receiver)
-    })
-    .ok_or_else(|| {
-        MetelError::internal_with_code(
-            InternalErrorCode::I0006,
-            format!("method `{method}` not found on this value"),
-        )
-    });
+            runtime.get_record_aspect_method(aspect_id, method, &receiver)
+        })
+        .ok_or_else(|| {
+            MetelError::internal_with_code(
+                InternalErrorCode::I0006,
+                format!("method `{method}` not found on this value"),
+            )
+        })
+    };
     // A kind with no impl to write the `Clone` in (a `Copy` closure): the compiler provides it.
     let method_entry = match method_entry {
-        Err(_) if method == "clone" => {
+        Err(_) if method == "clone" && erased.is_none() => {
             if let Some(cloned) = record_clone::provided_clone(&recv_type_view) {
                 return Ok(Signal::Value(cloned));
             }
@@ -3691,47 +3800,44 @@ fn eval_method_call_expr(
         Some(crate::data::ast::ReceiverKind::Ref | crate::data::ast::ReceiverKind::RefMut) => {
             let mut field_writeback: Option<FieldWriteback> = None;
 
-            let receiver_binding = match receiver {
-                TypedExpr::Ident(_, binding, _, _) => {
-                    match ident_rc(*binding, env, runtime).map(|cell| {
-                        let mut current = cell;
-                        loop {
-                            let inner = match &*current.borrow() {
-                                Value::Reference(inner) | Value::MutReference(inner) => {
-                                    Some(Rc::clone(inner))
-                                }
-                                // An owned `dyn Aspect` binding's own cell holds the
-                                // fat pointer, not the concrete value -- `self`
-                                // inside the method body must bind to `data`
-                                // (RFC-0008 §2), or field access there would try to
-                                // read a field off the wrapper itself.
-                                Value::DynAspect { data, .. } => Some(Rc::clone(data)),
-                                _ => None,
-                            };
-                            match inner {
-                                Some(inner) => current = inner,
-                                None => break,
-                            }
-                        }
-                        current
-                    }) {
-                        Some(cell) => call::ReceiverBinding::Shared(cell),
-                        None => call::ReceiverBinding::Value(recv_type_view.clone()),
-                    }
+            let receiver_binding = if let Some(Value::DynAspect { data, .. }) = &erased {
+                let payload = receiver_payload_cell(Rc::clone(data));
+                let reference =
+                    match &*payload.borrow() {
+                        reference @ (Value::FieldReference { .. }
+                        | Value::MutFieldReference { .. }) => Some(reference.clone()),
+                        _ => None,
+                    };
+                match reference {
+                    Some(reference) => call::ReceiverBinding::Value(reference),
+                    None => call::ReceiverBinding::Shared(payload),
                 }
-                TypedExpr::FieldAccess { .. } => match lvalue_field_cell(receiver, env, runtime) {
-                    Some((struct_cell, path, leaf_cell)) => {
-                        let binding = call::ReceiverBinding::Shared(Rc::clone(&leaf_cell));
-                        field_writeback = Some((struct_cell, path, leaf_cell));
-                        binding
+            } else {
+                match receiver {
+                    TypedExpr::Ident(_, binding, _, _) => {
+                        match ident_rc(*binding, env, runtime).map(receiver_payload_cell) {
+                            Some(cell) => call::ReceiverBinding::Shared(cell),
+                            None => call::ReceiverBinding::Value(recv_type_view.clone()),
+                        }
                     }
-                    None => receiver_cell_from_value(&recv_val)
+                    TypedExpr::FieldAccess { .. } => {
+                        match lvalue_field_cell(receiver, env, runtime) {
+                            Some((struct_cell, path, leaf_cell)) => {
+                                let binding = call::ReceiverBinding::Shared(receiver_payload_cell(
+                                    Rc::clone(&leaf_cell),
+                                ));
+                                field_writeback = Some((struct_cell, path, leaf_cell));
+                                binding
+                            }
+                            None => receiver_cell_from_value(&recv_val)
+                                .map(call::ReceiverBinding::Shared)
+                                .unwrap_or(call::ReceiverBinding::Value(recv_type_view.clone())),
+                        }
+                    }
+                    _ => receiver_cell_from_value(&recv_val)
                         .map(call::ReceiverBinding::Shared)
                         .unwrap_or(call::ReceiverBinding::Value(recv_type_view.clone())),
-                },
-                _ => receiver_cell_from_value(&recv_val)
-                    .map(call::ReceiverBinding::Shared)
-                    .unwrap_or(call::ReceiverBinding::Value(recv_type_view.clone())),
+                }
             };
 
             let result = call::call_method_function(
@@ -4531,6 +4637,7 @@ pub fn eval_expr(
         TypedExpr::DynCoerce {
             inner,
             aspect_id,
+            methods,
             ty,
             ..
         } => {
@@ -4538,30 +4645,16 @@ pub fn eval_expr(
                 ControlFlow::Continue(value) => value,
                 ControlFlow::Break(signal) => return Ok(signal),
             };
-            let type_id = runtime.resolve_value_type_id(&value);
-            if type_id.is_none()
-                && !matches!(
-                    inner.ty(),
-                    crate::data::types::Type::Record(_)
-                        | crate::data::types::Type::Residual { .. }
-                        | crate::data::types::Type::Array(_)
-                )
-            {
-                return Err(MetelError::internal(
-                    "dyn Aspect coercion: value has no resolvable concrete type",
-                ));
-            }
-            let crate::data::types::Type::Dyn { aspect, type_args } = ty else {
-                unreachable!("TypedExpr::DynCoerce::ty is always Type::Dyn")
-            };
-            Ok(Signal::Value(Value::DynAspect {
-                data: Rc::new(RefCell::new(value)),
-                type_id,
-                concrete_type: inner.ty().clone(),
-                aspect_id: *aspect_id,
-                aspect_name: aspect.clone(),
-                type_args: type_args.clone(),
-            }))
+            pack_erased_value(
+                value,
+                inner.ty(),
+                ty,
+                *aspect_id,
+                methods,
+                expr.span(),
+                runtime,
+            )
+            .map(Signal::Value)
         }
 
         // Issue #229: `return`/`break`/`continue` as expressions. Mechanical
@@ -5116,8 +5209,8 @@ mod architecture_evidence_tests {
         let [type_id, aspect_id] = symbols();
         let value = Value::DynAspect {
             data: Rc::new(RefCell::new(Value::I64(5))),
+            methods: Rc::default(),
             type_id: Some(type_id),
-            concrete_type: crate::data::types::Type::I64,
             aspect_id,
             aspect_name: "Counter".to_string(),
             type_args: vec![],
@@ -5128,6 +5221,7 @@ mod architecture_evidence_tests {
             ty,
             crate::data::types::Type::Dyn {
                 aspect: "Counter".to_string(),
+                aspect_id: Some(aspect_id),
                 type_args: vec![]
             },
             "a dyn Aspect value's static type must stay `dyn Aspect`, never the wrapped i64"
