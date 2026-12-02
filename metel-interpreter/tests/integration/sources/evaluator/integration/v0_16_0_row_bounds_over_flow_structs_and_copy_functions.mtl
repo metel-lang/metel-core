@@ -2,7 +2,7 @@
 copy struct Id { n: i64 }
 struct Wrapper<T> derives Clone(T), Copy(T) { value: T }
 fun describe<R: .{ .id: Id, .name: String, !.secret, .. }>(r: R) -> i64 { r.id.n }
-fun bump<R: .{ .f: copy |i64| -> i64, !.secret, .. }>(r: R, x: i64) -> i64 { (r.f)(x) }
+fun bump<R: .{ .f: copy fun(i64): i64, !.secret, .. }>(r: R, x: i64) -> i64 { (r.f)(x) }
 fun main() {
     let w := Wrapper(value = 3);
     let w2 := w;
@@ -10,7 +10,7 @@ fun main() {
     assert(w2.value + w3.value == 6);
     let r := .{ .id = Id(n = 7), .name = "n" };
     assert(describe(r) == 7);
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     let s := .{ .f = inc, .k = 1 };
     assert(bump(s, 1) == 2);
 }

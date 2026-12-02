@@ -299,7 +299,7 @@ impl std::fmt::Display for Type {
             Type::Reference(t) => write!(f, "&{t}"),
             Type::MutReference(t) => write!(f, "&var {t}"),
             Type::Fun(params, ret, call_mult, use_mult, call_mutation) => {
-                // RFC-0219: a copyable function type is written `copy |T| -> U`.
+                // RFC-0219: a copyable function type is written `copy fun(T): U`.
                 if *use_mult == UseMultiplicity::Copy {
                     write!(f, "copy ")?;
                 }
@@ -309,14 +309,14 @@ impl std::fmt::Display for Type {
                 if *call_mutation == CallMutation::Mutating {
                     write!(f, "var ")?;
                 }
-                write!(f, "|")?;
+                write!(f, "fun(")?;
                 for (i, t) in params.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
                     write!(f, "{t}")?;
                 }
-                write!(f, "| -> {ret}")
+                write!(f, "): {ret}")
             }
             Type::Named(name, args, ..) => {
                 write!(f, "{name}")?;

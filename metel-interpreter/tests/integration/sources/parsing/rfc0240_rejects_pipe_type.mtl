@@ -1,0 +1,1 @@
+fun takes(f: copy |i64| -> i64) {}

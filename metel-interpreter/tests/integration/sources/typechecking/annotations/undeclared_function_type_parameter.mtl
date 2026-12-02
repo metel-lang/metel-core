@@ -1,4 +1,4 @@
 // A function type validates its parameter types.
-fun unused(f: |Missing| -> i64) { }
+fun unused(f: fun(Missing): i64) { }
 
 fun main() { }

@@ -4,9 +4,9 @@
 struct S { n: i64 }
 
 extend S {
-    fun each_var(&self, f: var || -> ()) { f(); }
-    fun once_run(&self, f: once || -> ()) { f(); }
-    fun each_read(&self, f: || -> ()) { f(); }
+    fun each_var(&self, f: var fun(): ()) { f(); }
+    fun once_run(&self, f: once fun(): ()) { f(); }
+    fun each_read(&self, f: fun(): ()) { f(); }
 }
 
 fun main() {

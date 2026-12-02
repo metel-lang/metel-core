@@ -3798,6 +3798,11 @@ fn parse_type_expr(
                 None => Ok(TypeExpr::Array(Box::new(elem))),
             }
         }
+        Rule::retired_fun_type => Err(MetelError::parse(
+            ParseErrorCode::P0001,
+            "function types now use `fun(T): U`",
+            &Span::of(&pair, filename),
+        )),
         Rule::fun_type => {
             let mut params = vec![];
             let mut return_type = None;

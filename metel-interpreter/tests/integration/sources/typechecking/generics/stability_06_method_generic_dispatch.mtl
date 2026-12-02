@@ -3,7 +3,7 @@
 struct Box1<T> { v: T }
 
 extend<T> Box1<T> {
-    fun map<U>(self, f: |T| -> U) -> Box1<U> { Box1 { v = f(self.v) } }
+    fun map<U>(self, f: fun(T): U) -> Box1<U> { Box1 { v = f(self.v) } }
 }
 
 fun main() {

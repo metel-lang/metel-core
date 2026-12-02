@@ -178,7 +178,7 @@ fun sum_floats(data: [f64]) -> f64 {
     acc
 }
 
-fun count_if(data: [f64], pred: |f64| -> boolean) -> i64 {
+fun count_if(data: [f64], pred: fun(f64): boolean) -> i64 {
     var cnt := 0;
     for (x in data) {
         if (pred(x)) { cnt += 1; }
@@ -186,13 +186,13 @@ fun count_if(data: [f64], pred: |f64| -> boolean) -> i64 {
     cnt
 }
 
-fun map_floats(data: [f64], f: |f64| -> f64) -> [f64] {
+fun map_floats(data: [f64], f: fun(f64): f64) -> [f64] {
     var out: List<f64> := List::new();
     for (x in data) { out.push(f(x)); }
     out.as_slice()
 }
 
-fun filter_floats(data: [f64], pred: |f64| -> boolean) -> [f64] {
+fun filter_floats(data: [f64], pred: fun(f64): boolean) -> [f64] {
     var out: List<f64> := List::new();
     for (x in data) {
         if (pred(x)) { out.push(x); }

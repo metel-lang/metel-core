@@ -1,4 +1,4 @@
-fun takes_zero(f: || -> i64) -> i64 {
+fun takes_zero(f: fun(): i64) -> i64 {
     return f();
 }
 

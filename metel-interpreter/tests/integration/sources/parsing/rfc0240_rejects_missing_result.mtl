@@ -1,0 +1,1 @@
+fun takes(f: fun(i64)) {}

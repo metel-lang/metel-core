@@ -4,7 +4,7 @@
 // is no automatic re-narrowing back to `reading`.
 //
 struct Box {
-    run: var || -> i64,
+    run: var fun(): i64,
 }
 
 fun main() {

@@ -2,6 +2,6 @@
 // The message names that, not "cannot infer receiver type ... add a type annotation", which sent the
 // user to an annotation the receiver already had.
 fun main() {
-    let f: |i64| -> i64 := |x: i64| -> i64 { x + 1 };
-    let g: |i64| -> i64 := f.clone();
+    let f: fun(i64): i64 := |x: i64| -> i64 { x + 1 };
+    let g: fun(i64): i64 := f.clone();
 }

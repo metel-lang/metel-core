@@ -2743,7 +2743,7 @@ fn constrain_at_declared_boundary(
         ctx.add_expected_constraint(actual, declared.clone(), span);
         return declared;
     }
-    // RFC-0166: a written function type `|T| -> U` is move-only. At a declared-type
+    // RFC-0166: a written function type `fun(T): U` is move-only. At a declared-type
     // boundary (`let` / `mut` / ascription / return) bind to the *written* type,
     // not the value's own — a function value the compiler proved copyable is
     // accepted into the slot by moving, and its copyability is neither carried by

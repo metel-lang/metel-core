@@ -1,11 +1,11 @@
 // metel-core#2078: a Copy struct holding a `copy |T| -> U` field is Clone, and its clone is the copy; the same through a
 // copy(T) keyword, a flow-stating derive, and a generic struct holding the function.
-copy struct Holder { f: copy |i64| -> i64, n: i64 }
+copy struct Holder { f: copy fun(i64): i64, n: i64 }
 struct Boxed<T> derives Clone(T), Copy(T) { value: T }
 struct Pair<A, B> derives Clone(A, B), Copy(A, B) { a: A, b: B }
 
 fun main() {
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     let h := Holder(f = inc, n = 1);
     let h2 := h;
     let h3 := h;

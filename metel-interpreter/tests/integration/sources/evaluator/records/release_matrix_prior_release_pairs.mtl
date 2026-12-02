@@ -1,6 +1,6 @@
 // old x old: TA x OW, TA x CO, CL x PM, CL x CO, DY x CO, OW x CO, PM x CO, PM x GA
 type Names := [String];
-type Handler := once |i64| -> i64;
+type Handler := once fun(i64): i64;
 aspect Speak { fun speak(&self) -> String; }
 struct Dog {}
 extend Dog: Speak { fun speak(&self) -> String { "woof".to_string() } }

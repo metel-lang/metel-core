@@ -1,5 +1,5 @@
 
-pub fun fold_left<T, A>(arr: [T], init: A, f: |A, &T| -> A) -> A {
+pub fun fold_left<T, A>(arr: [T], init: A, f: fun(A, &T): A) -> A {
     var acc := init;
     for (x in arr) {
         acc = f(acc, &x);
@@ -7,7 +7,7 @@ pub fun fold_left<T, A>(arr: [T], init: A, f: |A, &T| -> A) -> A {
     acc
 }
 
-pub fun find_first<T>(arr: [T], pred: |&T| -> boolean, clone: |&T| -> T) -> Option<T> {
+pub fun find_first<T>(arr: [T], pred: fun(&T): boolean, clone: fun(&T): T) -> Option<T> {
     var i := 0;
     while (i < arr.len()) {
         if (pred(&arr[i as u64])) {
@@ -24,7 +24,7 @@ pub fun sum_ints(arr: [i64]) -> i64 {
     total
 }
 
-pub fun filter_array<T>(arr: [T], pred: |&T| -> boolean, clone: |&T| -> T) -> [T] {
+pub fun filter_array<T>(arr: [T], pred: fun(&T): boolean, clone: fun(&T): T) -> [T] {
     var out: List<T> := List::new();
     var i := 0;
     while (i < arr.len()) {
@@ -36,7 +36,7 @@ pub fun filter_array<T>(arr: [T], pred: |&T| -> boolean, clone: |&T| -> T) -> [T
     out.as_slice()
 }
 
-pub fun map_array<T, U>(arr: [T], f: |&T| -> U) -> [U] {
+pub fun map_array<T, U>(arr: [T], f: fun(&T): U) -> [U] {
     var out: List<U> := List::new();
     for (x in arr) { out.push(f(&x)); }
     out.as_slice()

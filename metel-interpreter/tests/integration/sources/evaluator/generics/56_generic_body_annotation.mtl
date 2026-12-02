@@ -1,7 +1,7 @@
 // Test: explicit type annotations using generic type params inside function bodies
 // Covers issue #128: T/U in body annotations must resolve to TypeVars, not Named types.
 
-fun collect_matching<T: Clone>(arr: [T], pred: |&T| -> boolean) -> List<T> {
+fun collect_matching<T: Clone>(arr: [T], pred: fun(&T): boolean) -> List<T> {
     var result: List<T> := List::new();
     var i := 0;
     while (i < arr.len()) {
@@ -13,7 +13,7 @@ fun collect_matching<T: Clone>(arr: [T], pred: |&T| -> boolean) -> List<T> {
     result
 }
 
-fun map_to<T, U>(arr: [T], f: |&T| -> U) -> List<U> {
+fun map_to<T, U>(arr: [T], f: fun(&T): U) -> List<U> {
     var out: List<U> := List::new();
     for (x in arr) { out.push(f(&x)); }
     out

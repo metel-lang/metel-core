@@ -12,7 +12,7 @@ fun classify(m: Mode, c: Cell) -> i64 {
     }
 }
 
-fun twice<T>(c: Cell, f: copy |i64| -> i64, unused: T) -> i64 {
+fun twice<T>(c: Cell, f: copy fun(i64): i64, unused: T) -> i64 {
     let g := || { c.extra };
     let h := f;
     let k := f;
@@ -41,7 +41,7 @@ fun main() {
     let b4 := dup(b);
     assert(b4.value == 2);
     let c := Cell(tag = Tag(n = 1), pair = (2, 3), extra = 4);
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     assert(classify(Mode::On, c) == 3);
     assert(classify(Mode::Off, c) == 4);
     assert(twice(c, inc, 0) == 8);

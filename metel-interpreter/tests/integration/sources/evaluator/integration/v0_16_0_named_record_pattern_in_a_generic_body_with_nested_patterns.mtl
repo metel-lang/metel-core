@@ -2,7 +2,7 @@
 // exhaustiveness x derived Clone x a closure x a copy function field.
 copy struct Tag { n: i64 }
 struct Boxed<T> derives Clone(T), Copy(T) { value: T }
-copy struct Holder { pub tag: Tag, pub boxed: Boxed<i64>, pub pair: (i64, i64), pub f: copy |i64| -> i64 }
+copy struct Holder { pub tag: Tag, pub boxed: Boxed<i64>, pub pair: (i64, i64), pub f: copy fun(i64): i64 }
 
 fun total<T>(h: Holder, unused: T) -> i64 {
     let .{ .tag: Tag { n }, .boxed: Boxed { value }, .pair: (a, b), .f } := h;
@@ -22,7 +22,7 @@ fun cloned<T>(h: Holder, unused: T) -> i64 {
 }
 
 fun main() {
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     let h := Holder(tag = Tag(n = 1), boxed = Boxed(value = 2), pair = (3, 4), f = inc);
     assert(total(h, 0) == 11);
     assert(tag_of(h, 0) == 1);

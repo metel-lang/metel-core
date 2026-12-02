@@ -1,6 +1,6 @@
 struct User { pub id: i64, pub name: String, pub count: i64 }
 type UserAlias := User;
-type Callback := once || -> i64;
+type Callback := once fun(): i64;
 
 fun clone_head<..R>(value: .{ .id: i64, R }) -> .{ .id: i64, R }
 where R: Clone {

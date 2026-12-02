@@ -3,7 +3,7 @@
 // a shared `&` reference (here a `&Cell` receiver) is a compile error.
 //
 struct Cell {
-    go: var || -> i64,
+    go: var fun(): i64,
 }
 
 fun peek(c: &Cell) -> i64 {

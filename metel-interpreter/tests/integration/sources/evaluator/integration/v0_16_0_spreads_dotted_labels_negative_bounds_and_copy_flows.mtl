@@ -6,7 +6,7 @@ struct Wrapper<T> derives Clone(T), Copy(T) { value: T }
 struct Tagged<T> derives Clone(..), Copy(..) { n: i64, value: T }
 
 fun scale(by: i64, x: i64) -> i64 { by * x }
-fun apply<R: .{ .f: copy |i64| -> i64, !.secret, .. }>(r: R, x: i64) -> i64 { (r.f)(x) }
+fun apply<R: .{ .f: copy fun(i64): i64, !.secret, .. }>(r: R, x: i64) -> i64 { (r.f)(x) }
 fun first<R: .{ .0: i64, !.secret, .. }>(r: R) -> i64 { r.0 }
 fun regen<T: Copy>(b: Boxed<T>, r: .{ .k: i64 }) -> i64 {
     let a := .{ ..r, .b = b };
@@ -17,7 +17,7 @@ fun regen<T: Copy>(b: Boxed<T>, r: .{ .k: i64 }) -> i64 {
 fun main() {
     struct Local { n: i64 }
     extend Local: Describe { fun describe(&self) -> i64 { self.n } }
-    let inc: copy |i64| -> i64 := |x| { x + 1 };
+    let inc: copy fun(i64): i64 := |x| { x + 1 };
     let r := .{ .f = inc, .p = Boxed(value = 1), .w = Wrapper(value = 2), .k = 0 };
     let s := .{ ..r, .k = 5 };
     let t := .{ ..s, .w = Wrapper(value = 9) };

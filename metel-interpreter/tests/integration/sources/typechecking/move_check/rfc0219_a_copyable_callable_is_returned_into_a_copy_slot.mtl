@@ -1,10 +1,10 @@
 // RFC-0219 rules 3, 4: a copyable function value is returned into a `copy` result, and the result is copied freely.
-fun make() -> copy |i64| -> i64 {
+fun make() -> copy fun(i64): i64 {
     let k := 1;
     return [k] |x: i64| -> i64 { x + k };
 }
-fun id(f: copy |i64| -> i64) -> copy |i64| -> i64 { f }
-struct Holder { f: copy |i64| -> i64 }
+fun id(f: copy fun(i64): i64) -> copy fun(i64): i64 { f }
+struct Holder { f: copy fun(i64): i64 }
 
 fun main() {
     let f := make();
@@ -14,6 +14,6 @@ fun main() {
     let h := Holder(f = make());
     let g := h.f;
     assert(g(5) == 6);
-    let items: [copy |i64| -> i64] := [make(), make()];
+    let items: [copy fun(i64): i64] := [make(), make()];
     assert(items[0](1) == 2);
 }

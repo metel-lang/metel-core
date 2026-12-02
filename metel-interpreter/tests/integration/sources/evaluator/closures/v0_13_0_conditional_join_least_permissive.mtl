@@ -3,11 +3,11 @@
 // widening order, and each arm widens to it. Here one arm is genuinely
 // `once`, so the whole `if` is `once` and the `many` arm widens in.
 //
-fun make_once(s: String) -> once || -> String {
+fun make_once(s: String) -> once fun(): String {
     [s] || { s }
 }
 
-fun call_once(f: once || -> String) -> String {
+fun call_once(f: once fun(): String) -> String {
     f()
 }
 

@@ -8,7 +8,7 @@
 //
 // See: typechecker.md § "Rank-1 Limitation"
 
-fun apply_both<T>(f: |T| -> T, x: i64, y: boolean) {
+fun apply_both<T>(f: fun(T): T, x: i64, y: boolean) {
     let a := f(x);
     let b := f(y);  // ERROR[T0001]
 }

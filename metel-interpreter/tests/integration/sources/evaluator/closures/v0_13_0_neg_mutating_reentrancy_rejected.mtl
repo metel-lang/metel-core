@@ -4,7 +4,7 @@
 // before the borrow checker lands, as a runtime error (R0015).
 //
 struct Cell {
-    go: var || -> i64,
+    go: var fun(): i64,
 }
 
 fun main() {

@@ -7,15 +7,15 @@ fun add(a: i64, b: i64) -> i64 {
     return a + b;
 }
 
-fun apply(f: |i64| -> i64, x: i64) -> i64 {
+fun apply(f: fun(i64): i64, x: i64) -> i64 {
     return f(x);
 }
 
-fun apply2(f: |i64, i64| -> i64, a: i64, b: i64) -> i64 {
+fun apply2(f: fun(i64, i64): i64, a: i64, b: i64) -> i64 {
     return f(a, b);
 }
 
-fun make_adder(n: i64) -> |i64| -> i64 {
+fun make_adder(n: i64) -> fun(i64): i64 {
     return |x| { return x + n; };   // x inferred as i64 from return type
 }
 
@@ -23,7 +23,7 @@ fun identity<T>(value: T) -> T {
     return value;
 }
 
-fun map_array(arr: [i64], f: |i64| -> i64) -> [i64] {
+fun map_array(arr: [i64], f: fun(i64): i64) -> [i64] {
     var result: [i64]  := [];
     for (item in arr) {
         array_push(result, f(item));

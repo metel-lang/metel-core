@@ -4,7 +4,7 @@
 // here is an anonymous record under a type alias. The closure captures the empty row,
 // then widens its own binding while the outer row stays empty (metel-core#2244).
 type Pair := .{ .left: String, .right: String };
-type Restore := once var || -> Pair;
+type Restore := once var fun(): Pair;
 aspect State { fun state(&self) -> i64; }
 extend<..R: .{ .right: String, .. }> .{ R }: State {
     fun state(&self) -> i64 { 1 }

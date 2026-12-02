@@ -1198,7 +1198,7 @@ pub enum TypeExpr {
         return_type: Option<Box<TypeExpr>>,
         call_multiplicity: CallMultiplicity,
         call_mutation: CallMutation,
-        /// RFC-0219: `copy |T| -> U` is `Copy`; a bare written function type is `Move` (RFC-0166).
+        /// RFC-0219: `copy fun(T): U` is `Copy`; a bare written function type is `Move` (RFC-0166).
         use_multiplicity: UseMultiplicity,
     },
     /// `extends Aspect` in parameter position (spelled `impl Aspect` before RFC-0130;

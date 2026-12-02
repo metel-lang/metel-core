@@ -799,11 +799,11 @@ fun temporary<T>(value: T, other: i64) { read(&(value, other)); }
 fun first<T, U>(pair: (T, U)) -> T { pair.0 }
 fun read_first<T: Copy, U>(pair: &(T, U)) -> T { pair.0 }
 fun recursive<T>(value: T) -> T { recursive(value) }
-fun invoke_once<T>(f: once |T| -> T, value: T) -> T { f(value) }
-fun invoke_mut<T>(f: var |T| -> T, value: T) -> T { f(value) }
-fun pointer<T>(f: &|T| -> T, value: T) -> T { f(value) }
+fun invoke_once<T>(f: once fun(T): T, value: T) -> T { f(value) }
+fun invoke_mut<T>(f: var fun(T): T, value: T) -> T { f(value) }
+fun pointer<T>(f: &fun(T): T, value: T) -> T { f(value) }
 fun temp_call<T>(value: T) { read(&pass(value)); }
-fun shadow<T>(f: once |T| -> T, value: T) -> T { let recursive := f; recursive(value) }
+fun shadow<T>(f: once fun(T): T, value: T) -> T { let recursive := f; recursive(value) }
 fun main() {}
 "#,
     )
@@ -1066,7 +1066,7 @@ fn owned_capture_type_is_snapshotted_before_body_restoration() {
         "capture_entry.mtl",
         r#"
 struct Pair { left: String, right: String }
-fun make() -> once var || -> Pair {
+fun make() -> once var fun(): Pair {
     var pair := Pair(left = "old", right = "gone");
     let left := pair.left;
     let right := pair.right;
@@ -1645,7 +1645,7 @@ fn implicit_copy_capture_carries_the_enclosing_local_id() {
     use crate::data::typed_ast::{FunBody, TypedExpr};
 
     let root = "implicit_capture.mtl";
-    let source = "fun make_adder(x: i64) -> |i64| -> i64 {\n\
+    let source = "fun make_adder(x: i64) -> fun(i64): i64 {\n\
                        \t|y: i64| -> i64 { x + y }\n\
                        }\n\
                        fun main() -> i64 {\n\

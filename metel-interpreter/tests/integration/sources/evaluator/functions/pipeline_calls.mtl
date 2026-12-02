@@ -6,7 +6,7 @@ extend Point {
 
 fun twice(n: i64) -> i64 { n * 2 }
 fun identity<T>(value: T) -> T { value }
-fun apply(callback: | | -> i64) -> i64 { callback() }
+fun apply(callback: fun(): i64) -> i64 { callback() }
 fun invert(value: boolean) -> boolean { !value }
 
 fun through_generic<T>(value: T) -> T {

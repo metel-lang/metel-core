@@ -1,13 +1,13 @@
 // Generic higher-order functions: passing and returning functions with type parameters.
 
 // apply: T mapped to itself via f.
-fun apply<T>(f: |T| -> T, x: T) -> T { f(x) }
+fun apply<T>(f: fun(T): T, x: T) -> T { f(x) }
 
 // transform: A mapped to B.
-fun transform<A, B>(f: |A| -> B, x: A) -> B { f(x) }
+fun transform<A, B>(f: fun(A): B, x: A) -> B { f(x) }
 
 // pipe: two-step composition A→B→C.
-fun pipe<A, B, C>(f: |A| -> B, g: |B| -> C, x: A) -> C { g(f(x)) }
+fun pipe<A, B, C>(f: fun(A): B, g: fun(B): C, x: A) -> C { g(f(x)) }
 
 fun main() {
     // apply at i64.

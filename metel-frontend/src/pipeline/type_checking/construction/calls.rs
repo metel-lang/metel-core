@@ -658,7 +658,7 @@ pub(super) fn construct_call(
         typed_args
     };
 
-    // RFC-0219: a `copy |T| -> U` parameter takes only a function value proved copyable. `unify` accepts the
+    // RFC-0219: a `copy fun(T): U` parameter takes only a function value proved copyable. `unify` accepts the
     // other direction, so the first-order requirement is checked here, where the parameter and the argument are
     // known.
     if let Type::Fun(params, ..) = fun_ty_for_hints {
