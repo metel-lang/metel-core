@@ -1,0 +1,8 @@
+// metel-core#2295: a field of generic type is judged at the definition.
+struct Holder<T> { pub value: T }
+
+fun hold<T>(held: Holder<T>) {
+    let h := [held] || { let v := held.value; };
+}
+
+fun main() {}

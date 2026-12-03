@@ -1,0 +1,12 @@
+// metel-core#2295: a nested by-value capture moves the enclosing capture (legality-22).
+fun take(s: String) {}
+
+fun main() {
+    let s := "a".to_string();
+    let h := [s] || {
+        let g := [s] once || { take(s); };
+        g();
+    };
+    h();
+    h();
+}

@@ -3,7 +3,7 @@
 fun main() {
     struct S { v: String }
     let s := S(v = "a");
-    let f := [s] || -> String { s.v };
+    let f := [s] once || -> String { s.v };
     assert(f() == "a");
 
     struct Box<T> { pub x: T }
