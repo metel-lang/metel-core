@@ -4717,6 +4717,34 @@ fn parse_aspect_generics(
     Ok(generics)
 }
 
+/// A super-aspect entry's aspect and the arguments it names.
+fn parse_super_aspect_type(
+    pair: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<(String, Vec<TypeExpr>), MetelError> {
+    let mut parts = pair.into_inner();
+    let path = parts
+        .next()
+        .ok_or_else(|| MetelError::internal("super_aspect: expected aspect path"))?
+        .as_str()
+        .trim()
+        .to_string();
+    let mut args = Vec::new();
+    for list in parts.filter(|part| part.as_rule() == Rule::type_args) {
+        for arg in list.into_inner() {
+            if arg.as_rule() != Rule::type_expr {
+                return Err(MetelError::parse(
+                    ParseErrorCode::P0001,
+                    "a row splice (`..R`) is not supported in an aspect's own type argument list",
+                    &Span::of(&arg, filename),
+                ));
+            }
+            args.push(parse_type_expr(arg, filename)?);
+        }
+    }
+    Ok((path, args))
+}
+
 fn parse_aspect_decl(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
@@ -4764,15 +4792,20 @@ fn parse_aspect_decl(
                     let mut negative = false;
                     let mut derived = false;
                     let mut name = String::new();
+                    let mut args = Vec::new();
                     for part in entry.into_inner() {
                         match part.as_rule() {
                             Rule::bang => negative = true,
                             Rule::derived_mark => derived = true,
-                            _ => name = part.as_str().trim().to_string(),
+                            _ => (name, args) = parse_super_aspect_type(part, filename)?,
                         }
+                    }
+                    for arg in &mut args {
+                        row_binders::lower_super_argument(&generics, arg)?;
                     }
                     supers.push(crate::data::ast::SuperAspect {
                         name,
+                        args,
                         negative,
                         derived,
                         span,

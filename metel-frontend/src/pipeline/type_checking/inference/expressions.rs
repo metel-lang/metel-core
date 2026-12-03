@@ -2053,10 +2053,21 @@ fn infer_expr_inner(
                 let aspect_generics = entry.generics.clone();
                 let method_def = method_def.clone();
                 let declaring_module = entry.declaring_module.clone();
+                let super_arguments;
                 let type_args = if method_aspect == *aspect_id {
                     type_args.as_slice()
                 } else {
-                    &[]
+                    super_arguments = ctx
+                        .registry()
+                        .erased_super_arguments(
+                            ctx.current_module_path(),
+                            aspect,
+                            *aspect_id,
+                            type_args,
+                            method_aspect,
+                        )
+                        .ok_or_else(|| ambiguous_erased_method(aspect, method, span))?;
+                    super_arguments.as_slice()
                 };
                 if !method_def.generics.is_empty() {
                     return Err(MetelError::type_error(
@@ -2211,7 +2222,8 @@ fn infer_expr_inner(
                         for gp in &method_def.generics {
                             method_generic_map.insert(gp.name.clone(), ctx.fresh_type_var_raw());
                         }
-                        let aspect_arguments = ctx.aspect_type_arguments_for(*tv, aspect_name);
+                        let aspect_arguments = super::bound_aspect_arguments(ctx, *tv, aspect_name)
+                            .ok_or_else(|| ambiguous_bound_arguments(aspect_name, span))?;
                         let alias_types = ctx
                             .aspect_generics(aspect_name)
                             .into_iter()
@@ -4132,4 +4144,26 @@ pub(crate) fn struct_name_as_value(name: &str, zero_field: bool) -> String {
         format!("{name}(..)")
     };
     format!("`{name}` names a struct, not a value; construct it by call, `{call}`")
+}
+
+fn ambiguous_erased_method(
+    aspect: &str,
+    method: &str,
+    span: &crate::data::ast::Span,
+) -> MetelError {
+    MetelError::type_error(
+        TypeErrorCode::T0003,
+        format!("no unambiguous method `{method}` on `dyn {aspect}`"),
+        span,
+    )
+}
+
+fn ambiguous_bound_arguments(aspect: &str, span: &crate::data::ast::Span) -> MetelError {
+    MetelError::type_error(
+        TypeErrorCode::T0013,
+        format!(
+            "ambiguous method call: this type parameter's bounds prove `{aspect}` at more than one list of type arguments; the call names none to choose between them"
+        ),
+        span,
+    )
 }

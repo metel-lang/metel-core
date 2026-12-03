@@ -1,0 +1,22 @@
+// metel-core#2136: a super-aspect entry's arguments are read where the aspect is declared, for a bound written here too.
+import helper::Op;
+import helper::Tag;
+import helper::Tagged;
+import helper::Sub;
+import helper::tagged;
+
+struct S {}
+extend S: Op<Tag> { fun op(&self, a: Tag) -> i64 { a.n } }
+extend S: Op<i64> { fun op(&self, a: i64) -> i64 { a * 10 } }
+extend S: Tagged {}
+extend S: Sub<i64> {}
+
+fun here<T: Tagged>(t: &T) -> i64 { t.op(Tag(n = 3)) }
+fun sub<T: Sub<i64>>(t: &T) -> i64 { t.op(4) }
+
+fun main() {
+    assert(tagged(&S()) == 2);
+    assert(here(&S()) == 3);
+    assert(sub(&S()) == 40);
+    println("ok");
+}

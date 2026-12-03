@@ -1180,10 +1180,47 @@ fn construct_method_args(
     }
 }
 
-/// The bounds of a generic function that name aspect type arguments (`X: Conv<i64>`), as concrete types for one
-/// call: the type each type parameter stands for, the aspect, and the arguments (metel-core#1987).
+/// Every aspect and argument list the bounds of a scheme's parameter at `index` prove.
+fn proven_bound_arguments(
+    scheme: &TypeScheme,
+    index: usize,
+    registry: &TypeDefinitionRegistry,
+    module: &[String],
+) -> Vec<(String, Vec<InferType>)> {
+    let named = scheme
+        .aspect_arguments
+        .get(index)
+        .map_or(&[][..], Vec::as_slice);
+    let mut found: Vec<(String, Vec<InferType>)> = named.to_vec();
+    let bounds = scheme.bounds.get(index).map_or(&[][..], Vec::as_slice);
+    for bound in bounds.iter().filter_map(GenericBound::aspect_name) {
+        let arguments = named
+            .iter()
+            .find(|(name, _)| name == bound)
+            .map_or_else(Vec::new, |(_, arguments)| arguments.clone());
+        for proven in super::inference::proven_aspects(
+            registry,
+            module,
+            bound,
+            arguments,
+            &InferType::Var(scheme.quantified_vars[index]),
+        ) {
+            let witness = (proven.name, proven.arguments);
+            if !witness.1.is_empty() && !found.contains(&witness) {
+                found.push(witness);
+            }
+        }
+    }
+    found
+}
+
+/// The aspects a generic function's bounds prove at known type arguments (`X: Conv<i64>`, or a super-aspect
+/// entry of `X`'s bound, metel-core#2136), as concrete types for one call: the type each type parameter stands
+/// for, the aspect, and the arguments (metel-core#1987).
 fn aspect_witnesses(
     scheme: &TypeScheme,
+    registry: &TypeDefinitionRegistry,
+    module: &[String],
     renaming: &HashMap<TypeVar, TypeVar>,
     subst: &Substitution,
     span: &crate::data::ast::Span,
@@ -1194,14 +1231,14 @@ fn aspect_witnesses(
         rename.bind(*original, InferType::Var(*fresh));
     }
     let mut witnesses = Vec::new();
-    for (variable, named) in scheme.quantified_vars.iter().zip(&scheme.aspect_arguments) {
+    for (index, variable) in scheme.quantified_vars.iter().enumerate() {
         let Some(fresh) = renaming.get(variable) else {
             continue;
         };
         let Ok(receiver) = infer_type_to_type(&subst.apply(&InferType::Var(*fresh)), span) else {
             continue;
         };
-        for (aspect, arguments) in named {
+        for (aspect, arguments) in proven_bound_arguments(scheme, index, registry, module) {
             let arguments: Result<Vec<_>, _> = arguments
                 .iter()
                 .map(|argument| infer_type_to_type(&subst.apply(&rename.apply(argument)), span))
@@ -1209,7 +1246,7 @@ fn aspect_witnesses(
             if let Ok(arguments) = arguments {
                 witnesses.push(AspectWitness {
                     receiver: receiver.clone(),
-                    aspect: aspect.clone(),
+                    aspect,
                     arguments,
                 });
             }
@@ -1365,7 +1402,14 @@ pub(super) fn construct_generic_body(
         ctx.generic_params = gp;
     }
 
-    ctx.aspect_witnesses = aspect_witnesses(scheme, &renaming, &subst, span);
+    ctx.aspect_witnesses = aspect_witnesses(
+        scheme,
+        ctx.registry,
+        ctx.current_module,
+        &renaming,
+        &subst,
+        span,
+    );
 
     ctx.push_scope();
     let saved_flow = ctx.flow_enter_body();

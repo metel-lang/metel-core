@@ -1,0 +1,7 @@
+// metel-core#2136: a row binder passed on to the super-aspect demands the same record.
+aspect Op<..Args> { fun op(&self, args: .{ Args }) -> i64; }
+aspect Mut<..Args> requires Op<Args> {}
+struct S {}
+extend S: Op<.{ .0: i64 }> { fun op(&self, args: .{ .0: i64 }) -> i64 { 1 } }
+extend S: Mut<.{ .0: String }> {}
+fun main() {}

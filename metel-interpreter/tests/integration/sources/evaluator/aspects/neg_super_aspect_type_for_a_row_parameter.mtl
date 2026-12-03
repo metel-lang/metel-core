@@ -1,0 +1,4 @@
+// metel-core#2136: a type parameter cannot be passed to a row parameter.
+aspect Op<..Args> { fun op(&self, args: .{ Args }) -> i64; }
+aspect B<T> requires Op<T> {}
+fun main() {}

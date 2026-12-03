@@ -971,6 +971,12 @@ argument. Other spellings of that row are rejected. In an `extend` header the ba
 parameter. That check also requires every argument of a row parameter to be a record. Bounds are not checked for
 this at their declaration; no implementation can satisfy one that names a non-record.
 
+A super-aspect entry may name arguments (`requires CallOnce<Args, Ret>`). `coherence/supers.rs` demands the
+implementation at those arguments from each `extend` of the declaring aspect, comparing canonical headers one way and
+ignoring their conditions, as the check without arguments does. Inside a generic body `proven_aspects` writes the
+entries out from a bound's own arguments; method calls through a bound, the witnesses construction follows and the
+interface of a `dyn` object all read it.
+
 ## Known Limitations
 
 ### `as` Cast — Via `From<S>` Aspect (v0.4)

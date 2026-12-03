@@ -3274,6 +3274,8 @@ pub(crate) struct AspectEntry {
     pub assoc_type_decls: Vec<AssocTypeDecl>,
     /// The direct positive super-aspects as written in the declaring module (RFC-0213).
     pub supers: Vec<String>,
+    /// The arguments of the positive super-aspect entries that name some, by the aspect as written.
+    pub super_arguments: Vec<(String, Vec<crate::data::ast::TypeExpr>)>,
     /// The aspects its negative entries exclude (`aspect A: !B`), as written in the declaring module.
     pub excludes: Vec<String>,
     /// The `implicit` property (RFC-0212): a by-value use of a type with the aspect copies it.

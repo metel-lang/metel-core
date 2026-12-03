@@ -11,8 +11,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{CollectedImpl, canonical_types_compatible, resolve_id};
-use crate::data::ast::{Decl, Polarity, Span};
+use super::{
+    CanonicalType, CollectedImpl, canonical_instance, canonical_types_compatible, canonicalize_in,
+    resolve_id,
+};
+use crate::data::ast::{AspectDecl, Decl, Polarity, Span, SuperAspect, TypeExpr};
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::{Namespace, SymbolId};
 use crate::pipeline::name_resolution::name_resolver::ResolvedNames;
@@ -21,6 +24,8 @@ use crate::pipeline::path_normalization::NormalizedModuleGraph;
 /// One resolved entry of an aspect's super-aspect list.
 pub(super) struct Super {
     pub id: SymbolId,
+    /// The arguments the entry names, over the declaring aspect's parameters.
+    pub args: Vec<TypeExpr>,
     pub negative: bool,
     pub name: String,
 }
@@ -29,6 +34,8 @@ pub(super) struct Super {
 pub(super) struct SuperTable {
     direct: HashMap<SymbolId, Vec<Super>>,
     names: HashMap<SymbolId, String>,
+    /// Each aspect's declaring module and parameter names.
+    parameters: HashMap<SymbolId, (Vec<String>, Vec<String>)>,
     spans: HashMap<SymbolId, Span>,
     /// `(aspect, super)` pairs whose super the compiler provides with the aspect: the `derived` entry of an
     /// `implicit` aspect (`Copy requires derived Clone`, RFC-0206 section 2, RFC-0234). Its obligation is met without an impl.
@@ -41,6 +48,8 @@ impl SuperTable {
         let names = &graph.names;
         let mut aspects: HashMap<SymbolId, String> = HashMap::new();
         let mut spans: HashMap<SymbolId, Span> = HashMap::new();
+        let mut declarations: HashMap<SymbolId, &AspectDecl> = HashMap::new();
+        let mut modules: HashMap<SymbolId, Vec<String>> = HashMap::new();
         for module in graph.modules() {
             for decl in &module.program.decls {
                 if let Decl::Aspect(ad) = decl
@@ -48,6 +57,8 @@ impl SuperTable {
                 {
                     aspects.insert(id, ad.name.clone());
                     spans.insert(id, ad.span.clone());
+                    declarations.insert(id, ad);
+                    modules.insert(id, module.module_path.clone());
                 }
             }
         }
@@ -108,8 +119,12 @@ impl SuperTable {
                     {
                         provided.insert((id, super_id));
                     }
+                    if !entry.args.is_empty() {
+                        check_entry_arguments(ad, entry, declarations[&super_id])?;
+                    }
                     entries.push(Super {
                         id: super_id,
+                        args: entry.args.clone(),
                         negative: entry.negative,
                         name: entry.name.clone(),
                     });
@@ -120,6 +135,10 @@ impl SuperTable {
         let table = Self {
             direct,
             names: aspects,
+            parameters: declarations
+                .iter()
+                .map(|(id, ad)| (*id, (modules[id].clone(), ad.generics.clone())))
+                .collect(),
             spans,
             provided,
         };
@@ -204,8 +223,86 @@ impl SuperTable {
         out
     }
 
+    /// A super-aspect entry that names arguments demands the impl at those arguments (metel-core#2136).
+    /// Only direct entries are followed: the impl that meets one is checked against its own.
+    fn check_super_arguments(
+        &self,
+        resolved: &ResolvedNames,
+        impls: &[CollectedImpl],
+        imp: &CollectedImpl,
+        aspect: SymbolId,
+    ) -> Result<(), MetelError> {
+        let Some((module, parameters)) = self.parameters.get(&aspect) else {
+            return Ok(());
+        };
+        let block: HashMap<&str, CanonicalType> = imp
+            .generics
+            .iter()
+            .enumerate()
+            .map(|(index, generic)| (generic.name.as_str(), CanonicalType::TypeParam(index)))
+            .collect();
+        let lower = |ty: &TypeExpr| canonicalize_in(resolved, imp.module, &block, ty);
+        let target = lower(&imp.target);
+        let mut scope: HashMap<&str, CanonicalType> = parameters
+            .iter()
+            .map(String::as_str)
+            .zip(imp.arguments.iter().map(lower))
+            .collect();
+        scope.insert("Self", target.clone());
+        for entry in self.direct.get(&aspect).into_iter().flatten() {
+            if entry.negative || entry.args.is_empty() {
+                continue;
+            }
+            // A parameter the impl gave no argument stays unmatched, so the demand cannot be met.
+            let required: Vec<_> = entry
+                .args
+                .iter()
+                .map(|argument| canonicalize_in(resolved, module, &scope, argument))
+                .collect();
+            let met = impls.iter().any(|other| {
+                if other.polarity != Polarity::Positive || other.aspect_id != Some(entry.id) {
+                    return false;
+                }
+                let block: HashMap<&str, CanonicalType> = other
+                    .generics
+                    .iter()
+                    .enumerate()
+                    .map(|(index, generic)| {
+                        (generic.name.as_str(), CanonicalType::TypeParam(index))
+                    })
+                    .collect();
+                let lower = |ty: &TypeExpr| canonicalize_in(resolved, other.module, &block, ty);
+                let mut bound = HashMap::new();
+                other.arguments.len() == required.len()
+                    && canonical_instance(&lower(&other.target), &target, &mut bound)
+                    && other
+                        .arguments
+                        .iter()
+                        .zip(&required)
+                        .all(|(pattern, wanted)| {
+                            canonical_instance(&lower(pattern), wanted, &mut bound)
+                        })
+            });
+            if !met {
+                return Err(error(
+                    TypeErrorCode::T0012,
+                    format!(
+                        "`{}` requires `{}` at the arguments its super-aspect entry names, and this type has no impl of `{}` at them",
+                        imp.aspect_name, entry.name, entry.name
+                    ),
+                    imp.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Check the impls against the relation: obligations (`T0012`, `T0015`) and exclusions (`T0015`).
-    pub(super) fn check_impls(&self, impls: &[CollectedImpl]) -> Result<(), MetelError> {
+    pub(super) fn check_impls(
+        &self,
+        resolved: &ResolvedNames,
+        impls: &[CollectedImpl],
+    ) -> Result<(), MetelError> {
         let positive = |id: SymbolId| {
             impls
                 .iter()
@@ -252,6 +349,11 @@ impl SuperTable {
                 }
             }
         }
+        for imp in impls {
+            if let (Polarity::Positive, Some(aspect)) = (imp.polarity, imp.aspect_id) {
+                self.check_super_arguments(resolved, impls, imp, aspect)?;
+            }
+        }
         for aspect in self.in_source_order() {
             let Some(entries) = self.direct.get(&aspect) else {
                 continue;
@@ -292,6 +394,50 @@ impl SuperTable {
         }
         Ok(())
     }
+}
+
+/// What a super-aspect entry may give each parameter of the aspect it names: the right number of
+/// arguments, a record for a row parameter, and a row binder only to a row parameter.
+fn check_entry_arguments(
+    declaring: &AspectDecl,
+    entry: &SuperAspect,
+    required: &AspectDecl,
+) -> Result<(), MetelError> {
+    let refuse = |message: String| Err(error(TypeErrorCode::T0044, message, &entry.span));
+    if entry.negative {
+        return refuse(format!(
+            "an exclusion names an aspect without arguments: write `!{}`",
+            entry.name
+        ));
+    }
+    if entry.args.len() != required.generics.len() {
+        return refuse(format!(
+            "`{}` takes {} aspect argument(s), and the super-aspect entry gives {}",
+            entry.name,
+            required.generics.len(),
+            entry.args.len()
+        ));
+    }
+    for (parameter, argument) in required.generics.iter().zip(&entry.args) {
+        let binder = matches!(argument, TypeExpr::Named(name, args, _)
+            if args.is_empty() && declaring.row_binders.contains(name));
+        if required.row_binders.contains(parameter) {
+            let record =
+                binder || matches!(argument, TypeExpr::Record(_) | TypeExpr::OpenRecord(..));
+            if !record {
+                return refuse(format!(
+                    "`{}`'s parameter `{parameter}` is a row; its argument must be a record, such as `.{{ .0: i64 }}`, or a row binder",
+                    entry.name
+                ));
+            }
+        } else if binder {
+            return refuse(format!(
+                "a row binder cannot stand for `{}`'s type parameter `{parameter}`",
+                entry.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn declared_id(names: &ResolvedNames, module: &[String], name: &str) -> Option<SymbolId> {

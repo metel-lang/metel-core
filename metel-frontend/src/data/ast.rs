@@ -523,6 +523,9 @@ impl AspectProperty {
 pub struct SuperAspect {
     /// The aspect as written; resolved against the declaring module's scope.
     pub name: String,
+    /// The aspect arguments the entry names, written over the declaring aspect's parameters
+    /// (`requires CallOnce<Args, Ret>`). Empty when the entry names the aspect alone.
+    pub args: Vec<TypeExpr>,
     /// `!D`: an exclusion. No type may be granted both aspects (RFC-0213 section 3).
     pub negative: bool,
     /// `derived C`: a type that derives the sub-aspect must also derive `C`, in its own entry (RFC-0234).

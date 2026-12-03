@@ -1348,6 +1348,26 @@ fn an_impl_parameter_only_a_bound_mentions_is_left_undecided() {
     );
 }
 
+/// metel-core#2136: a conditional wrapper meets a super-aspect entry through its own conditional impl
+/// of the required aspect. Not a corpus fixture: the move check cannot analyse the method
+/// (metel-core#2310).
+#[test]
+fn a_conditional_wrapper_meets_a_super_aspect_entry_with_arguments() {
+    typecheck_source(
+        "wrapper.mtl",
+        "aspect Op<..Args, Ret> { fun op(&self, args: .{ Args }) -> Ret; }\n\
+         aspect Mut<..Args, Ret> requires Op<Args, Ret> {}\n\
+         struct S {}\n\
+         extend S: Op<.{ .0: i64 }, i64> { fun op(&self, args: .{ .0: i64 }) -> i64 { args.0 } }\n\
+         extend S: Mut<.{ .0: i64 }, i64> {}\n\
+         struct W<F> { f: F }\n\
+         extend<..A, R, F> W<F>: Op<A, R> where F: Op<A, R> { fun op(&self, args: .{ A }) -> R { self.f.op(args) } }\n\
+         extend<..A, R, F> W<F>: Mut<A, R> where F: Mut<A, R> {}\n\
+         fun apply<..A, R, F: Mut<A, R>>(f: &F, a: .{ A }) -> R { f.op(a) }\n\
+         fun main() { let r: i64 := apply(&W(f = S()), .{ .0 = 4 }); }\n",
+    );
+}
+
 // arch-verifies: ["arch.type-inference.requirement-3"]
 #[test]
 fn from_impl_lookup_runs_in_inference_not_construction() {
