@@ -41,6 +41,28 @@ pub(super) struct ErasedImpl {
     pub(super) span: Span,
 }
 
+/// Impl matching uses exact types. Ordinary unification permits conversions such as owning arrays to
+/// array views.
+fn matches_exactly(substitution: &Substitution, pattern: &InferType, actual: &InferType) -> bool {
+    let resolved = substitution.apply(pattern);
+    resolved == *actual && nested_fun_axes_match_at(&resolved, actual, 1)
+}
+
+impl ErasedImpl {
+    /// The substitution under which the impl's target is `source`.
+    fn target_match(&self, source: &InferType) -> Option<Substitution> {
+        let substitution = unify(&self.target, source).ok()?;
+        matches_exactly(&substitution, &self.target, source).then_some(substitution)
+    }
+
+    fn names_condition_arguments(&self) -> bool {
+        self.conditions
+            .values()
+            .flatten()
+            .any(|expected| !expected.is_empty())
+    }
+}
+
 impl TypeDefinitionRegistry {
     pub(in crate::pipeline::type_checking) fn register_erased_impl(
         &mut self,
@@ -136,6 +158,79 @@ impl TypeDefinitionRegistry {
         self.instance_supply(source, aspect_id, arguments, 0)
     }
 
+    /// Whether every conditional impl that could give `source` the aspect is ruled out, at least one of
+    /// them by the aspect arguments its `where` clause names (metel-core#2320). A condition on a type or
+    /// at arguments the header does not fix is left to the instantiation that fixes them.
+    pub(super) fn condition_arguments_refuse(
+        &self,
+        current_module: &[String],
+        source: &InferType,
+        aspect: &str,
+    ) -> bool {
+        let Some(candidates) = self
+            .resolve_type_id(current_module, aspect)
+            .and_then(|id| self.erased_impls.get(&id))
+        else {
+            return false;
+        };
+        if !candidates.iter().any(ErasedImpl::names_condition_arguments) {
+            return false;
+        }
+        let mut refused = false;
+        for candidate in candidates {
+            let Some(substitution) = candidate.target_match(source) else {
+                continue;
+            };
+            if self.condition_refused(candidate, &substitution, 0) {
+                refused = true;
+            } else if self.determined_bounds_hold(candidate, &substitution) {
+                return false;
+            }
+        }
+        refused
+    }
+
+    /// Whether a condition of `candidate` names aspect arguments the type it bounds does not implement.
+    fn condition_refused(
+        &self,
+        candidate: &ErasedImpl,
+        substitution: &Substitution,
+        depth: usize,
+    ) -> bool {
+        candidate
+            .conditions
+            .iter()
+            .flat_map(|(bound, lists)| lists.iter().map(move |expected| (bound, expected)))
+            .filter(|(_, expected)| !expected.is_empty())
+            .any(|((var, aspect), expected)| {
+                let Some(aspect_id) = self.resolve_type_id(&candidate.module, aspect) else {
+                    return false;
+                };
+                let bounded = substitution.apply(&InferType::Var(*var));
+                let expected: Vec<_> = expected.iter().map(|ty| substitution.apply(ty)).collect();
+                depth < CONDITION_DEPTH
+                    && !contains_type_var(&bounded)
+                    && !expected.iter().any(contains_type_var)
+                    && self.instance_supply(&bounded, aspect_id, &expected, depth + 1)
+                        == InstanceSupply::Refused
+            })
+    }
+
+    /// Whether the bounds on the parameters the target fixes hold.
+    fn determined_bounds_hold(&self, candidate: &ErasedImpl, substitution: &Substitution) -> bool {
+        candidate.variables.iter().enumerate().all(|(index, var)| {
+            let bounded = substitution.apply(&InferType::Var(*var));
+            contains_type_var(&bounded)
+                || self.check_conditional_entry(
+                    &candidate.module,
+                    std::slice::from_ref(&bounded),
+                    candidate.positive.get(index..=index).unwrap_or_default(),
+                    candidate.negative.get(index..=index).unwrap_or_default(),
+                    &AspectAssumptions::new(),
+                )
+        })
+    }
+
     fn instance_supply(
         &self,
         source: &InferType,
@@ -167,19 +262,9 @@ impl TypeDefinitionRegistry {
         arguments: &[InferType],
         depth: usize,
     ) -> HeaderMatch {
-        // Impl matching uses exact types. Ordinary unification permits conversions such as owning
-        // arrays to array views.
-        let matches_exactly =
-            |substitution: &Substitution, pattern: &InferType, actual: &InferType| {
-                let resolved = substitution.apply(pattern);
-                resolved == *actual && nested_fun_axes_match_at(&resolved, actual, 1)
-            };
-        let Ok(mut substitution) = unify(&candidate.target, source) else {
+        let Some(mut substitution) = candidate.target_match(source) else {
             return HeaderMatch::OtherType;
         };
-        if !matches_exactly(&substitution, &candidate.target, source) {
-            return HeaderMatch::OtherType;
-        }
         if arguments.len() != candidate.arguments.len() {
             return HeaderMatch::Refuses;
         }
@@ -215,22 +300,8 @@ impl TypeDefinitionRegistry {
         ) {
             return HeaderMatch::Refuses;
         }
-        let conditions = candidate
-            .conditions
-            .iter()
-            .flat_map(|(bound, lists)| lists.iter().map(move |expected| (bound, expected)));
-        for ((var, aspect), expected) in conditions {
-            let Some(aspect_id) = self.resolve_type_id(&candidate.module, aspect) else {
-                continue;
-            };
-            let bounded = substitution.apply(&InferType::Var(*var));
-            let expected: Vec<_> = expected.iter().map(|ty| substitution.apply(ty)).collect();
-            if depth < CONDITION_DEPTH
-                && self.instance_supply(&bounded, aspect_id, &expected, depth + 1)
-                    == InstanceSupply::Refused
-            {
-                return HeaderMatch::Refuses;
-            }
+        if self.condition_refused(candidate, &substitution, depth) {
+            return HeaderMatch::Refuses;
         }
         HeaderMatch::Applies
     }
