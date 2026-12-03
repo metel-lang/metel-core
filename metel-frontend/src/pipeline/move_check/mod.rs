@@ -48,6 +48,8 @@ pub enum MoveViolationKind {
     MoveOutOfReference,
     /// RFC-0254: a non-`Copy` field moved out of a declared, row-bounded type parameter.
     MoveOutOfBoundedParameter,
+    /// Closures legality-8: a value moved out of a capture of a closure that is not `once`.
+    ConsumedCaptureWithoutOnce,
 }
 
 /// Whether a whole-value use of `root`, at a *narrowed* type `ty` (a
@@ -241,8 +243,13 @@ pub fn check_graph(graph: &TypedModuleGraph) -> Result<(), MetelError> {
         .find(|violation| !is_embedded_std_span(&violation.use_span))
     {
         let span = violation.use_span.clone();
+        let code = if violation.kind == MoveViolationKind::ConsumedCaptureWithoutOnce {
+            TypeErrorCode::T0027
+        } else {
+            TypeErrorCode::T0019
+        };
         return Err(MetelError::type_error(
-            TypeErrorCode::T0019,
+            code,
             violation_message(&violation),
             &span,
         ));
@@ -732,13 +739,14 @@ impl<'a> Checker<'a> {
             TypedExpr::Closure {
                 captures,
                 capture_entry_types,
+                call_multiplicity,
                 params,
                 body,
                 span,
                 ..
             } => self.observe_closure_expr(
-                params,
-                body,
+                *call_multiplicity,
+                (params, body),
                 CaptureEntries {
                     specs: captures,
                     types: capture_entry_types,
@@ -1022,8 +1030,8 @@ impl<'a> Checker<'a> {
 
     fn observe_closure_expr(
         &mut self,
-        params: &[crate::data::ast::Param],
-        body: &TypedBlock,
+        call_multiplicity: crate::data::types::CallMultiplicity,
+        (params, body): (&[crate::data::ast::Param], &TypedBlock),
         captures: CaptureEntries<'_>,
         current_module: &[String],
         state: &mut FlowState,
@@ -1038,6 +1046,13 @@ impl<'a> Checker<'a> {
                 | CaptureSpec::MutRef { name, .. } => name,
             };
             closure_state.inherit_capture_moves(state, name);
+            let by_value = matches!(
+                capture,
+                CaptureSpec::Owned { .. } | CaptureSpec::Clone { .. }
+            );
+            if by_value && call_multiplicity != crate::data::types::CallMultiplicity::Once {
+                closure_state.mark_reusable_capture(name);
+            }
         }
         for param in params {
             closure_state.bind(&param.name);
@@ -1703,13 +1718,24 @@ impl<'a> Checker<'a> {
         // is not flagged as a partial-move violation (metel-core#950).
         self.check_place_use_before_move(place, use_span, state, narrowed_whole_ty);
 
+        let empty_remainder = place.projections().is_empty()
+            && matches!(place_ty, Type::Residual { fields, .. } if fields.is_empty())
+            && !self.is_copy(current_module, root_ty);
+        if state.is_reusable_capture(place)
+            && (empty_remainder || !self.is_copy(current_module, place_ty))
+        {
+            self.report_illegal_move(
+                place,
+                use_span.clone(),
+                type_bucket(place_ty),
+                MoveViolationKind::ConsumedCaptureWithoutOnce,
+            );
+        }
+
         // A branded residual with no remaining fields still represents the
         // consumed remainder of a non-Copy nominal value. Its empty field set
         // must not erase the move from the binding's flow state.
-        if place.projections().is_empty()
-            && matches!(place_ty, Type::Residual { fields, .. } if fields.is_empty())
-            && !self.is_copy(current_module, root_ty)
-        {
+        if empty_remainder {
             state.record_move(place.clone(), use_span.clone(), cause, type_bucket(root_ty));
             return;
         }
@@ -2306,6 +2332,10 @@ fn violation_message(violation: &MoveViolation) -> String {
             "cannot move `{}` out of a reference: a reference only grants access to the \
              value it points at, never ownership of it",
             format_place(&violation.use_place),
+        ),
+        MoveViolationKind::ConsumedCaptureWithoutOnce => format!(
+            "closure consumes captured `{}`; write `once`",
+            violation.binding
         ),
         MoveViolationKind::MoveOutOfBoundedParameter => format!(
             "cannot move `{}` out of a value of a bounded type parameter: its bounds grant \

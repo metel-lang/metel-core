@@ -22,6 +22,8 @@ struct Environment<'a> {
     types: HashMap<BindingId, AbstractType>,
     names: HashMap<String, String>,
     borrowed_captures: HashSet<BindingId>,
+    /// See [`FlowState::mark_reusable_capture`].
+    reusable_captures: HashSet<BindingId>,
     borrowed_array_bindings: HashSet<BindingId>,
     /// The written names of the definition's type parameters, for messages.
     parameter_names: HashMap<AbstractParameterId, String>,
@@ -165,6 +167,7 @@ impl Checker<'_> {
                 .map(|(binding, name)| (binding_key(*binding), name.clone()))
                 .collect(),
             borrowed_captures: HashSet::new(),
+            reusable_captures: HashSet::new(),
             borrowed_array_bindings: HashSet::new(),
             parameter_names: signature
                 .parameters
@@ -440,6 +443,15 @@ impl Checker<'_> {
             false
         };
         if !copy || nominal_remainder {
+            if env.reusable_captures.contains(&abstract_place.binding) {
+                let diagnostic_place = source_place(expr).unwrap_or_else(|| place.clone());
+                self.report_illegal_move(
+                    &diagnostic_place,
+                    expr.span.clone(),
+                    abstract_type_bucket(&expr.ty),
+                    MoveViolationKind::ConsumedCaptureWithoutOnce,
+                );
+            }
             let reason = if copy {
                 None
             } else {
@@ -923,6 +935,7 @@ impl Checker<'_> {
         state: &mut FlowState,
     ) -> Result<(), String> {
         let mut inner = env.clone();
+        inner.reusable_captures.clear();
         let mut closure_state = FlowState::default();
         closure_state.push_scope();
         for capture in &closure.captures {
@@ -959,6 +972,13 @@ impl Checker<'_> {
                 },
                 &mut closure_state,
             );
+            let by_value = matches!(
+                capture.mode,
+                AbstractCaptureMode::Owned | AbstractCaptureMode::Clone
+            );
+            if by_value && closure.call != CallMultiplicity::Once && !closure.used_once {
+                inner.reusable_captures.insert(capture.binding);
+            }
             if owned {
                 inner.borrowed_captures.remove(&capture.binding);
                 inner.borrowed_array_bindings.remove(&capture.binding);

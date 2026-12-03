@@ -927,6 +927,13 @@ the existing `Copy`/`Drop` exclusion; it does not attach callee requirements to
 the caller's binder. This retained abstract contract does not replace runtime
 reconstruction, whose remaining unsupported forms can still report `I0010`.
 
+## `once` closures under the move check
+
+The move check holds every closure that is not `once` to legality-8: nothing may be moved out of a by-value or cloned
+capture, whatever expression moves it. It records the captures in the flow state, where a local of the same name
+shadows them. In a retained abstract body a closure keeps its written qualifier, so the boundary that widens it into a
+`once` function, or a field declared as one, marks it as used once.
+
 ## Captured functions that are called
 
 Calling a captured `once` function consumes it and calling a captured `var` function mutates it (legality-8,

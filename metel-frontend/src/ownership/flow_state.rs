@@ -66,6 +66,7 @@ struct ShadowedBinding {
     moved: Option<Vec<MoveRecord>>,
     binding_type: Option<Type>,
     borrowed_array: bool,
+    reusable_capture: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -75,6 +76,9 @@ pub(crate) struct FlowState {
     /// Loop bindings sourced from a `T[]` borrowed view. They may be read or
     /// borrowed, but a non-Copy value cannot be moved out through the binding.
     borrowed_array_bindings: HashSet<String>,
+    /// The by-value captures of a closure that may be called again, which nothing may be moved
+    /// out of (closures legality-8).
+    reusable_captures: HashSet<String>,
     scopes: Vec<Vec<ShadowedBinding>>,
     /// Whether the path walked so far has left the enclosing loop iteration
     /// through `break`, `continue`, or `return`. Only the loop driver reads it,
@@ -101,6 +105,7 @@ impl FlowState {
                 moved,
                 binding_type,
                 borrowed_array,
+                reusable_capture,
             } = shadowed;
             match moved {
                 Some(records) => self.moved.insert(name.clone(), records),
@@ -110,6 +115,11 @@ impl FlowState {
                 Some(ty) => self.binding_types.insert(name.clone(), ty),
                 None => self.binding_types.remove(&name),
             };
+            if reusable_capture {
+                self.reusable_captures.insert(name.clone());
+            } else {
+                self.reusable_captures.remove(&name);
+            }
             if borrowed_array {
                 self.borrowed_array_bindings.insert(name);
             } else {
@@ -131,6 +141,7 @@ impl FlowState {
             moved: self.moved.remove(name),
             binding_type: self.binding_types.remove(name),
             borrowed_array: self.borrowed_array_bindings.remove(name),
+            reusable_capture: self.reusable_captures.remove(name),
         };
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(displaced);
@@ -153,6 +164,14 @@ impl FlowState {
 
     pub(crate) fn binding_type(&self, name: &str) -> Option<&Type> {
         self.binding_types.get(name)
+    }
+
+    pub(crate) fn mark_reusable_capture(&mut self, name: &str) {
+        self.reusable_captures.insert(name.to_string());
+    }
+
+    pub(crate) fn is_reusable_capture(&self, place: &Place) -> bool {
+        self.reusable_captures.contains(place.root())
     }
 
     /// A captured place starts with the same unavailable projections as its source.

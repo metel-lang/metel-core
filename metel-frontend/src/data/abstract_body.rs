@@ -483,6 +483,9 @@ pub struct AbstractArgument {
 pub struct AbstractClosure {
     pub captures: Vec<AbstractCapture>,
     pub call: CallMultiplicity,
+    /// Whether the closure is used where a `once` function is expected, which it may take its
+    /// qualifier from. `call` stays as written.
+    pub used_once: bool,
     pub mutation: CallMutation,
     pub parameters: Vec<AbstractBinding>,
     pub body: AbstractBlock,
