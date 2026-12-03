@@ -1,0 +1,7 @@
+// metel-core#2308: two implementations at instantiations of one generic type are separate implementations.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct B<T> { v: T }
+struct S {}
+extend S: Op<B<i64>> { fun op(&self, args: B<i64>) -> i64 { 1 } }
+extend S: Op<B<String>> { fun op(&self, args: B<String>) -> i64 { 2 } }
+fun main() { S().op(B(v = 1)); }
