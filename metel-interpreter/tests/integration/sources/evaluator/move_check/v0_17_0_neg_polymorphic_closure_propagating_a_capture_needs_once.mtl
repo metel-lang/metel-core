@@ -1,0 +1,14 @@
+// metel-core#2303: and in a closure that is itself generic.
+fun take(s: String) {}
+fun make() -> Result<String, String> { Result::Ok(value = "a".to_string()) }
+fun done() -> Result<i64, String> { Result::Ok(value = 1) }
+
+fun main() {
+    let r := make();
+    let h := [r] |tag| -> Result<i64, String> {
+        let s := r?;
+        take(s);
+        done()
+    };
+    h(1);
+}

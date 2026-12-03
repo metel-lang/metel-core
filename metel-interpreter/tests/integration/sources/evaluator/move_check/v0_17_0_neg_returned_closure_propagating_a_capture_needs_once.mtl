@@ -1,0 +1,15 @@
+// metel-core#2303: a returned closure is held to it too.
+fun take(s: String) {}
+fun make() -> Result<String, String> { Result::Ok(value = "a".to_string()) }
+fun done() -> Result<i64, String> { Result::Ok(value = 1) }
+
+fun wrap() -> fun(): Result<i64, String> {
+    let r := make();
+    [r] || -> Result<i64, String> {
+        let s := r?;
+        take(s);
+        done()
+    }
+}
+
+fun main() {}

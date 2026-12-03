@@ -1,0 +1,13 @@
+// metel-core#2303: the same in a generic body that is never instantiated.
+fun take(s: String) {}
+fun make() -> Result<String, String> { Result::Ok(value = "a".to_string()) }
+fun done() -> Result<i64, String> { Result::Ok(value = 1) }
+
+fun unused<T>(r: Result<T, String>) {
+    let h := [r] || -> Result<i64, String> {
+        let v := r?;
+        done()
+    };
+}
+
+fun main() {}

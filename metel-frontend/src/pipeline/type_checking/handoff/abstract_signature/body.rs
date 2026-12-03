@@ -1173,7 +1173,7 @@ impl BodyFreezer<'_, '_> {
             Expr::RecordLiteral { fields, spread, .. } => {
                 self.record_literal(fields, spread.as_ref())?
             }
-            Expr::StructLiteral { fields, .. } => self.struct_literal(fields)?,
+            Expr::StructLiteral { fields, .. } => self.struct_literal(fields, &ty)?,
             Expr::RecordProjection {
                 path_span, fields, ..
             } => self.record_projection(path_span, fields)?,
@@ -1897,7 +1897,7 @@ impl BodyFreezer<'_, '_> {
         input_first: bool,
     ) -> Result<AbstractExpr, String> {
         if let Some(fields) = self.construction_call(callee, args, span, &ty)? {
-            let kind = self.struct_literal(&fields)?;
+            let kind = self.struct_literal(&fields, &ty)?;
             return self.finish_expression(ty, kind, span);
         }
         let (kind, retained) = self.call_expression(callee, args, span, &ty, input_first)?;
@@ -1990,10 +1990,51 @@ impl BodyFreezer<'_, '_> {
         .map_err(|error| error.to_string())
     }
 
-    fn struct_literal(&self, fields: &[(String, Expr)]) -> Result<AbstractExprKind, String> {
-        Ok(AbstractExprKind::StructLiteral {
-            fields: self.named_items(fields)?,
-        })
+    fn struct_literal(
+        &self,
+        fields: &[(String, Expr)],
+        ty: &AbstractType,
+    ) -> Result<AbstractExprKind, String> {
+        let mut fields = self.named_items(fields)?;
+        for (name, value) in &mut fields {
+            if let AbstractExprKind::Closure(closure) = &mut value.kind {
+                closure.used_once |= self.is_once_field(ty, name);
+            }
+        }
+        Ok(AbstractExprKind::StructLiteral { fields })
+    }
+
+    /// Whether the field `name` of the constructed type `ty` is declared as a `once` function, in
+    /// every variant that has it.
+    fn is_once_field(&self, ty: &AbstractType, name: &str) -> bool {
+        let AbstractType::Named { identity, .. } = ty else {
+            return false;
+        };
+        let Some(id) = identity.0 else {
+            return false;
+        };
+        let of_struct = self
+            .registry
+            .raw_struct_env()
+            .get(&id)
+            .into_iter()
+            .flatten();
+        let of_variants = self
+            .registry
+            .enum_info_by_id(id)
+            .into_iter()
+            .flat_map(|info| info.variants.iter().flat_map(|variant| &variant.fields));
+        let mut declared = of_struct
+            .chain(of_variants)
+            .filter(|field| field.name == name)
+            .peekable();
+        declared.peek().is_some()
+            && declared.all(|field| {
+                matches!(
+                    field.ty,
+                    InferType::Fun(_, _, crate::data::types::CallMultiplicity::Once, ..)
+                )
+            })
     }
 
     fn named_items(&self, items: &[(String, Expr)]) -> Result<Vec<(String, AbstractExpr)>, String> {
@@ -2310,6 +2351,7 @@ impl BodyFreezer<'_, '_> {
         Ok(AbstractExprKind::Closure(AbstractClosure {
             captures,
             call,
+            used_once: false,
             mutation,
             parameters,
             body,
@@ -3012,6 +3054,10 @@ impl BodyFreezer<'_, '_> {
                 && widens_mutation
                 && widens_usage
             {
+                let mut value = value;
+                if let AbstractExprKind::Closure(closure) = &mut value.kind {
+                    closure.used_once |= *expected_call == CallMultiplicity::Once;
+                }
                 return Ok(AbstractExpr {
                     ty: result.clone(),
                     span: value.span.clone(),
