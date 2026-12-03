@@ -1,0 +1,6 @@
+// metel-core#2308: the row a bound names through a row binder must be one the type implements.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct S {}
+extend S: Op<.{ .x: i64 }> { fun op(&self, args: .{ .x: i64 }) -> i64 { args.x } }
+fun f<..R, F: Op<.{ R }>>(g: &F, args: .{ R }) -> i64 { g.op(args) }
+fun main() { f(&S(), .{ .y = 1 }); }

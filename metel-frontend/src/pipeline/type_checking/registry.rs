@@ -901,26 +901,8 @@ fn register_program_decls(
                             },
                         );
                     }
-                    let type_args: Vec<crate::data::types::Type> = ib
-                        .aspect_type_args
-                        .iter()
-                        .filter_map(|te| {
-                            match type_expr_to_infer_for_registry(
-                                te,
-                                &HashMap::new(),
-                                registry,
-                                current_module_path,
-                            ) {
-                                InferType::Concrete(t) => Some(t),
-                                InferType::Named(n, ..) => Some(crate::data::types::Type::Named(
-                                    n,
-                                    vec![],
-                                    crate::data::types::NominalId::NONE,
-                                )),
-                                _ => None,
-                            }
-                        })
-                        .collect();
+                    let type_args = impl_aspect_arguments(ib, current_module_path, registry)
+                        .unwrap_or_default();
                     if is_generic_target {
                         if bare_target_generic_name(ib).is_some() {
                             let pos_bounds =
@@ -1825,6 +1807,24 @@ fn register_record_target_impl(
     }
 }
 
+/// The aspect arguments an `extend` header writes, as types: what tells two impls of one aspect apart
+/// (metel-core#1987, metel-core#2308). Every argument is converted in full, records and generic types
+/// included; an impl parameter stays a bare name. `None` if an argument has no type form here.
+fn impl_aspect_arguments(
+    ib: &crate::data::ast::ImplBlock,
+    current_module_path: &[String],
+    registry: &TypeDefinitionRegistry,
+) -> Option<Vec<crate::data::types::Type>> {
+    ib.aspect_type_args
+        .iter()
+        .map(|te| {
+            let lowered =
+                type_expr_to_infer_for_registry(te, &HashMap::new(), registry, current_module_path);
+            super::conversions::infer_type_to_type(&lowered, &ib.span).ok()
+        })
+        .collect()
+}
+
 /// Keep the methods of an impl that applies an aspect to type arguments (`extend L: Conv<i64>`) beside the one
 /// `(owner, name)` entry the method table holds, so two impls of one aspect for different arguments can be told
 /// apart (metel-core#1987).
@@ -1843,25 +1843,7 @@ fn register_aspect_method_variants(
     let Some(owner) = registry.resolve_type_id(current_module_path, target_name) else {
         return;
     };
-    let arguments: Option<Vec<crate::data::types::Type>> = ib
-        .aspect_type_args
-        .iter()
-        .map(|te| {
-            match type_expr_to_infer_for_registry(
-                te,
-                &HashMap::new(),
-                registry,
-                current_module_path,
-            ) {
-                InferType::Concrete(ty) => Some(ty),
-                InferType::Named(name, args, id) if args.is_empty() => {
-                    Some(crate::data::types::Type::Named(name, vec![], id))
-                }
-                _ => None,
-            }
-        })
-        .collect();
-    let Some(arguments) = arguments else {
+    let Some(arguments) = impl_aspect_arguments(ib, current_module_path, registry) else {
         return;
     };
     for method in &ib.methods {

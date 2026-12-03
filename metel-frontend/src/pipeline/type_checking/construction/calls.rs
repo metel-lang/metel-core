@@ -1241,6 +1241,24 @@ pub(super) fn check_scheme_aspect_arguments(
     Ok(())
 }
 
+/// Whether an impl whose header names its own parameters (`extend<T> W<T>: Conv<T>`) implements
+/// `aspect<wanted>` for `concrete`: the recorded argument lists compare names only.
+fn generic_impl_supplies(
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+    concrete: &Type,
+    aspect: &str,
+    wanted: &[Type],
+) -> bool {
+    let Some(aspect_id) = registry.resolve_type_id(current_module, aspect) else {
+        return false;
+    };
+    let arguments: Vec<_> = wanted.iter().map(type_to_infer).collect();
+    registry
+        .erased_impl_site(&type_to_infer(concrete), aspect_id, &arguments)
+        .is_some()
+}
+
 fn compare_aspect_arguments(
     fun_name: &str,
     (tv, aspect, expected): (&TypeVar, &String, &Vec<InferType>),
@@ -1261,19 +1279,21 @@ fn compare_aspect_arguments(
     } else {
         return Ok(());
     };
+    let mut solved = Substitution::new();
+    for (var, ty) in var_to_type {
+        solved.bind(*var, type_to_infer(ty));
+    }
     let mut wanted = Vec::with_capacity(expected.len());
     for argument in expected {
-        let resolved = match argument {
-            InferType::Var(var) => var_to_type.get(var).cloned(),
-            InferType::Concrete(ty) => Some(ty.clone()),
-            _ => None,
-        };
-        let Some(resolved) = resolved else {
+        let Ok(resolved) = infer_type_to_type(&solved.apply(argument), span) else {
             return Ok(());
         };
         wanted.push(resolved);
     }
-    if recorded.iter().all(Vec::is_empty) || recorded.iter().any(|candidate| candidate == &wanted) {
+    if recorded.iter().all(Vec::is_empty)
+        || recorded.iter().any(|candidate| candidate == &wanted)
+        || generic_impl_supplies(registry, current_module, concrete, aspect, &wanted)
+    {
         return Ok(());
     }
     let wanted_text: Vec<String> = wanted.iter().map(ToString::to_string).collect();
