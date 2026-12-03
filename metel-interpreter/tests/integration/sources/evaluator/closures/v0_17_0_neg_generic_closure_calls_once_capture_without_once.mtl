@@ -1,0 +1,7 @@
+// metel-core#2293 (legality-8): judged at the generic definition, which is never instantiated.
+fun wrap<T>(a: once fun(i32): T) -> fun(i32): T {
+    let h := [a] |x: i32| -> T { a(x) };
+    h
+}
+
+fun main() {}

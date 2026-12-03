@@ -17,6 +17,31 @@ fn is_through_shared_reference(expr: &TypedExpr) -> bool {
     }
 }
 
+/// Calling a `once` function consumes it and calling a `var` function mutates it, so either call
+/// is such a use of the capture that holds the function (legality-8, legality-25). A function
+/// reached through a reference is not held by the capture.
+fn note_called_capture(callee: &TypedExpr, once: bool, var: bool, ctx: &mut ConstructCtx) {
+    if !once && !var {
+        return;
+    }
+    let mut place = callee;
+    loop {
+        if matches!(place.ty(), Type::Reference(_) | Type::MutReference(_)) {
+            return;
+        }
+        match place {
+            TypedExpr::Ident(name, Some(binding), ..) => {
+                ctx.note_called_capture(*binding, name, once, var);
+                return;
+            }
+            TypedExpr::FieldAccess { object, .. } | TypedExpr::Index { object, .. } => {
+                place = object;
+            }
+            _ => return,
+        }
+    }
+}
+
 /// Whether a call constructs a struct or a variant (RFC-0100 sections 2, 5 and 7), and as what
 /// brace literal, decided from what this pass can look up -- the same decision inference makes
 /// from its own context (`inference::expressions::inferred_construction`). This pass decides for
@@ -710,7 +735,15 @@ pub(super) fn construct_call(
         other => other,
     };
     match fun_ty_inner {
-        Type::Fun(params, ret, _, _, call_mutation) => {
+        Type::Fun(params, ret, call_multiplicity, _, call_mutation) => {
+            if !matches!(fun_ty, Type::Reference(_) | Type::MutReference(_)) {
+                note_called_capture(
+                    &typed_callee,
+                    *call_multiplicity == crate::data::types::CallMultiplicity::Once,
+                    *call_mutation == crate::data::types::CallMutation::Mutating,
+                    ctx,
+                );
+            }
             if *call_mutation == crate::data::types::CallMutation::Mutating
                 && is_through_shared_reference(&typed_callee)
             {

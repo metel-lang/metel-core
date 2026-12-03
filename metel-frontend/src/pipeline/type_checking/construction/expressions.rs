@@ -72,6 +72,65 @@ fn verify_var_for_capture_writes(
     Ok(())
 }
 
+/// The captures of a closure about to be constructed, sorted by how it holds them.
+fn called_captures_of(
+    captures: &[crate::data::ast::CaptureSpec],
+    ctx: &ConstructCtx,
+) -> super::CalledCaptures {
+    let mut called = super::CalledCaptures::default();
+    for capture in captures {
+        let Some(binding) = ctx.binding_id_at(capture_span(capture)) else {
+            continue;
+        };
+        match capture {
+            crate::data::ast::CaptureSpec::Owned { .. }
+            | crate::data::ast::CaptureSpec::Clone { .. } => called.by_value.insert(binding),
+            crate::data::ast::CaptureSpec::SharedRef { .. } => {
+                called.by_shared_reference.insert(binding)
+            }
+            // `[&var x]` makes the closure `var` whatever its body does (legality-25).
+            crate::data::ast::CaptureSpec::MutRef { .. } => false,
+        };
+    }
+    called
+}
+
+/// Legality-8 and legality-25 for the captures a closure calls, `once` before `var`
+/// (legality-19).
+fn verify_called_captures(
+    called: &super::CalledCaptures,
+    call_multiplicity: crate::data::types::CallMultiplicity,
+    call_mutation: crate::data::types::CallMutation,
+    span: &Span,
+) -> Result<(), MetelError> {
+    if call_multiplicity != crate::data::types::CallMultiplicity::Once
+        && let Some(name) = &called.consumed
+    {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0027,
+            super::super::closure_uses::once_required_message(name),
+            span,
+        ));
+    }
+    if let Some(name) = &called.mutated_through_shared {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0028,
+            super::super::closure_uses::shared_ref_write_message(name),
+            span,
+        ));
+    }
+    if call_mutation != crate::data::types::CallMutation::Mutating
+        && let Some(name) = &called.mutated
+    {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0028,
+            super::super::closure_uses::var_required_message(name),
+            span,
+        ));
+    }
+    Ok(())
+}
+
 // arch-implements: ["arch.move-check.requirement-3"]
 fn verify_closure_capture_list(
     capture_specs: &[crate::data::ast::CaptureSpec],
@@ -2385,19 +2444,17 @@ fn construct_expr_inner(
             // affect its environment when called, so they cannot escape this pass.
             let entry_flow = ctx.flow.clone();
             ctx.push_scope();
-            ctx.enter_closure(
-                captures
-                    .iter()
-                    .filter_map(|capture| match capture {
-                        crate::data::ast::CaptureSpec::Owned { span, .. }
-                        | crate::data::ast::CaptureSpec::Clone { span, .. } => {
-                            ctx.binding_id_at(span)
-                        }
-                        crate::data::ast::CaptureSpec::SharedRef { .. }
-                        | crate::data::ast::CaptureSpec::MutRef { .. } => None,
-                    })
-                    .collect(),
-            );
+            let owned_captures = captures
+                .iter()
+                .filter_map(|capture| match capture {
+                    crate::data::ast::CaptureSpec::Owned { span, .. }
+                    | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx.binding_id_at(span),
+                    crate::data::ast::CaptureSpec::SharedRef { .. }
+                    | crate::data::ast::CaptureSpec::MutRef { .. } => None,
+                })
+                .collect();
+            let called = called_captures_of(&effective_captures, ctx);
+            ctx.enter_closure(owned_captures, called);
             for (p, ty) in params.iter().zip(param_types.iter()) {
                 ctx.bind(&p.name, &p.span, ty.clone());
             }
@@ -2421,9 +2478,10 @@ fn construct_expr_inner(
             });
             ctx.pop_loop_depth(saved_loop_depth);
             ctx.pop_return_type(saved_return);
-            ctx.exit_closure();
+            let called = ctx.exit_closure();
             ctx.pop_scope();
             ctx.flow = entry_flow;
+            verify_called_captures(&called, effective_multiplicity, effective_mutation, span)?;
             let ty = Type::Fun(
                 param_types,
                 Box::new(ret_ty),

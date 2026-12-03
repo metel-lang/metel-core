@@ -7798,6 +7798,9 @@ pub struct InferContext {
     /// keyed by the closure's span (metel-core#1676). Construction joins them with the writes it
     /// finds syntactically, so legality-25's `var` check sees every form.
     closure_capture_writes: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// Captures a closure consumes by calling a `once` function held in them. Syntax alone cannot
+    /// tell such a call from a call of a reusable function.
+    closure_capture_call_consumes: HashMap<Span, std::collections::BTreeSet<String>>,
     /// The first write to a capture that legality-25 rejects in each closure, keyed by the closure's
     /// span (metel-core#1684). A closure in a position with an expected function type may take
     /// `var` from it, so only the binding that infers the closure with no expected type reports it.
@@ -7956,6 +7959,7 @@ impl InferContext {
             closure_return_types: HashMap::new(),
             closure_param_types: HashMap::new(),
             closure_capture_writes: HashMap::new(),
+            closure_capture_call_consumes: HashMap::new(),
             closure_write_violations: HashMap::new(),
             closure_once_obligations: HashMap::new(),
             closure_expected_types: HashMap::new(),
@@ -9998,21 +10002,56 @@ impl InferContext {
         span: &Span,
     ) -> Result<InferType, MetelError> {
         let ty = self.lookup_for_write(name, span)?;
-        let found_at = self
+        self.record_capture_write(name);
+        Ok(ty)
+    }
+
+    /// The closure literals being inferred for which `name`, as it resolves here, is a capture.
+    fn closures_capturing(&self, name: &str) -> Vec<Span> {
+        let Some(found_at) = self
             .mono_env
             .iter()
-            .rposition(|scope| scope.contains_key(name));
-        if let Some(found_at) = found_at {
-            for (closure, scope, listed) in &self.closure_write_frames {
-                if found_at < *scope || (found_at == *scope && listed.contains(name)) {
-                    self.closure_capture_writes
-                        .entry(closure.clone())
-                        .or_default()
-                        .insert(name.to_string());
-                }
-            }
+            .rposition(|scope| scope.contains_key(name))
+        else {
+            return Vec::new();
+        };
+        self.closure_write_frames
+            .iter()
+            .filter(|(_, scope, listed)| {
+                found_at < *scope || (found_at == *scope && listed.contains(name))
+            })
+            .map(|(closure, ..)| closure.clone())
+            .collect()
+    }
+
+    /// Record that `name` is written, for every enclosing closure that captures it.
+    pub(super) fn record_capture_write(&mut self, name: &str) {
+        for closure in self.closures_capturing(name) {
+            self.closure_capture_writes
+                .entry(closure)
+                .or_default()
+                .insert(name.to_string());
         }
-        Ok(ty)
+    }
+
+    /// Record that a call consumes `name`, for every enclosing closure that captures it.
+    pub(super) fn record_capture_call_consume(&mut self, name: &str) {
+        for closure in self.closures_capturing(name) {
+            self.closure_capture_call_consumes
+                .entry(closure)
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
+
+    pub(super) fn closure_capture_call_consumes(
+        &self,
+        closure: &Span,
+    ) -> impl Iterator<Item = &String> {
+        self.closure_capture_call_consumes
+            .get(closure)
+            .into_iter()
+            .flatten()
     }
 
     pub(crate) fn record_definition_expression_type(&mut self, span: Span, ty: InferType) {

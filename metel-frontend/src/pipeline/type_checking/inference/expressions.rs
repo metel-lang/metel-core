@@ -1120,6 +1120,7 @@ fn infer_expr_inner(
                     span,
                 ));
             }
+            note_captured_callee_use(callee, &solved_callee, ctx)?;
             // Auto-deref: &(() -> T) and &mut (() -> T) are callable directly.
             let callee_ty = match solved_callee {
                 InferType::Reference(inner) | InferType::MutReference(inner)
@@ -2849,13 +2850,16 @@ fn infer_expr_inner(
                     &mut consume_bound,
                     &mut consumed,
                 );
-                if let Some((name, ty)) = consumed.iter().find_map(|(name, _)| {
+                let called: Vec<String> =
+                    ctx.closure_capture_call_consumes(span).cloned().collect();
+                let mut consumed = consumed.into_iter().map(|(name, _)| name).chain(called);
+                if let Some((name, ty)) = consumed.find_map(|name| {
                     captures
                         .iter()
                         .any(|capture| {
-                            matches!(capture, crate::data::ast::CaptureSpec::Owned { name: n, .. } if n == name)
+                            matches!(capture, crate::data::ast::CaptureSpec::Owned { name: n, .. } if *n == name)
                         })
-                        .then(|| ctx.lookup(name).map(|ty| (name.clone(), ty)))
+                        .then(|| ctx.lookup(&name).map(|ty| (name.clone(), ty)))
                         .flatten()
                 }) {
                     ctx.record_closure_once_obligation(span.clone(), name, ty);
@@ -3606,6 +3610,56 @@ fn closure_capture_write_violation(
             name,
             shared_ref: false,
         })
+}
+
+/// Calling a `once` function consumes it and calling a `var` function mutates it, so either call
+/// is such a use of the capture that holds the function (legality-8, legality-25). A function
+/// reached through a reference is not held by the capture, and is not counted here.
+fn note_captured_callee_use(
+    callee: &Expr,
+    callee_ty: &InferType,
+    ctx: &mut InferContext,
+) -> Result<(), MetelError> {
+    let InferType::Fun(_, _, multiplicity, _, mutation) = callee_ty else {
+        return Ok(());
+    };
+    let consumes = *multiplicity == crate::data::types::CallMultiplicity::Once;
+    let mutates = *mutation == crate::data::types::CallMutation::Mutating;
+    if !consumes && !mutates {
+        return Ok(());
+    }
+    let mut place = callee;
+    loop {
+        let ty = match (
+            ctx.definition_expression_types().get(place.span()).cloned(),
+            place,
+        ) {
+            (Some(ty), _) => Some(ty),
+            (None, Expr::Ident(name, _)) => ctx.lookup(name),
+            (None, _) => None,
+        };
+        if let Some(ty) = ty
+            && matches!(
+                ctx.solve()?.apply(&ty),
+                InferType::Reference(_) | InferType::MutReference(_)
+            )
+        {
+            return Ok(());
+        }
+        match place {
+            Expr::Ident(name, _) => {
+                if consumes {
+                    ctx.record_capture_call_consume(name);
+                }
+                if mutates {
+                    ctx.record_capture_write(name);
+                }
+                return Ok(());
+            }
+            Expr::FieldAccess { object, .. } | Expr::Index { object, .. } => place = object,
+            _ => return Ok(()),
+        }
+    }
 }
 
 /// Whether a callee written as a field, element or index chain (`c.go`, `t.0`, `a[i]`) is reached
