@@ -945,7 +945,7 @@ Legality-8 asks for `once` when a closure takes a non-`Copy` capture, or part of
 sources. A scan of the body reports names, field chains, nested by-value capture lists and `match` patterns; each pass
 judges `Copy` by the type of the part taken. Which method takes its receiver is known only once the call is resolved,
 so by-value receivers are recorded from resolved calls. The scan lists the positions it knows: a new form that moves a
-value must be added to it. The move check does not enforce this rule.
+value must be added to it.
 
 ## Known Limitations
 
