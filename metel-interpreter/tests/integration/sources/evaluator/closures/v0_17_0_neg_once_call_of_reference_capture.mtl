@@ -1,0 +1,11 @@
+// metel-core#2294 (legality-10): a closure holding a `once` function by reference cannot consume it.
+fun make() -> once fun(i32): String {
+    let s := "x".to_string();
+    [s] once |n: i32| -> String { s }
+}
+fun main() {
+    let a := make();
+    let h := [&a] |x: i32| -> String { a(x) };
+    h(1i32);
+    h(1i32);
+}

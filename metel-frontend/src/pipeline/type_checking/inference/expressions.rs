@@ -1120,6 +1120,19 @@ fn infer_expr_inner(
                     span,
                 ));
             }
+            if matches!(
+                peeled,
+                InferType::Fun(_, _, crate::data::types::CallMultiplicity::Once, ..)
+            ) && matches!(
+                solved_callee,
+                InferType::Reference(_) | InferType::MutReference(_)
+            ) {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0019,
+                    super::super::closure_uses::ONCE_CALL_THROUGH_REFERENCE,
+                    span,
+                ));
+            }
             note_captured_callee_use(callee, &solved_callee, ctx)?;
             // Auto-deref: &(() -> T) and &mut (() -> T) are callable directly.
             let callee_ty = match solved_callee {
@@ -2834,6 +2847,7 @@ fn infer_expr_inner(
             );
             let body_ty = infer_block(body, ctx, fun_generalizations)?;
             ctx.exit_closure_writes();
+            check_reference_captures_not_consumed(captures, span, ctx)?;
             if let Some(violation) =
                 closure_capture_write_violation(captures, params, body, *call_mutation, span, ctx)
             {
@@ -3610,6 +3624,31 @@ fn closure_capture_write_violation(
             name,
             shared_ref: false,
         })
+}
+
+/// A call that consumes a capture needs the capture by value, whatever the closure's qualifiers.
+fn check_reference_captures_not_consumed(
+    captures: &[crate::data::ast::CaptureSpec],
+    span: &crate::data::ast::Span,
+    ctx: &InferContext,
+) -> Result<(), MetelError> {
+    for name in ctx.closure_capture_call_consumes(span) {
+        let by_reference = captures.iter().any(|capture| {
+            matches!(
+                capture,
+                crate::data::ast::CaptureSpec::SharedRef { name: n, .. }
+                | crate::data::ast::CaptureSpec::MutRef { name: n, .. } if n == name
+            )
+        });
+        if by_reference {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0019,
+                super::super::closure_uses::once_call_of_reference_capture_message(name),
+                span,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Calling a `once` function consumes it and calling a `var` function mutates it, so either call

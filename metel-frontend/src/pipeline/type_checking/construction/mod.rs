@@ -107,12 +107,15 @@ struct AspectWitness {
 struct CalledCaptures {
     by_value: HashSet<BindingId>,
     by_shared_reference: HashSet<BindingId>,
+    by_exclusive_reference: HashSet<BindingId>,
     /// A `once` function held by value was called.
     consumed: Option<String>,
     /// A `var` function held by value was called.
     mutated: Option<String>,
     /// A `var` function captured by shared reference was called.
     mutated_through_shared: Option<String>,
+    /// A `once` function captured by either kind of reference was called.
+    consumed_through_reference: Option<String>,
 }
 
 struct ConstructCtx<'a> {
@@ -604,6 +607,13 @@ impl<'a> ConstructCtx<'a> {
         };
         if once && captures.by_value.contains(&binding) {
             captures.consumed.get_or_insert_with(|| name.to_string());
+        } else if once
+            && (captures.by_shared_reference.contains(&binding)
+                || captures.by_exclusive_reference.contains(&binding))
+        {
+            captures
+                .consumed_through_reference
+                .get_or_insert_with(|| name.to_string());
         }
         if var {
             if captures.by_value.contains(&binding) {
