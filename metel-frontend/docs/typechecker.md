@@ -981,6 +981,11 @@ ignoring their conditions, as the check without arguments does. Inside a generic
 entries out from a bound's own arguments; method calls through a bound, the witnesses construction follows and the
 interface of a `dyn` object all read it.
 
+Whether a type has an aspect at all is decided from the conditional entries, which hold aspect names only, so
+`condition_arguments_refuse` first rejects a type whose every matching conditional impl names condition arguments
+the bounded type does not implement. A condition on a type or at arguments the header's target does not fix is left
+to the instantiation that fixes them.
+
 ## Known Limitations
 
 ### `as` Cast — Via `From<S>` Aspect (v0.4)

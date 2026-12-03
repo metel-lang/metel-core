@@ -1,0 +1,15 @@
+// metel-core#2320: a condition on an aspect with such a condition inherits it.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+struct U {}
+extend U: Op<i64> { fun op(&self, a: i64) -> i64 { a + 1 } }
+struct S {}
+extend S: Op<String> { fun op(&self, a: String) -> i64 { 50 } }
+aspect Run { fun run(&self) -> i64; }
+struct K<X> { x: X }
+extend<X> K<X>: Run where X: Op<String> { fun run(&self) -> i64 { self.x.op("s") } }
+fun f<R: Run>(r: &R) -> i64 { r.run() }
+struct N<Y> { y: Y }
+aspect Go { fun go(&self) {} }
+extend<Y> N<Y>: Go where Y: Run {}
+fun g<T: Go>(t: &T) {}
+fun main() { g(&N(y = K(x = U()))); }

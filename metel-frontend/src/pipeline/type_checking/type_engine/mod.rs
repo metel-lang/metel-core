@@ -5728,6 +5728,9 @@ impl TypeDefinitionRegistry {
         {
             return true;
         }
+        if self.condition_arguments_refuse(current_module, ty, aspect_name) {
+            return false;
+        }
         if let Some(entries) = self.bare_neg_impl_bounds.get(aspect_name) {
             for (pos_bounds, neg_bounds) in entries {
                 if self.check_conditional_entry(
