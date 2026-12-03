@@ -372,6 +372,9 @@ pub(super) fn infer_expr(
     if ctx.current_return_type().is_some() {
         ctx.record_definition_expression_type(expr.span().clone(), ty.clone());
     }
+    if let Expr::MethodCall { receiver, span, .. } = expr {
+        note_captured_receiver_use(receiver, span, ctx)?;
+    }
     Ok(ty)
 }
 
@@ -3629,25 +3632,16 @@ fn first_consumed_capture(
         })
     };
     for used in consumed.iter().filter(|used| owned(&used.name)) {
-        let Some(mut ty) = ctx.lookup(&used.name) else {
-            continue;
-        };
-        let mut through_reference = false;
-        for (_, access) in &used.fields {
-            through_reference |= matches!(
-                ctx.solve()?.apply(&ty),
-                InferType::Reference(_) | InferType::MutReference(_)
-            );
-            let Some(field) = ctx.definition_expression_types().get(access).cloned() else {
-                through_reference = true;
-                break;
-            };
-            ty = field;
-        }
-        // A field reached through a reference is not the capture's to give away.
-        if !through_reference {
+        if let Some(ty) = consumed_infer_type(used, ctx)? {
             return Ok(Some((used.name.clone(), ty)));
         }
+    }
+    if let Some(taken) = ctx
+        .closure_capture_receivers(closure)
+        .iter()
+        .find(|(name, _)| owned(name))
+    {
+        return Ok(Some(taken.clone()));
     }
     let called: Vec<String> = ctx
         .closure_capture_call_consumes(closure)
@@ -3657,6 +3651,82 @@ fn first_consumed_capture(
         .into_iter()
         .filter(|name| owned(name))
         .find_map(|name| ctx.lookup(&name).map(|ty| (name, ty))))
+}
+
+/// The type of what `used` takes, unless it is reached through a reference, which makes it not the
+/// capture's to give away.
+fn consumed_infer_type(
+    used: &super::super::closure_uses::ConsumedUse,
+    ctx: &mut InferContext,
+) -> Result<Option<InferType>, MetelError> {
+    let Some(mut ty) = ctx.lookup(&used.name) else {
+        return Ok(None);
+    };
+    for (index, label) in used.fields.iter().enumerate() {
+        let row = match ctx.solve()?.apply(&ty) {
+            InferType::Named(brand, args, ..) | InferType::Residual { brand, args, .. } => {
+                ctx.resolve_infer_struct_row(&brand, &args)
+            }
+            InferType::Record(fields) => Some(fields),
+            _ => None,
+        };
+        match row.into_iter().flatten().find(|(name, _)| name == label) {
+            Some((_, field)) => ty = field,
+            None if used.shorthand && index + 1 == used.fields.len() => break,
+            None => return Ok(None),
+        }
+    }
+    if used.destructured
+        && matches!(
+            ctx.solve()?.apply(&ty),
+            InferType::Reference(_) | InferType::MutReference(_)
+        )
+    {
+        return Ok(None);
+    }
+    Ok(Some(ty))
+}
+
+/// A by-value method takes its receiver, so calling one on a capture, or a field of it, takes that
+/// out of the closure's environment (legality-8).
+fn note_captured_receiver_use(
+    receiver: &Expr,
+    call: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+) -> Result<(), MetelError> {
+    let takes_receiver = ctx
+        .definition_method_facts()
+        .get(call)
+        .is_some_and(|fact| matches!(fact.receiver, crate::data::ast::ReceiverKind::Value));
+    if !takes_receiver {
+        return Ok(());
+    }
+    let Some(taken) = ctx
+        .definition_expression_types()
+        .get(receiver.span())
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let mut place = receiver;
+    loop {
+        if let Some(ty) = ctx.definition_expression_types().get(place.span()).cloned()
+            && matches!(
+                ctx.solve()?.apply(&ty),
+                InferType::Reference(_) | InferType::MutReference(_)
+            )
+        {
+            return Ok(());
+        }
+        match place {
+            Expr::Ident(name, _) => {
+                ctx.record_capture_receiver(name, &taken);
+                return Ok(());
+            }
+            Expr::FieldAccess { object, .. } => place = object,
+            _ => return Ok(()),
+        }
+    }
 }
 
 /// A call that consumes a capture needs the capture by value, whatever the closure's qualifiers.

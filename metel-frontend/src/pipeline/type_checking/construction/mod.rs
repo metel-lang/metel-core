@@ -600,6 +600,35 @@ impl<'a> ConstructCtx<'a> {
         self.closure_called_captures.pop().unwrap_or_default()
     }
 
+    /// Note that the innermost closure takes something out of `binding`, if it holds it by value.
+    fn note_taken_capture(&mut self, binding: BindingId, name: &str) {
+        if let Some(captures) = self.closure_called_captures.last_mut()
+            && captures.by_value.contains(&binding)
+        {
+            captures.consumed.get_or_insert_with(|| name.to_string());
+        }
+    }
+
+    /// How the method `method` of a value of type `receiver` takes it.
+    fn method_receiver_kind(
+        &self,
+        receiver: &Type,
+        method: &str,
+    ) -> Option<crate::data::ast::ReceiverKind> {
+        let kind = match peel_type_references(receiver) {
+            Type::Array(_) => self.registry.array_method_receiver_kind(method),
+            Type::Named(name, ..) => {
+                self.registry
+                    .method_receiver_kind(self.current_module, name, method)
+            }
+            other => super::inference::primitive_type_name(other).and_then(|name| {
+                self.registry
+                    .method_receiver_kind(self.current_module, &name, method)
+            }),
+        };
+        kind.cloned()
+    }
+
     /// Note that the innermost closure calls the function held in `binding`, if it captures it.
     fn note_called_capture(&mut self, binding: BindingId, name: &str, once: bool, var: bool) {
         let Some(captures) = self.closure_called_captures.last_mut() else {

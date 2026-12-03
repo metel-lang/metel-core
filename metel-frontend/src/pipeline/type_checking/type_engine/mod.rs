@@ -7801,6 +7801,9 @@ pub struct InferContext {
     /// Captures a closure consumes by calling a `once` function held in them. Syntax alone cannot
     /// tell such a call from a call of a reusable function.
     closure_capture_call_consumes: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// What a closure takes from its captures as the receiver of a by-value method, with the type
+    /// taken. Which methods take their receiver is known only once the call is resolved.
+    closure_capture_receivers: HashMap<Span, Vec<(String, InferType)>>,
     /// The first write to a capture that legality-25 rejects in each closure, keyed by the closure's
     /// span (metel-core#1684). A closure in a position with an expected function type may take
     /// `var` from it, so only the binding that infers the closure with no expected type reports it.
@@ -7960,6 +7963,7 @@ impl InferContext {
             closure_param_types: HashMap::new(),
             closure_capture_writes: HashMap::new(),
             closure_capture_call_consumes: HashMap::new(),
+            closure_capture_receivers: HashMap::new(),
             closure_write_violations: HashMap::new(),
             closure_once_obligations: HashMap::new(),
             closure_expected_types: HashMap::new(),
@@ -10042,6 +10046,23 @@ impl InferContext {
                 .or_default()
                 .insert(name.to_string());
         }
+    }
+
+    /// Record that a by-value method takes `ty` out of `name`, for every enclosing closure that
+    /// captures it.
+    pub(super) fn record_capture_receiver(&mut self, name: &str, ty: &InferType) {
+        for closure in self.closures_capturing(name) {
+            self.closure_capture_receivers
+                .entry(closure)
+                .or_default()
+                .push((name.to_string(), ty.clone()));
+        }
+    }
+
+    pub(super) fn closure_capture_receivers(&self, closure: &Span) -> &[(String, InferType)] {
+        self.closure_capture_receivers
+            .get(closure)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn closure_capture_call_consumes(

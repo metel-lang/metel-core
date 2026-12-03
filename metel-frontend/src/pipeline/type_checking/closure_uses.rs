@@ -327,9 +327,13 @@ pub(super) struct ConsumedUse {
     pub name: String,
     /// Where the name itself is written.
     pub span: Span,
-    /// The fields taken from it, outermost first, each with the span of the access that takes it.
-    /// Empty when the whole value is taken.
-    pub fields: Vec<(String, Span)>,
+    /// The fields taken from it, outermost first. Empty when the whole value is taken.
+    pub fields: Vec<String>,
+    /// Taken by a pattern that destructures the value, which through a reference only borrows.
+    pub destructured: bool,
+    /// The last field comes from a pattern that may instead be a variant's: if what holds it has
+    /// no such field, that whole value is what is taken.
+    pub shorthand: bool,
 }
 
 /// The free names, and fields of them, a closure body consumes by value: a name or field chain in a
@@ -418,28 +422,133 @@ fn consume(expr: &Expr, bound: &std::collections::BTreeSet<String>, out: &mut Ve
     if let Expr::NamedArg { value, .. } = expr {
         return consume(value, bound, out);
     }
+    match free_place(expr, bound) {
+        Some(used) => out.push(used),
+        None => inner_consumed_names(expr, bound, out),
+    }
+}
+
+/// `expr` as a free name, or a field chain rooted at one.
+fn free_place(expr: &Expr, bound: &std::collections::BTreeSet<String>) -> Option<ConsumedUse> {
     let mut fields = Vec::new();
     let mut place = expr;
-    while let Expr::FieldAccess {
-        object,
-        field,
-        span,
-        ..
-    } = place
-    {
-        fields.push((field.clone(), span.clone()));
+    while let Expr::FieldAccess { object, field, .. } = place {
+        fields.push(field.clone());
         place = object;
     }
-    match place {
-        Expr::Ident(name, span) if !bound.contains(name) => {
-            fields.reverse();
-            out.push(ConsumedUse {
-                name: name.clone(),
-                span: span.clone(),
-                fields,
-            });
+    let Expr::Ident(name, span) = place else {
+        return None;
+    };
+    fields.reverse();
+    (!bound.contains(name)).then(|| ConsumedUse {
+        name: name.clone(),
+        span: span.clone(),
+        fields,
+        destructured: false,
+        shorthand: false,
+    })
+}
+
+/// One part of a matched value that a pattern takes by value.
+struct PatternTake {
+    /// The fields leading to the part; empty for the matched value itself.
+    path: Vec<String>,
+    destructured: bool,
+    /// See [`ConsumedUse::shorthand`].
+    shorthand: bool,
+}
+
+impl PatternTake {
+    fn at(path: Vec<String>) -> Self {
+        Self {
+            path,
+            destructured: false,
+            shorthand: false,
         }
-        _ => inner_consumed_names(expr, bound, out),
+    }
+}
+
+/// The parts of a matched value a pattern takes by value. An array pattern is not listed: moving an
+/// element out of an array is the move check's to reject.
+fn pattern_takes(pattern: &crate::data::ast::Pattern) -> Vec<PatternTake> {
+    use crate::data::ast::Pattern;
+    let whole = || PatternTake {
+        destructured: true,
+        ..PatternTake::at(Vec::new())
+    };
+    match pattern {
+        Pattern::Binding(..) => vec![PatternTake::at(Vec::new())],
+        // A one-segment path may name a struct rather than a variant, which only the matched type
+        // tells apart.
+        Pattern::EnumVariant { path, fields, .. } if path.len() == 1 => fields
+            .iter()
+            .map(|field| PatternTake {
+                destructured: true,
+                shorthand: true,
+                ..PatternTake::at(vec![field.clone()])
+            })
+            .collect(),
+        Pattern::EnumVariant { fields, .. } if !fields.is_empty() => vec![whole()],
+        Pattern::Record {
+            rest_binding: Some(_),
+            ..
+        } => vec![whole()],
+        Pattern::Struct { fields, .. } => fields
+            .iter()
+            .map(|field| PatternTake::at(vec![field.clone()]))
+            .collect(),
+        Pattern::Record {
+            fields,
+            labels,
+            ignored_fields,
+            nested,
+            ..
+        } => {
+            let mut takes: Vec<PatternTake> = ignored_fields
+                .iter()
+                .map(|label| PatternTake::at(vec![label.clone()]))
+                .collect();
+            for (name, label) in fields.iter().zip(labels) {
+                let Some((_, sub_pattern)) = nested.iter().find(|(binder, _)| binder == name)
+                else {
+                    takes.push(PatternTake::at(vec![label.clone()]));
+                    continue;
+                };
+                for mut take in pattern_takes(sub_pattern) {
+                    take.path.insert(0, label.clone());
+                    takes.push(take);
+                }
+            }
+            takes
+        }
+        Pattern::EnumVariant { .. }
+        | Pattern::Array { .. }
+        | Pattern::Wildcard(_)
+        | Pattern::Literal(..) => Vec::new(),
+    }
+}
+
+fn match_consumed_names(
+    m: &crate::data::ast::MatchExpr,
+    bound: &std::collections::BTreeSet<String>,
+    out: &mut Vec<ConsumedUse>,
+) {
+    inner_consumed_names(&m.scrutinee, bound, out);
+    for arm in &m.arms {
+        for take in pattern_takes(&arm.pattern) {
+            if let Some(mut used) = free_place(&m.scrutinee, bound) {
+                used.fields.extend(take.path);
+                used.destructured = take.destructured;
+                used.shorthand = take.shorthand;
+                out.push(used);
+            }
+        }
+        let mut arm_bound = bound.clone();
+        collect_pattern_bindings(&arm.pattern, &mut arm_bound);
+        if let Some(guard) = &arm.guard {
+            inner_consumed_names(guard, &arm_bound, out);
+        }
+        collect_consumed_names(&arm.body, &mut arm_bound, out);
     }
 }
 
@@ -504,17 +613,7 @@ fn inner_consumed_names(
             inner_consumed_names(object, bound, out);
             inner_consumed_names(index, bound, out);
         }
-        Expr::Match(m) => {
-            inner_consumed_names(&m.scrutinee, bound, out);
-            for arm in &m.arms {
-                let mut arm_bound = bound.clone();
-                collect_pattern_bindings(&arm.pattern, &mut arm_bound);
-                if let Some(guard) = &arm.guard {
-                    inner_consumed_names(guard, &arm_bound, out);
-                }
-                collect_consumed_names(&arm.body, &mut arm_bound, out);
-            }
-        }
+        Expr::Match(m) => match_consumed_names(m, bound, out),
         Expr::If {
             condition,
             then_branch,
@@ -538,6 +637,8 @@ fn inner_consumed_names(
                         name: name.clone(),
                         span: span.clone(),
                         fields: Vec::new(),
+                        destructured: false,
+                        shorthand: false,
                     });
                 }
             }

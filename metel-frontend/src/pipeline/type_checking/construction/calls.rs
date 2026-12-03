@@ -17,6 +17,38 @@ fn is_through_shared_reference(expr: &TypedExpr) -> bool {
     }
 }
 
+/// A by-value method takes its receiver, so calling one on a non-`Copy` capture, or a field of it,
+/// takes that out of the closure's environment (legality-8).
+pub(super) fn note_captured_receiver(call: &TypedExpr, ctx: &mut ConstructCtx) {
+    let TypedExpr::MethodCall {
+        receiver, method, ..
+    } = call
+    else {
+        return;
+    };
+    let takes_receiver = matches!(
+        ctx.method_receiver_kind(receiver.ty(), method),
+        Some(crate::data::ast::ReceiverKind::Value)
+    );
+    if !takes_receiver || ctx.registry.type_is_copy(ctx.current_module, receiver.ty()) {
+        return;
+    }
+    let mut place = receiver.as_ref();
+    loop {
+        if matches!(place.ty(), Type::Reference(_) | Type::MutReference(_)) {
+            return;
+        }
+        match place {
+            TypedExpr::Ident(name, Some(binding), ..) => {
+                ctx.note_taken_capture(*binding, name);
+                return;
+            }
+            TypedExpr::FieldAccess { object, .. } => place = object,
+            _ => return,
+        }
+    }
+}
+
 /// Calling a `once` function consumes it and calling a `var` function mutates it, so either call
 /// is such a use of the capture that holds the function (legality-8, legality-25). A function
 /// reached through a reference is not held by the capture.

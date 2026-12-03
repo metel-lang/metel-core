@@ -496,6 +496,17 @@ pub(super) fn construct_expr(
     expected_ty: Option<&Type>,
     ctx: &mut ConstructCtx,
 ) -> Result<TypedExpr, MetelError> {
+    let typed = construct_expr_with_input(expr, expected_ty, ctx)?;
+    super::calls::note_captured_receiver(&typed, ctx);
+    Ok(typed)
+}
+
+/// Construct an expression, building a pipeline stage's input before the stage itself.
+fn construct_expr_with_input(
+    expr: &Expr,
+    expected_ty: Option<&Type>,
+    ctx: &mut ConstructCtx,
+) -> Result<TypedExpr, MetelError> {
     if let Some((span, input)) = &ctx.prepared_pipeline_input
         && span == expr.span()
     {
