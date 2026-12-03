@@ -77,6 +77,24 @@ impl Scope {
     }
 }
 
+/// Lower an argument of a super-aspect entry, in the declaring aspect's scope. A row binder's bare
+/// name passes the aspect's own record argument on, as `.{ Args }` does in its methods.
+///
+/// # Errors
+///
+/// A `P0001` parse error for a row-binder spelling that does not match its binder.
+pub fn lower_super_argument(
+    aspect: &[GenericParam],
+    argument: &mut TypeExpr,
+) -> Result<(), MetelError> {
+    let scope = Scope::of_aspect_method(aspect, &[]);
+    if matches!(argument, TypeExpr::Named(name, args, _) if args.is_empty() && scope.aspect_rows.contains(name))
+    {
+        return Ok(());
+    }
+    lower_type(&scope, argument, false)
+}
+
 /// Lower a declaration's own generic list and `where` clause: aspect bounds on a binder become
 /// field-wise constraints, and a row-shape bound written in `where` moves onto the binder.
 ///

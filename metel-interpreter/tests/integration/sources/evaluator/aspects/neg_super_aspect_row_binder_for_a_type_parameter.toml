@@ -1,0 +1,7 @@
+[expect]
+status = "typecheck_error"
+code = "T0044"
+
+[options]
+error = ["T0044"]
+spec = ["spec.declarations.aspects.super-aspects.legality-7"]

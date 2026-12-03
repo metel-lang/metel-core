@@ -948,6 +948,9 @@ impl Expander<'_> {
                 self.self_target = outer;
             }
             Decl::Aspect(ad) => {
+                for argument in ad.supers.iter_mut().flat_map(|entry| &mut entry.args) {
+                    self.subst_type(argument)?;
+                }
                 for m in &mut ad.methods {
                     self.walk_generics(&mut m.generics)?;
                     self.walk_params(&mut m.params)?;

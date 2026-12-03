@@ -28,6 +28,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::inference::primitive_type_from_name;
 use super::object_safety::check_object_safe;
+use super::object_safety::mentions_self;
 use crate::data::ast::{
     AspectDecl, AspectMethod, AssignTarget, Block, Bound, BoundHead, Decl, Expr, ForInit, FunDecl,
     GenericParam, ImplBlock, Param, Program, Span, Stmt, TypeExpr, Visibility, WhereClause,
@@ -711,6 +712,19 @@ impl Cx<'_> {
                 ) {
                     let assoc_type_names = entry.assoc_type_decls.iter()
                         .map(|decl| decl.name.as_str()).collect();
+                    if entry
+                        .super_arguments
+                        .iter()
+                        .any(|(_, written)| written.iter().any(mentions_self))
+                    {
+                        return Err(MetelError::type_error(
+                            TypeErrorCode::T0025,
+                            format!(
+                                "aspect {aspect_name} is not object-safe\n       reason: {name} requires an aspect at an argument that mentions Self"
+                            ),
+                            span,
+                        ));
+                    }
                     if let Err(violation) = check_object_safe(&entry.method_defs, &assoc_type_names) {
                         return Err(MetelError::type_error(
                             TypeErrorCode::T0025,
@@ -974,6 +988,11 @@ impl Cx<'_> {
     ) -> Result<(), MetelError> {
         let mut generics = inherited_generics.clone();
         generics.extend(aspect.generics.iter().cloned());
+        for entry in &aspect.supers {
+            for argument in &entry.args {
+                self.ty(argument, &entry.span, &generics, true, None, local_types)?;
+            }
+        }
         for assoc in &aspect.assoc_types {
             for bound in &assoc.bounds {
                 self.bound(bound, &assoc.span, &generics, true, None, local_types)?;

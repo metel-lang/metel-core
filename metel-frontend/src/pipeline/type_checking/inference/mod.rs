@@ -1815,6 +1815,127 @@ pub(super) fn infer_program(
     Ok(())
 }
 
+/// One aspect a bound proves, at the arguments it proves it.
+pub(in crate::pipeline::type_checking) struct ProvenAspect {
+    /// The module whose scope `name` is spelled in.
+    pub module: Vec<String>,
+    pub name: String,
+    pub arguments: Vec<InferType>,
+}
+
+/// The bound `name<arguments>` and every super-aspect it proves. An entry that names arguments writes
+/// them over its declaring aspect's parameters (`requires CallOnce<Args, Ret>`, RFC-0161), so they are
+/// known only where that aspect's are (metel-core#2136). `Self` in them is `self_ty`.
+pub(in crate::pipeline::type_checking) fn proven_aspects(
+    registry: &super::type_engine::TypeDefinitionRegistry,
+    module: &[String],
+    name: &str,
+    arguments: Vec<InferType>,
+    self_ty: &InferType,
+) -> Vec<ProvenAspect> {
+    let mut proven = vec![ProvenAspect {
+        module: module.to_vec(),
+        name: name.to_string(),
+        arguments,
+    }];
+    let mut next = 0;
+    while next < proven.len() {
+        let aspect = &proven[next];
+        next += 1;
+        let Some(entry) = registry.aspect_entry_in(&aspect.module, &aspect.name) else {
+            continue;
+        };
+        let declaring = entry.declaring_module.clone();
+        let mut found: Vec<(String, Vec<InferType>)> = entry
+            .supers
+            .iter()
+            .filter(|sup| !entry.super_arguments.iter().any(|(named, _)| named == *sup))
+            .map(|sup| (sup.clone(), Vec::new()))
+            .collect();
+        if !entry.super_arguments.is_empty() {
+            let env = SignatureEnv {
+                generic_vars: HashMap::new(),
+                alias_types: entry
+                    .generics
+                    .iter()
+                    .cloned()
+                    .zip(aspect.arguments.iter().cloned())
+                    .collect(),
+                self_ty: self_ty.clone(),
+            };
+            // Without the declaring aspect's arguments the entry's cannot be written out.
+            let known = aspect.arguments.len() == entry.generics.len();
+            found.extend(entry.super_arguments.iter().map(|(sup, written)| {
+                let arguments = written
+                    .iter()
+                    .filter(|_| known)
+                    .map(|argument| {
+                        let mut ty = signature_type_expr_to_infer(argument, &env);
+                        super::registry::resolve_declaring_nominals(&mut ty, registry, &declaring);
+                        ty
+                    })
+                    .collect();
+                (sup.clone(), arguments)
+            }));
+        }
+        for (name, arguments) in found {
+            if !proven
+                .iter()
+                .any(|seen| seen.name == name && seen.arguments == arguments)
+            {
+                proven.push(ProvenAspect {
+                    module: declaring.clone(),
+                    name,
+                    arguments,
+                });
+            }
+        }
+    }
+    proven
+}
+
+/// The argument list at which a parameter's bounds, super-aspects included, prove `aspect`: empty when
+/// they name none, `None` when they prove it at more than one.
+fn bound_aspect_arguments(
+    ctx: &InferContext,
+    parameter: TypeVar,
+    aspect: &str,
+) -> Option<Vec<InferType>> {
+    let mut found: Vec<Vec<InferType>> = Vec::new();
+    let bounds = ctx.bounds_for_type_var(parameter).unwrap_or_default();
+    let names: Vec<&str> = bounds
+        .iter()
+        .filter_map(GenericBound::aspect_name)
+        .collect();
+    for (index, bound) in names.iter().copied().enumerate() {
+        // Two bounds of one aspect keep one of their argument lists here, so what they prove of
+        // another through an entry that names arguments cannot be told apart.
+        if names[..index].contains(&bound)
+            && ctx
+                .registry()
+                .aspect_entry_in(ctx.current_module_path(), bound)
+                .is_some_and(|entry| entry.super_arguments.iter().any(|(sup, _)| sup == aspect))
+        {
+            return None;
+        }
+        for proven in proven_aspects(
+            ctx.registry(),
+            ctx.current_module_path(),
+            bound,
+            ctx.aspect_type_arguments_for(parameter, bound),
+            &InferType::Var(parameter),
+        ) {
+            if proven.name == aspect
+                && !proven.arguments.is_empty()
+                && !found.contains(&proven.arguments)
+            {
+                found.push(proven.arguments);
+            }
+        }
+    }
+    (found.len() < 2).then(|| found.pop().unwrap_or_default())
+}
+
 struct SignatureEnv {
     generic_vars: HashMap<String, TypeVar>,
     alias_types: HashMap<String, InferType>,

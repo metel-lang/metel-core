@@ -248,10 +248,18 @@ impl TypeDefinitionRegistry {
         let mut methods = Vec::new();
         for (name, id, entry) in interface {
             let id = id?;
+            let super_arguments;
             let arguments = if id == aspect_id {
                 arguments.as_slice()
             } else {
-                &[]
+                super_arguments = self.erased_super_arguments(
+                    module,
+                    aspect,
+                    Some(aspect_id),
+                    &arguments,
+                    Some(id),
+                )?;
+                super_arguments.as_slice()
             };
             let site = self.erased_impl_site(&source, id, arguments);
             if site.is_none()
@@ -352,6 +360,37 @@ impl TypeDefinitionRegistry {
                         .iter()
                         .all(|method| method.generics.is_empty())
                 })
+    }
+
+    /// The arguments `dyn principal<arguments>` proves the super-aspect `required` at: empty when the
+    /// entries name none, `None` when they prove two lists (metel-core#2136). `Self` in an entry makes
+    /// the aspect object-unsafe, so it is never read here.
+    pub(crate) fn erased_super_arguments(
+        &self,
+        module: &[String],
+        principal: &str,
+        identity: Option<SymbolId>,
+        arguments: &[InferType],
+        required: Option<SymbolId>,
+    ) -> Option<Vec<InferType>> {
+        let mut found: Vec<Vec<InferType>> = Vec::new();
+        for proven in crate::pipeline::type_checking::inference::proven_aspects(
+            self,
+            module,
+            principal,
+            arguments.to_vec(),
+            &InferType::unit(),
+        ) {
+            let id = self
+                .erased_aspect_entry(&proven.module, &proven.name, None)
+                .and_then(|(_, id, _)| id)
+                .or(identity.filter(|_| proven.name == principal));
+            if id == required && !proven.arguments.is_empty() && !found.contains(&proven.arguments)
+            {
+                found.push(proven.arguments);
+            }
+        }
+        (found.len() < 2).then(|| found.pop().unwrap_or_default())
     }
 
     pub(crate) fn erased_aspect_method(

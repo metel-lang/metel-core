@@ -1,0 +1,5 @@
+// metel-core#2136: a bound's own arguments and a super-aspect's count alike.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect Sub<A> requires Op<A> {}
+fun f<T: Sub<String> + Op<i64>>(t: &T) -> i64 { t.op(1) }
+fun main() {}

@@ -105,6 +105,11 @@ pub(super) fn check_object_safe(
     Ok(())
 }
 
+/// Whether a type names `Self`.
+pub(super) fn mentions_self(te: &TypeExpr) -> bool {
+    type_expr_violation(te, &HashSet::new()).is_some()
+}
+
 /// Recursively check `te` for a rule-1 or rule-3 violation, returning a
 /// human-readable reason fragment (`"returns Self"`, `"references Deref::Target"`)
 /// on the first one found.

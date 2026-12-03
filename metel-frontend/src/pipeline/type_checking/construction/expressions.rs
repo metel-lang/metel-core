@@ -1507,7 +1507,19 @@ fn construct_expr_inner(
                 let type_args = if method_aspect == *aspect_id {
                     type_args.clone()
                 } else {
-                    vec![]
+                    let root: Vec<_> = type_args.iter().map(type_to_infer).collect();
+                    ctx.registry
+                        .erased_super_arguments(
+                            ctx.current_module,
+                            &aspect,
+                            *aspect_id,
+                            &root,
+                            method_aspect,
+                        )
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|ty| infer_type_to_type(ty, span))
+                        .collect::<Result<Vec<_>, _>>()?
                 };
                 let mut local_subst = Substitution::new();
                 // The aspect's own parameters come first in the method's declared list; each

@@ -22,7 +22,9 @@ mod supers;
 
 use std::collections::HashMap;
 
-use crate::data::ast::{Block, Decl, ImplBlock, Polarity, Span, TypeExpr, WhereClause};
+use crate::data::ast::{
+    Block, Decl, GenericParam, ImplBlock, Polarity, Span, TypeExpr, WhereClause,
+};
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::{Namespace, SymbolId};
 use crate::pipeline::name_resolution::name_resolver::{GlobTier, ResolvedNames};
@@ -131,8 +133,32 @@ enum CanonicalType {
 }
 
 fn canonicalize(names: &ResolvedNames, current_module: &[String], ty: &TypeExpr) -> CanonicalType {
-    let go = |t: &TypeExpr| canonicalize(names, current_module, t);
+    canonicalize_in(names, current_module, &HashMap::new(), ty)
+}
+
+/// `canonicalize` where the names in `scope` already stand for something: the parameters of an `extend`
+/// block, or the arguments a super-aspect entry's declaring aspect was given.
+fn canonicalize_in(
+    names: &ResolvedNames,
+    current_module: &[String],
+    scope: &HashMap<&str, CanonicalType>,
+    ty: &TypeExpr,
+) -> CanonicalType {
+    let go = |t: &TypeExpr| canonicalize_in(names, current_module, scope, t);
     match ty {
+        TypeExpr::Named(name, args, _) if args.is_empty() && scope.contains_key(name.as_str()) => {
+            scope[name.as_str()].clone()
+        }
+        // A row binder's bare name as an argument is the row itself.
+        TypeExpr::OpenRecord(fields, tail)
+            if fields.is_empty()
+                && tail
+                    .var
+                    .as_deref()
+                    .is_some_and(|var| scope.contains_key(var)) =>
+        {
+            scope[tail.var.as_deref().unwrap_or_default()].clone()
+        }
         TypeExpr::Named(name, args, _) => {
             let cargs: Vec<_> = args.iter().map(go).collect();
             match resolve_id(names, current_module, name) {
@@ -197,6 +223,59 @@ fn canonicalize(names: &ResolvedNames, current_module: &[String], ty: &TypeExpr)
                 "OpenRecordProjection cannot appear as an impl target type or bound argument"
             )
         }
+    }
+}
+
+/// Whether `required` is an instance of `pattern`, whose `TypeParam`s stand for any type, the same one
+/// at each occurrence. A parameter in `required` is only itself.
+fn canonical_instance(
+    pattern: &CanonicalType,
+    required: &CanonicalType,
+    bound: &mut HashMap<usize, CanonicalType>,
+) -> bool {
+    use CanonicalType as C;
+    let mut all = |patterns: &[CanonicalType], required: &[CanonicalType]| {
+        patterns.len() == required.len()
+            && patterns
+                .iter()
+                .zip(required)
+                .all(|(pattern, required)| canonical_instance(pattern, required, bound))
+    };
+    match (pattern, required) {
+        (C::TypeParam(index), _) => {
+            bound.entry(*index).or_insert_with(|| required.clone()) == required
+        }
+        (C::Resolved(a, xs), C::Resolved(b, ys)) => a == b && all(xs, ys),
+        (C::Unresolved(a, xs), C::Unresolved(b, ys)) => a == b && all(xs, ys),
+        (C::Record(xs), C::Record(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|((a, x), (b, y))| a == b && canonical_instance(x, y, bound))
+        }
+        (C::OpenRecord(open), C::Record(fields) | C::OpenRecord(fields)) => {
+            open.iter().all(|(label, x)| {
+                fields
+                    .iter()
+                    .any(|(other, y)| label == other && canonical_instance(x, y, bound))
+            })
+        }
+        (C::Array(x), C::Array(y))
+        | (C::Reference(x), C::Reference(y))
+        | (C::MutReference(x), C::MutReference(y)) => canonical_instance(x, y, bound),
+        (C::SizedArray(x, m), C::SizedArray(y, n)) => m == n && canonical_instance(x, y, bound),
+        (C::Fun(xs, x, once, var), C::Fun(ys, y, other_once, other_var)) => {
+            once == other_once
+                && var == other_var
+                && all(xs, ys)
+                && match (x, y) {
+                    (Some(x), Some(y)) => canonical_instance(x, y, bound),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        _ => false,
     }
 }
 
@@ -634,6 +713,10 @@ struct CollectedImpl<'a> {
     /// Method names this impl provides -- for the cross-aspect ambiguous-
     /// method check below (issue #272).
     method_names: Vec<&'a str>,
+    /// The block's parameters, aspect arguments and target as written.
+    generics: &'a [GenericParam],
+    arguments: &'a [TypeExpr],
+    target: TypeExpr,
     /// The target type's head name, for diagnostics — `Foo` for both
     /// `Foo` and `Foo<T>`. Empty for a structural target, which has no head
     /// to name.
@@ -951,6 +1034,9 @@ fn check_inherent_method_duplicates(
                     polarity: ib.polarity,
                     span: &ib.span,
                     method_names: vec![],
+                    generics: &ib.generics,
+                    arguments: &[],
+                    target: ib.target_type.clone(),
                     target_head: String::new(),
                     is_structural_or_generic: false,
                     from_clause: false,
@@ -1119,6 +1205,9 @@ fn collect_impl<'a>(
         polarity: ib.polarity,
         span: &ib.span,
         method_names: ib.methods.iter().map(|m| m.name.as_str()).collect(),
+        generics: &ib.generics,
+        arguments: &ib.aspect_type_args,
+        target: shape.target_type.clone(),
         target_head,
         is_structural_or_generic,
         from_clause: ib.from_clause,
@@ -1194,7 +1283,7 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
     // Super-aspects (RFC-0213): the declared lists, then the impls against them.
     clauses::check(graph, &local_blocks)?;
     properties::check(graph, &impls)?;
-    supers::SuperTable::build(graph)?.check_impls(&impls)?;
+    supers::SuperTable::build(graph)?.check_impls(&graph.names, &impls)?;
 
     // Overlap detection (T0015): two impls of the same resolved aspect
     // conflict when some concrete instantiation could satisfy both. Checked

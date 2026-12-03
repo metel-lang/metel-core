@@ -1112,6 +1112,12 @@ fn register_aspect_decl(
             .filter(|entry| !entry.negative)
             .map(|entry| entry.name.clone())
             .collect(),
+        super_arguments: ad
+            .supers
+            .iter()
+            .filter(|entry| !entry.negative && !entry.args.is_empty())
+            .map(|entry| (entry.name.clone(), entry.args.clone()))
+            .collect(),
         excludes: ad
             .supers
             .iter()
