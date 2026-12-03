@@ -1,0 +1,8 @@
+// metel-core#2309: a wrapper's condition names the arguments, so the wrapped type has to implement the same ones.
+aspect Op<..Args, Ret> { fun op(&self, args: .{ Args }) -> Ret; }
+struct Offset { n: i64 }
+extend Offset: Op<.{ .0: i64 }, i64> { fun op(&self, args: .{ .0: i64 }) -> i64 { args.0 + self.n } }
+struct Logged<F> { inner: F }
+extend<..A, R, F> Logged<F>: Op<A, R> where F: Op<A, R> { fun op(&self, args: .{ A }) -> R { self.inner.op(args) } }
+fun apply<..A, R, F: Op<A, R>>(f: &F, a: .{ A }) -> R { f.op(a) }
+fun main() { let r: i64 := apply(&Logged(inner = Offset(n = 1)), .{ .0 = "a" }); }

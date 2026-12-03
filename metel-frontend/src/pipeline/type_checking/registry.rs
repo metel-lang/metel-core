@@ -1456,6 +1456,13 @@ fn register_generic_impl_method_schemes(
             ty: InferType::fun(param_types, ret_ty),
         }
         .with_bounds(&method_by_var)
+        .with_aspect_arguments(&method_aspect_arguments(
+            ib,
+            method,
+            &type_gen_map,
+            &gen_map,
+            type_var_gen,
+        ))
         .with_neg_bounds(&method_by_neg_var)
         .with_record_kinds(&method_record_kinds)
         .with_open_row_params(&narrowing_rows)
@@ -1599,6 +1606,49 @@ fn freshen_anonymous_row_args_for_method(
     }
 }
 
+/// The aspect arguments the bounds of an `extend` block and of one of its methods name, for a scheme.
+/// The block's names are read in the block's scope, which a method's generic may shadow.
+fn method_aspect_arguments(
+    ib: &crate::data::ast::ImplBlock,
+    method: &crate::data::ast::FunDecl,
+    block_scope: &HashMap<String, TypeVar>,
+    method_scope: &HashMap<String, TypeVar>,
+    type_var_gen: &mut TypeVarGenerator,
+) -> super::type_engine::AspectTypeArguments {
+    // A block parameter only the bounds mention has no variable in the scheme. It still has to be
+    // read as a parameter, which no call determines, and not as a type of that name.
+    let mut block_scope = block_scope.clone();
+    let mut method_scope = method_scope.clone();
+    for generic in &ib.generics {
+        let var = *block_scope
+            .entry(generic.name.clone())
+            .or_insert_with(|| type_var_gen.fresh());
+        method_scope.entry(generic.name.clone()).or_insert(var);
+    }
+    let mut arguments = super::inference::collect_aspect_type_arguments(
+        ib.generics.iter(),
+        ib.where_clause.iter(),
+        &block_scope,
+    );
+    arguments.extend(super::inference::collect_aspect_type_arguments(
+        method.generics.iter(),
+        method.where_clause.iter(),
+        &method_scope,
+    ));
+    arguments
+}
+
+/// The bounds of an array impl's element parameter, its first.
+fn element_bounds(
+    element: TypeVar,
+    bounds: Vec<Vec<GenericBound>>,
+) -> HashMap<TypeVar, Vec<GenericBound>> {
+    std::iter::once(element)
+        .zip(bounds)
+        .filter(|(_, bounds)| !bounds.is_empty())
+        .collect()
+}
+
 fn register_array_impl_method_schemes(
     ib: &crate::data::ast::ImplBlock,
     type_var_gen: &mut TypeVarGenerator,
@@ -1610,20 +1660,14 @@ fn register_array_impl_method_schemes(
     let element_tv = type_var_gen.fresh();
     let mut type_gen_map = HashMap::new();
     type_gen_map.insert(element_name.to_string(), element_tv);
-    let by_var: HashMap<TypeVar, Vec<GenericBound>> = std::iter::once(element_tv)
-        .zip(collect_type_param_bounds(
-            &ib.generics,
-            ib.where_clause.as_ref(),
-        ))
-        .filter(|(_, b)| !b.is_empty())
-        .collect();
-    let by_neg_var: HashMap<TypeVar, Vec<GenericBound>> = std::iter::once(element_tv)
-        .zip(collect_negative_type_param_bounds(
-            &ib.generics,
-            ib.where_clause.as_ref(),
-        ))
-        .filter(|(_, b)| !b.is_empty())
-        .collect();
+    let by_var = element_bounds(
+        element_tv,
+        collect_type_param_bounds(&ib.generics, ib.where_clause.as_ref()),
+    );
+    let by_neg_var = element_bounds(
+        element_tv,
+        collect_negative_type_param_bounds(&ib.generics, ib.where_clause.as_ref()),
+    );
     let self_ty = InferType::Array(Box::new(InferType::Var(element_tv)));
     let self_var = type_var_gen.fresh();
     type_gen_map.insert("Self".to_string(), self_var);
@@ -1686,6 +1730,13 @@ fn register_array_impl_method_schemes(
             ty: InferType::fun(param_types, ret_ty),
         }
         .with_bounds(&method_by_var)
+        .with_aspect_arguments(&method_aspect_arguments(
+            ib,
+            method,
+            &type_gen_map,
+            &gen_map,
+            type_var_gen,
+        ))
         .with_neg_bounds(&by_neg_var)
         .with_record_kinds(&open_rows.record_kinds)
         .with_open_row_params(&open_rows.vars);
@@ -1776,6 +1827,13 @@ fn register_record_impl_method_schemes(
             ty: InferType::fun(param_types, ret_ty),
         }
         .with_bounds(&by_var)
+        .with_aspect_arguments(&method_aspect_arguments(
+            ib,
+            method,
+            &type_gen_map,
+            &gen_map,
+            type_var_gen,
+        ))
         .with_record_kinds(&record_kinds);
         registry.register_record_method_scheme_variant(
             method.name.clone(),

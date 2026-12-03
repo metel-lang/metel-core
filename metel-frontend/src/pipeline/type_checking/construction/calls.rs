@@ -7,6 +7,7 @@ use super::{
     type_to_infer, unify,
 };
 use crate::identity::{BindingSpans, TypeParamId};
+use crate::pipeline::type_checking::type_engine::InstanceSupply;
 
 fn is_through_shared_reference(expr: &TypedExpr) -> bool {
     match expr {
@@ -1190,8 +1191,8 @@ fn check_scheme_equalities(
 }
 
 /// metel-core#1984: a bound that names an aspect type argument (`X: Conv<i64>`) is satisfied only by an impl
-/// with that argument. The argument is compared when the argument type has unconditional impls of the aspect
-/// recorded with arguments; where it has none (a conditional, blanket or built-in impl) nothing is said.
+/// with that argument. Where no declared impl settles it (a built-in impl, or an impl parameter only its
+/// bounds determine) and no argument list is recorded for the type, nothing is said.
 pub(super) fn check_fun_call_aspect_arguments(
     fun_name: &str,
     var_to_type: &HashMap<TypeVar, Type>,
@@ -1241,22 +1242,19 @@ pub(super) fn check_scheme_aspect_arguments(
     Ok(())
 }
 
-/// Whether an impl whose header names its own parameters (`extend<T> W<T>: Conv<T>`) implements
-/// `aspect<wanted>` for `concrete`: the recorded argument lists compare names only.
-fn generic_impl_supplies(
+/// What the declared impls say about `concrete: aspect<wanted>`, conditional and generic ones included.
+fn declared_instance(
     registry: &TypeDefinitionRegistry,
     current_module: &[String],
     concrete: &Type,
     aspect: &str,
     wanted: &[Type],
-) -> bool {
+) -> InstanceSupply {
     let Some(aspect_id) = registry.resolve_type_id(current_module, aspect) else {
-        return false;
+        return InstanceSupply::Untracked;
     };
     let arguments: Vec<_> = wanted.iter().map(type_to_infer).collect();
-    registry
-        .erased_impl_site(&type_to_infer(concrete), aspect_id, &arguments)
-        .is_some()
+    registry.aspect_instance_supply(&type_to_infer(concrete), aspect_id, &arguments)
 }
 
 fn compare_aspect_arguments(
@@ -1270,15 +1268,6 @@ fn compare_aspect_arguments(
     let Some(concrete) = var_to_type.get(tv) else {
         return Ok(());
     };
-    let recorded = if let Type::Dyn { type_args, .. } = concrete {
-        std::slice::from_ref(type_args)
-    } else if let Some(recorded) =
-        registry.unconditional_aspect_impl_arguments(current_module, concrete, aspect)
-    {
-        recorded
-    } else {
-        return Ok(());
-    };
     let mut solved = Substitution::new();
     for (var, ty) in var_to_type {
         solved.bind(*var, type_to_infer(ty));
@@ -1290,26 +1279,48 @@ fn compare_aspect_arguments(
         };
         wanted.push(resolved);
     }
-    if recorded.iter().all(Vec::is_empty)
-        || recorded.iter().any(|candidate| candidate == &wanted)
-        || generic_impl_supplies(registry, current_module, concrete, aspect, &wanted)
-    {
+    let recorded: &[Vec<Type>] = if let Type::Dyn { type_args, .. } = concrete {
+        std::slice::from_ref(type_args)
+    } else {
+        registry
+            .unconditional_aspect_impl_arguments(current_module, concrete, aspect)
+            .map_or(&[], Vec::as_slice)
+    };
+    if recorded.contains(&wanted) {
+        return Ok(());
+    }
+    let supply = if matches!(concrete, Type::Dyn { .. }) {
+        InstanceSupply::Untracked
+    } else {
+        declared_instance(registry, current_module, concrete, aspect, &wanted)
+    };
+    let refused = match supply {
+        InstanceSupply::Supplied => false,
+        InstanceSupply::Refused => true,
+        InstanceSupply::Untracked => !recorded.iter().all(Vec::is_empty),
+    };
+    if !refused {
         return Ok(());
     }
     let wanted_text: Vec<String> = wanted.iter().map(ToString::to_string).collect();
     let found: Vec<String> = recorded
         .iter()
+        .filter(|candidate| !candidate.is_empty())
         .map(|candidate| {
             let shown: Vec<String> = candidate.iter().map(ToString::to_string).collect();
             format!("{aspect}<{}>", shown.join(", "))
         })
         .collect();
+    let implemented = if found.is_empty() {
+        String::new()
+    } else {
+        format!("; it implements {}", found.join(", "))
+    };
     Err(MetelError::type_error(
         TypeErrorCode::T0012,
         format!(
-            "`{concrete}` does not implement `{aspect}<{}>` (required by `{fun_name}`); it implements {}",
-            wanted_text.join(", "),
-            found.join(", ")
+            "`{concrete}` does not implement `{aspect}<{}>` (required by `{fun_name}`){implemented}",
+            wanted_text.join(", ")
         ),
         span,
     ))

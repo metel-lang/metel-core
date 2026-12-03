@@ -1,0 +1,19 @@
+// metel-core#2309: bound arguments are met by method bounds, where clauses and nested conditional implementations.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct S {}
+extend S: Op<i64> { fun op(&self, args: i64) -> i64 { args + 1 } }
+struct H {}
+extend H { fun f<F: Op<i64>>(&self, x: &F) -> i64 { x.op(1) } }
+struct W<F> { f: F }
+extend<F> W<F> where F: Op<i64> { fun go(&self) -> i64 { self.f.op(2) } }
+struct K<F> { f: F }
+extend<F> K<F>: Op<i64> where F: Op<i64> { fun op(&self, args: i64) -> i64 { self.f.op(args) } }
+fun apply<F: Op<i64>>(f: &F) -> i64 { f.op(3) }
+fun main() {
+    assert(H().f(&S()) == 2);
+    assert(W(f = S()).go() == 3);
+    assert(apply(&K(f = K(f = S()))) == 4);
+    let nested := K(f = S());
+    let object: &dyn Op<i64> := &nested;
+    assert(object.op(4) == 5);
+}

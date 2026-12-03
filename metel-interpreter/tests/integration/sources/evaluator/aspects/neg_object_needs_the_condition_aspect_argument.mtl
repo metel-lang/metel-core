@@ -1,0 +1,7 @@
+// metel-core#2309: erasure meets the same condition.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct S {}
+extend S: Op<i64> { fun op(&self, args: i64) -> i64 { args + 1 } }
+struct K<F> { f: F }
+extend<F> K<F>: Op<i64> where F: Op<String> { fun op(&self, args: i64) -> i64 { 1 } }
+fun main() { let k := K(f = S()); let object: &dyn Op<i64> := &k; }

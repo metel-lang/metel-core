@@ -1803,6 +1803,26 @@ pub(super) fn infer_fun_decl(
     Ok(())
 }
 
+/// A scheme's aspect arguments, rekeyed to the variables the solved signature quantifies.
+fn solved_aspect_arguments(
+    declared: &AspectTypeArguments,
+    solve: impl Fn(&InferType) -> InferType,
+) -> AspectTypeArguments {
+    declared
+        .iter()
+        .map(|((var, aspect), arguments)| {
+            let var = match solve(&InferType::Var(*var)) {
+                InferType::Var(solved) => solved,
+                _ => *var,
+            };
+            (
+                (var, aspect.clone()),
+                arguments.iter().map(&solve).collect(),
+            )
+        })
+        .collect()
+}
+
 // Exhaustive match over every AST/type-system variant; splitting it up would
 // scatter one coherent dispatch table across many small functions with no
 // real gain in clarity.
@@ -2388,6 +2408,14 @@ pub(super) fn infer_impl_method(
     );
     let rigidity_tracking_checkpoint = ctx.rigidity_tracking_checkpoint();
     ctx.track_rigidity_parameters(generic_map.values().chain(impl_generics.values()).copied());
+    // The arguments the block's and the method's own bounds name, which a call has to meet.
+    let mut declared_arguments =
+        collect_aspect_type_arguments(ib.generics.iter(), ib.where_clause.iter(), &impl_generics);
+    declared_arguments.extend(collect_aspect_type_arguments(
+        method.generics.iter(),
+        method.where_clause.iter(),
+        &generic_map,
+    ));
     // Native methods have no Metel body; their signature comes entirely from
     // annotations (METEL-181). Skip body inference but still register the
     // method scheme below so call sites resolve.
@@ -2715,7 +2743,10 @@ pub(super) fn infer_impl_method(
             .with_bounds(&by_var)
             .with_neg_bounds(&by_neg_var)
             .with_record_kinds(&record_kinds_by_var)
-            .with_open_row_params(&open_row_vars);
+            .with_open_row_params(&open_row_vars)
+            .with_aspect_arguments(&solved_aspect_arguments(&declared_arguments, |ty| {
+                partial_subst.apply(ty)
+            }));
         // RFC-0121 §2: remap the impl's `Rest` derivations through the solved
         // substitution; a `Rest` the body unified with `R` is no longer separate.
         let mut row_remainders: HashMap<TypeVar, Vec<(TypeVar, Vec<String>)>> = impl_row_remainders

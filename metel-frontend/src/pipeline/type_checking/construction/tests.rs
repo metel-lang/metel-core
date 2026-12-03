@@ -1331,6 +1331,23 @@ fn typecheck_sources(root: &str, source: &str, files: &[(&str, &str)]) -> TypedF
     }
 }
 
+/// metel-core#2309: an `extend` parameter that only a bound mentions is not determined by a call, and
+/// must not be compared as a type of that name. Not a corpus fixture: the move check cannot analyse
+/// the method (metel-core#2310).
+#[test]
+fn an_impl_parameter_only_a_bound_mentions_is_left_undecided() {
+    typecheck_source(
+        "bounds_only.mtl",
+        "aspect Get<A> { fun get(&self) -> A; }\n\
+         aspect Run { fun run(&self) -> i64; }\n\
+         struct S {}\n\
+         extend S: Get<i64> { fun get(&self) -> i64 { 1 } }\n\
+         struct G<F> { f: F }\n\
+         extend<F, R> G<F>: Run where F: Get<R> { fun run(&self) -> i64 { 7 } }\n\
+         fun main() { assert(G(f = S()).run() == 7); }\n",
+    );
+}
+
 // arch-verifies: ["arch.type-inference.requirement-3"]
 #[test]
 fn from_impl_lookup_runs_in_inference_not_construction() {
