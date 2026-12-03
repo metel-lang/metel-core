@@ -1194,17 +1194,24 @@ fn proven_bound_arguments(
     let mut found: Vec<(String, Vec<InferType>)> = named.to_vec();
     let bounds = scheme.bounds.get(index).map_or(&[][..], Vec::as_slice);
     for bound in bounds.iter().filter_map(GenericBound::aspect_name) {
-        let arguments = named
+        let mut written: Vec<Vec<InferType>> = named
             .iter()
-            .find(|(name, _)| name == bound)
-            .map_or_else(Vec::new, |(_, arguments)| arguments.clone());
-        for proven in super::inference::proven_aspects(
-            registry,
-            module,
-            bound,
-            arguments,
-            &InferType::Var(scheme.quantified_vars[index]),
-        ) {
+            .filter(|(name, _)| name == bound)
+            .map(|(_, arguments)| arguments.clone())
+            .collect();
+        if written.is_empty() {
+            written.push(Vec::new());
+        }
+        let proven = written.into_iter().flat_map(|arguments| {
+            super::inference::proven_aspects(
+                registry,
+                module,
+                bound,
+                arguments,
+                &InferType::Var(scheme.quantified_vars[index]),
+            )
+        });
+        for proven in proven {
             let witness = (proven.name, proven.arguments);
             if !witness.1.is_empty() && !found.contains(&witness) {
                 found.push(witness);

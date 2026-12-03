@@ -1636,11 +1636,14 @@ fn method_aspect_arguments(
         ib.where_clause.iter(),
         &block_scope,
     );
-    arguments.extend(super::inference::collect_aspect_type_arguments(
-        method.generics.iter(),
-        method.where_clause.iter(),
-        &method_scope,
-    ));
+    super::type_engine::merge_aspect_arguments(
+        &mut arguments,
+        super::inference::collect_aspect_type_arguments(
+            method.generics.iter(),
+            method.where_clause.iter(),
+            &method_scope,
+        ),
+    );
     arguments
 }
 

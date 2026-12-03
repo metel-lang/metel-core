@@ -221,14 +221,17 @@ impl ResolvedInferenceFacts {
                 let resolve = |arguments: &AspectTypeArguments| {
                     arguments
                         .iter()
-                        .filter_map(|((variable, aspect), args)| {
+                        .filter_map(|((variable, aspect), lists)| {
                             let InferType::Var(variable) = subst.apply(&InferType::Var(*variable))
                             else {
                                 return None;
                             };
                             Some((
                                 (variable, aspect.clone()),
-                                args.iter().map(|arg| subst.apply(arg)).collect(),
+                                lists
+                                    .iter()
+                                    .map(|args| args.iter().map(|arg| subst.apply(arg)).collect())
+                                    .collect(),
                             ))
                         })
                         .collect()

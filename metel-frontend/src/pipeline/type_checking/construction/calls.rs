@@ -1203,15 +1203,17 @@ pub(super) fn check_fun_call_aspect_arguments(
     let Some(arguments) = registry.fun_aspect_arguments_for(fun_name) else {
         return Ok(());
     };
-    for ((tv, aspect), expected) in arguments {
-        compare_aspect_arguments(
-            fun_name,
-            (tv, aspect, expected),
-            var_to_type,
-            span,
-            registry,
-            current_module,
-        )?;
+    for ((tv, aspect), lists) in arguments {
+        for expected in lists {
+            compare_aspect_arguments(
+                fun_name,
+                (tv, aspect, expected),
+                var_to_type,
+                span,
+                registry,
+                current_module,
+            )?;
+        }
     }
     Ok(())
 }

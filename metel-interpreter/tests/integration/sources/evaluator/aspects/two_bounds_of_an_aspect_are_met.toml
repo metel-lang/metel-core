@@ -1,0 +1,5 @@
+[expect]
+status = "success"
+
+[options]
+spec = ["spec.declarations.aspects.aspect-bounds-on-function-type-parameters.legality-17"]
