@@ -163,7 +163,7 @@ impl InferContext {
 
     /// The concrete-as-possible `(label, InferType)` row of a struct brand at the
     /// given type arguments, remapped per instantiation for a generic struct.
-    fn resolve_infer_struct_row(
+    pub(super) fn resolve_infer_struct_row(
         &self,
         brand: &str,
         type_args: &[InferType],

@@ -1,0 +1,10 @@
+// metel-core#2300: a by-value method takes its receiver.
+struct Wrapper { pub name: String }
+extend Wrapper { fun eat(self) {} }
+
+fun main() {
+    let w := Wrapper(name = "a".to_string());
+    let h := [w] || { w.eat(); };
+    h();
+    h();
+}

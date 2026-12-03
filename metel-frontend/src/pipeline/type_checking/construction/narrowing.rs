@@ -124,15 +124,22 @@ impl ConstructCtx<'_> {
         used: &super::super::closure_uses::ConsumedUse,
     ) -> Option<Type> {
         let mut ty = self.lookup_at(&used.span)?.clone();
-        for (label, _) in &used.fields {
+        for (index, label) in used.fields.iter().enumerate() {
             let row = match &ty {
                 Type::Named(brand, args, ..) | Type::Residual { brand, args, .. } => {
-                    self.resolve_struct_row(brand, args)?
+                    self.resolve_struct_row(brand, args)
                 }
-                Type::Record(fields) => fields.clone(),
-                _ => return None,
+                Type::Record(fields) => Some(fields.clone()),
+                _ => None,
             };
-            ty = row.into_iter().find(|(name, _)| name == label)?.1;
+            match row.into_iter().flatten().find(|(name, _)| name == label) {
+                Some((_, field)) => ty = field,
+                None if used.shorthand && index + 1 == used.fields.len() => break,
+                None => return None,
+            }
+        }
+        if used.destructured && matches!(ty, Type::Reference(_) | Type::MutReference(_)) {
+            return None;
         }
         Some(ty)
     }

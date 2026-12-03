@@ -1,0 +1,10 @@
+// metel-core#2300: a struct pattern takes the fields it binds.
+fun take(s: String) {}
+struct Wrapper { pub name: String }
+
+fun main() {
+    let w := Wrapper(name = "a".to_string());
+    let h := [w] || { match (w) { Wrapper { name } => take(name) } };
+    h();
+    h();
+}

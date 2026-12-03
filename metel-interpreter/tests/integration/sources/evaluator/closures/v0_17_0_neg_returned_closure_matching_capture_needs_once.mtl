@@ -1,0 +1,9 @@
+// metel-core#2300: a variant payload is taken in a returned closure too.
+fun take(s: String) {}
+enum Message { Text { body: String }, Empty }
+
+fun make(m: Message) -> fun(): () {
+    [m] || { match (m) { Message::Text { body } => take(body), Message::Empty => {} } }
+}
+
+fun main() {}

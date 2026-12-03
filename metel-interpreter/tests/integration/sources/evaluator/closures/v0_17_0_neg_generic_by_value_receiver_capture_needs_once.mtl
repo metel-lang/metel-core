@@ -1,0 +1,8 @@
+// metel-core#2300: a bounded method that takes its receiver is judged at the definition.
+aspect Eat { fun eat(self); }
+
+fun hold<T: Eat>(value: T) {
+    let h := [value] || { value.eat(); };
+}
+
+fun main() {}

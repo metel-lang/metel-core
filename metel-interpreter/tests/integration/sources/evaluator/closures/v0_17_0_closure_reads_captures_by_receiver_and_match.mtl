@@ -1,0 +1,39 @@
+// metel-core#2300: borrowing methods, matches that take only `Copy` parts or nothing, and a written
+// `once` are all accepted.
+struct Counted { pub count: i32, pub name: String }
+extend Counted {
+    fun peek(&self) -> i32 { self.count }
+    fun eat(self) {}
+}
+enum Message { Text { body: String }, Empty }
+
+fun take(s: String) {}
+
+fun main() {
+    let c := Counted(count = 2i32, name = "a".to_string());
+    let reads := [c] || -> i32 {
+        match (c) { Counted { count, .. } => assert(count == 2i32, "struct pattern") }
+        match (c.count) { n => assert(n == 2i32, "copy field") }
+        c.peek()
+    };
+    assert(reads() == 2i32, "first");
+    assert(reads() == 2i32, "again");
+
+    let r := .{ .name = "b".to_string(), .count = 3i32 };
+    let row := [r] || -> i32 { match (r) { .{ .count: other, .. } => other } };
+    assert(row() == 3i32, "record pattern");
+    assert(row() == 3i32, "again");
+
+    let empty: Message := Message::Empty;
+    let variants := [empty] || { match (empty) { Message::Empty => {}, _ => {} } };
+    variants();
+    variants();
+
+    let d := Counted(count = 1i32, name = "c".to_string());
+    let eats := [d] once || { d.eat(); };
+    eats();
+
+    let s := "d".to_string();
+    let takes := [s] once || { match (s) { x => take(x) } };
+    takes();
+}
