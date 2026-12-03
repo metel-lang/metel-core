@@ -23,6 +23,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 mod erasure;
+pub(in crate::pipeline::type_checking) use erasure::InstanceSupply;
 mod ownership_rules;
 
 use erasure::ErasedImpl;

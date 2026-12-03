@@ -959,8 +959,10 @@ value must be added to it.
 Implementations of one aspect are told apart by their arguments. `impl_aspect_arguments` in `registry.rs` converts
 each argument of an `extend` header in full; the satisfaction table and the competing-method table both use it, and
 dropping an argument there makes two implementations look like one. A bound is compared against the recorded
-lists, then against `erased_impl_site` for an implementation whose argument names its own parameter. This
-comparison runs only for calls of free functions with unconditional implementations (metel-core#2309).
+lists, then with `aspect_instance_supply`, which matches a declared header exactly and follows the aspect arguments
+its own conditions name; `erased_impl_site` uses the same match. The comparison runs at calls: of functions and of
+methods, whose schemes carry their block's and their own bounds' arguments. An `extend` parameter that only a
+bound mentions is not determined by a call and is left undecided.
 
 An aspect's row binder is lowered away while its declaration is parsed: in the aspect's method signatures and
 default bodies `.{ Args }` becomes the bare parameter `Args`, so substitution treats it like any other aspect

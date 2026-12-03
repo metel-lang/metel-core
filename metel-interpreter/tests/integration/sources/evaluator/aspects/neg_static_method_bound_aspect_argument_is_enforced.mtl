@@ -1,0 +1,7 @@
+// metel-core#2309: the same bound on a method without a receiver.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct S {}
+extend S: Op<i64> { fun op(&self, args: i64) -> i64 { args + 1 } }
+struct H {}
+extend H { fun f<F: Op<String>>(x: &F) -> i64 { x.op("a") } }
+fun main() { H::f(&S()); }

@@ -1,0 +1,8 @@
+// metel-core#2309: a condition at an argument the wrapped type lacks leaves the wrapper without the aspect.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct S {}
+extend S: Op<i64> { fun op(&self, args: i64) -> i64 { args + 1 } }
+struct K<F> { f: F }
+extend<F> K<F>: Op<i64> where F: Op<String> { fun op(&self, args: i64) -> i64 { 1 } }
+fun go<G: Op<i64>>(g: &G) -> i64 { g.op(1) }
+fun main() { go(&K(f = S())); }
