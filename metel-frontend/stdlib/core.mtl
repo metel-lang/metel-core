@@ -183,6 +183,20 @@ extend OsError: Display {
 
 // ── Core aspects ────────────────────────────────────────────────────────────
 
+// The callable aspects (RFC-0161), one per receiver: `Args` is the argument row, and each implies the
+// ones above it at the same signature. A user type writes every level it supports.
+pub aspect CallOnce<..Args, Ret> {
+    fun call_once(self, args: .{ Args }) -> Ret;
+}
+
+pub aspect CallMut<..Args, Ret> requires CallOnce<Args, Ret> {
+    fun call_mut(&var self, args: .{ Args }) -> Ret;
+}
+
+pub aspect Call<..Args, Ret> requires CallMut<Args, Ret> {
+    fun call(&self, args: .{ Args }) -> Ret;
+}
+
 pub aspect Display {
     fun to_string(&self) -> String;
 }

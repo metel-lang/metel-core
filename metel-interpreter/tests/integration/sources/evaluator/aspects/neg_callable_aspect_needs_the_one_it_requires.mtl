@@ -1,0 +1,4 @@
+// metel-core#2136: `Call` requires `CallMut`; the compiler writes none for a user type.
+struct S {}
+extend S: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { 1 } }
+fun main() {}
