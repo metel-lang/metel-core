@@ -1655,6 +1655,8 @@ fn capture_has_copy_grant(
     assumptions: &type_engine::AspectAssumptions,
 ) -> bool {
     match ty {
+        // A `once` function is never `Copy`.
+        InferType::Fun(_, _, crate::data::types::CallMultiplicity::Once, ..) => false,
         InferType::Fun(..) => true,
         _ => ctx
             .registry()

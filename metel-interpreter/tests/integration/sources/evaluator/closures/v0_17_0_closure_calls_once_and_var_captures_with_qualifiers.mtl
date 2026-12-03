@@ -1,0 +1,39 @@
+// metel-core#2293: with the qualifier written, or taken from the expected type, the calls are accepted.
+fun make() -> once fun(i32): String {
+    let s := "x".to_string();
+    [s] once |n: i32| -> String { s }
+}
+fun counter() -> var fun(i32): i32 {
+    var n := 0i32;
+    [n] var |x: i32| -> i32 { n = n + x; n }
+}
+fun take_once(f: once fun(i32): String) -> String { f(1i32) }
+
+fun wrap_var(c: var fun(i32): i32) -> var fun(i32): i32 { [c] |x| { c(x) } }
+
+fun generic<T>(tag: T, a: once fun(i32): String) -> String {
+    let h := [a] once |x: i32| -> String { a(x) };
+    h(1i32)
+}
+
+fun main() {
+    let a := make();
+    let written := [a] once |x: i32| -> String { a(x) };
+    assert(written(1i32) == "x", "written once");
+
+    let b := make();
+    assert(take_once([b] |x| { b(x) }) == "x", "once from the parameter type");
+
+    assert(generic(1i32, make()) == "x", "once in a generic body");
+
+    var kept := wrap_var(counter());
+    assert(kept(1i32) == 1i32, "first call");
+    assert(kept(2i32) == 3i32, "state persists");
+
+    let local := |x: i32| -> String {
+        let fresh := make();
+        fresh(x)
+    };
+    assert(local(1i32) == "x", "a local is not a capture");
+    assert(local(2i32) == "x", "so the closure stays reusable");
+}

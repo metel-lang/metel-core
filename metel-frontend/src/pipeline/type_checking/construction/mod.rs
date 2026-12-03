@@ -102,6 +102,19 @@ struct AspectWitness {
     arguments: Vec<crate::data::types::Type>,
 }
 
+/// What a closure captures, and the first capture of each kind that its body uses by calling it.
+#[derive(Debug, Default)]
+struct CalledCaptures {
+    by_value: HashSet<BindingId>,
+    by_shared_reference: HashSet<BindingId>,
+    /// A `once` function held by value was called.
+    consumed: Option<String>,
+    /// A `var` function held by value was called.
+    mutated: Option<String>,
+    /// A `var` function captured by shared reference was called.
+    mutated_through_shared: Option<String>,
+}
+
 struct ConstructCtx<'a> {
     subst: &'a Substitution,
     /// The schemes keyed by the declaration they belong to: what a reference's resolved binding
@@ -190,6 +203,8 @@ struct ConstructCtx<'a> {
     /// temporary RFC-0050 boundary: nested borrowing of one is rejected until
     /// RFC-0122 can model the environment borrow's lifetime.
     closure_owned_captures: Vec<HashSet<BindingId>>,
+    /// For each closure being constructed, the captures its body uses by calling them.
+    closure_called_captures: Vec<CalledCaptures>,
     /// RFC-0137 slice 2 (metel-core#858): flow-sensitive moved-field tracking for
     /// the function/method body currently being constructed. A partial move of a
     /// non-`Copy` struct/record field narrows the base binding's *type* to a
@@ -259,6 +274,7 @@ impl<'a> ConstructCtx<'a> {
             fn_table: vec![HashMap::new()],
             module_fn_decls: HashMap::new(),
             closure_owned_captures: Vec::new(),
+            closure_called_captures: Vec::new(),
             flow: FlowState::default(),
             prepared_pipeline_input: None,
         };
@@ -571,12 +587,33 @@ impl<'a> ConstructCtx<'a> {
         }
     }
 
-    fn enter_closure(&mut self, owned_captures: HashSet<BindingId>) {
+    fn enter_closure(&mut self, owned_captures: HashSet<BindingId>, called: CalledCaptures) {
         self.closure_owned_captures.push(owned_captures);
+        self.closure_called_captures.push(called);
     }
 
-    fn exit_closure(&mut self) {
+    fn exit_closure(&mut self) -> CalledCaptures {
         self.closure_owned_captures.pop();
+        self.closure_called_captures.pop().unwrap_or_default()
+    }
+
+    /// Note that the innermost closure calls the function held in `binding`, if it captures it.
+    fn note_called_capture(&mut self, binding: BindingId, name: &str, once: bool, var: bool) {
+        let Some(captures) = self.closure_called_captures.last_mut() else {
+            return;
+        };
+        if once && captures.by_value.contains(&binding) {
+            captures.consumed.get_or_insert_with(|| name.to_string());
+        }
+        if var {
+            if captures.by_value.contains(&binding) {
+                captures.mutated.get_or_insert_with(|| name.to_string());
+            } else if captures.by_shared_reference.contains(&binding) {
+                captures
+                    .mutated_through_shared
+                    .get_or_insert_with(|| name.to_string());
+            }
+        }
     }
 
     fn is_enclosing_owned_capture(&self, span: &Span) -> bool {

@@ -1,0 +1,10 @@
+// metel-core#2293 (legality-25): calling a captured `var` function mutates it.
+fun counter() -> var fun(i32): i32 {
+    var n := 0i32;
+    [n] var |x: i32| -> i32 { n = n + x; n }
+}
+fun main() {
+    let c := counter();
+    let h := [c] |x: i32| -> i32 { c(x) };
+    h(1i32);
+}

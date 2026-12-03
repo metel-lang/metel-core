@@ -1,0 +1,12 @@
+// metel-core#2293 (legality-8): calling a captured `once` function consumes it.
+fun make() -> once fun(i32): String {
+    let s := "x".to_string();
+    [s] once |n: i32| -> String { s }
+}
+fun wrap(a: once fun(i32): String) -> fun(i32): String { [a] |x: i32| -> String { a(x) } }
+
+fun main() {
+    let h := wrap(make());
+    h(1i32);
+    h(1i32);
+}

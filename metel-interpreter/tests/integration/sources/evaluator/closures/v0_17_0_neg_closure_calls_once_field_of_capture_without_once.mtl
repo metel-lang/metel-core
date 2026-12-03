@@ -1,0 +1,12 @@
+// metel-core#2293 (legality-8): the called function may be held in a field of the capture.
+fun make() -> once fun(i32): String {
+    let s := "x".to_string();
+    [s] once |n: i32| -> String { s }
+}
+struct Holder { go: once fun(i32): String }
+
+fun main() {
+    let held := Holder(go = make());
+    let h := [held] |x: i32| -> String { (held.go)(x) };
+    h(1i32);
+}

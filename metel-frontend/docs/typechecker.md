@@ -927,6 +927,14 @@ the existing `Copy`/`Drop` exclusion; it does not attach callee requirements to
 the caller's binder. This retained abstract contract does not replace runtime
 reconstruction, whose remaining unsupported forms can still report `I0010`.
 
+## Captured functions that are called
+
+Calling a captured `once` function consumes it and calling a captured `var` function mutates it (legality-8,
+legality-25). Syntax cannot tell either from an ordinary call, so both passes judge it from the callee's type:
+inference records the capture for the definition-time checks, and construction records it again from final types,
+because a generic body is reconstructed at a call without inference facts. A function reached through a reference is
+not counted.
+
 ## Known Limitations
 
 ### `as` Cast — Via `From<S>` Aspect (v0.4)
