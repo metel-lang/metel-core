@@ -319,6 +319,9 @@ pub(super) fn infer_decl(
             let target_name = crate::pipeline::type_checking::impl_target_head(&ib.target_type)
                 .map(|name| name.rsplit("::").next().unwrap_or(name).to_string())
                 .unwrap_or_default();
+            if let Some(aspect_name) = &ib.aspect_name {
+                super::check_aspect_row_arguments(ib, aspect_name, ctx)?;
+            }
             if ib.polarity == Polarity::Positive
                 && let Some(aspect_name) = &ib.aspect_name
             {

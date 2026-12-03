@@ -419,6 +419,7 @@ fn clause_impls(
             ),
             aspect_name: Some(entry.name.clone()),
             aspect_type_args: Vec::new(),
+            bare_row_args: Vec::new(),
             target_type: target.clone(),
             where_clause: None,
             assoc_type_defs: Vec::new(),

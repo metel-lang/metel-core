@@ -30,6 +30,9 @@ use crate::data::error::{MetelError, ParseErrorCode};
 pub struct Scope {
     binders: HashSet<String>,
     declared: HashSet<String>,
+    /// The binders an aspect declares, in its method signatures and default bodies: there `.{ Args }`
+    /// is the aspect's argument itself, and no other spelling of the row is supported.
+    aspect_rows: HashSet<String>,
     /// A method is lowered before its `extend` block's binders are known; an undeclared bare tail
     /// there may be one of them, so the block's own pass reports it instead.
     lenient: bool,
@@ -50,11 +53,20 @@ impl Scope {
         }
     }
 
+    /// The scope of an aspect method: the aspect's own parameters, then the method's.
+    #[must_use]
+    pub fn of_aspect_method(aspect: &[GenericParam], method: &[GenericParam]) -> Self {
+        let mut outer = Scope::of(aspect);
+        outer.aspect_rows.clone_from(&outer.binders);
+        outer.with(method)
+    }
+
     #[must_use]
     pub fn with(&self, generics: &[GenericParam]) -> Self {
         let mut scope = self.clone();
         for g in generics {
             scope.declared.insert(g.name.clone());
+            scope.aspect_rows.remove(&g.name);
             if g.row_binder {
                 scope.binders.insert(g.name.clone());
             } else {
@@ -196,6 +208,9 @@ pub fn lower_type(scope: &Scope, t: &mut TypeExpr, in_arg: bool) -> Result<(), M
         TypeExpr::Named(name, args, name_span) => {
             if args.is_empty() && scope.binders.contains(name.as_str()) {
                 if in_arg {
+                    if scope.aspect_rows.contains(name.as_str()) {
+                        return Err(unsupported_aspect_row(name, &name_span.0));
+                    }
                     let tail = RowTail {
                         var: Some(name.clone()),
                         span: name_span.0.clone(),
@@ -222,12 +237,27 @@ pub fn lower_type(scope: &Scope, t: &mut TypeExpr, in_arg: bool) -> Result<(), M
             }
         }
         TypeExpr::OpenRecord(fields, tail) => {
-            for (_, ty) in fields {
+            for (_, ty) in fields.iter_mut() {
                 lower_type(scope, ty, false)?;
             }
             check_tail(scope, tail)?;
+            if let Some(var) = tail.var.as_ref()
+                && scope.aspect_rows.contains(var)
+            {
+                if !fields.is_empty() {
+                    return Err(unsupported_aspect_row(var, &tail.span));
+                }
+                *t = TypeExpr::Named(var.clone(), vec![], tail.span.clone().into());
+            }
         }
-        TypeExpr::OpenRecordProjection { tail, .. } => check_tail(scope, tail)?,
+        TypeExpr::OpenRecordProjection { tail, .. } => {
+            check_tail(scope, tail)?;
+            if let Some(var) = tail.var.as_ref()
+                && scope.aspect_rows.contains(var)
+            {
+                return Err(unsupported_aspect_row(var, &tail.span));
+            }
+        }
         TypeExpr::RowArg(tail) => {
             if let Some(var) = &tail.var
                 && !tail.bare
@@ -291,6 +321,16 @@ fn check_tail(scope: &Scope, tail: &RowTail) -> Result<(), MetelError> {
         return Err(dotted_binder(var, &tail.span));
     }
     Ok(())
+}
+
+fn unsupported_aspect_row(var: &str, span: &Span) -> MetelError {
+    MetelError::parse(
+        ParseErrorCode::P0001,
+        format!(
+            "in an aspect, the row `{var}` is supported only as the whole record `.{{ {var} }}`"
+        ),
+        span,
+    )
 }
 
 fn dotted_binder(var: &str, span: &Span) -> MetelError {
@@ -395,6 +435,18 @@ pub fn with_body_scope<T>(
             |outer| outer.with(generics),
         )
     });
+    with_scope(scope, parse)
+}
+
+/// Parse a body with exactly `scope` in force.
+///
+/// # Errors
+///
+/// Whatever `parse` returns.
+pub fn with_scope<T>(
+    scope: Scope,
+    parse: impl FnOnce() -> Result<T, MetelError>,
+) -> Result<T, MetelError> {
     BODY_SCOPES.with(|s| s.borrow_mut().push(scope));
     let result = parse();
     BODY_SCOPES.with(|s| s.borrow_mut().pop());

@@ -374,6 +374,9 @@ pub struct ImplBlock {
     pub generics: Vec<GenericParam>,
     pub aspect_name: Option<String>,
     pub aspect_type_args: Vec<TypeExpr>,
+    /// The positions of `aspect_type_args` written as a row binder's bare name (`extend<..A> S: Op<A>`),
+    /// which only a row parameter of the aspect accepts. The argument itself is lowered to `.{ A }`.
+    pub bare_row_args: Vec<usize>,
     pub target_type: TypeExpr,
     /// The `where T: Bound` form of RFC-0036's conditional impls, equivalent to an
     /// inline bound in `generics`. Coherence merges it into the impl's bounds
@@ -415,6 +418,8 @@ pub struct AspectDecl {
     pub visibility: Visibility,
     pub name: String,
     pub generics: Vec<String>,
+    /// The names in `generics` declared as row binders (`<..Args>`).
+    pub row_binders: Vec<String>,
     /// Properties written before `aspect` (RFC-0212), in source order.
     pub properties: Vec<(AspectProperty, Span)>,
     /// The direct super-aspects listed after the name (RFC-0213 section 1).

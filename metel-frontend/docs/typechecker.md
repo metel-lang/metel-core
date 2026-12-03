@@ -954,6 +954,21 @@ judges `Copy` by the type of the part taken. Which method takes its receiver is 
 so by-value receivers are recorded from resolved calls. The scan lists the positions it knows: a new form that moves a
 value must be added to it.
 
+## Aspect arguments and aspect row binders
+
+Implementations of one aspect are told apart by their arguments. `impl_aspect_arguments` in `registry.rs` converts
+each argument of an `extend` header in full; the satisfaction table and the competing-method table both use it, and
+dropping an argument there makes two implementations look like one. A bound is compared against the recorded
+lists, then against `erased_impl_site` for an implementation whose argument names its own parameter. This
+comparison runs only for calls of free functions with unconditional implementations (metel-core#2309).
+
+An aspect's row binder is lowered away while its declaration is parsed: in the aspect's method signatures and
+default bodies `.{ Args }` becomes the bare parameter `Args`, so substitution treats it like any other aspect
+argument. Other spellings of that row are rejected. In an `extend` header the bare binder `A` becomes `.{ A }`, and
+`ImplBlock::bare_row_args` records the position so that `check_aspect_row_arguments` can refuse it for a type
+parameter. That check also requires every argument of a row parameter to be a record. Bounds are not checked for
+this at their declaration; no implementation can satisfy one that names a non-record.
+
 ## Known Limitations
 
 ### `as` Cast — Via `From<S>` Aspect (v0.4)

@@ -1103,6 +1103,7 @@ fn register_aspect_decl(
         declaring_module: declaring_module.to_vec(),
         method_names: ad.methods.iter().map(|m| m.name.clone()).collect(),
         generics: ad.generics.clone(),
+        row_binders: ad.row_binders.clone(),
         method_defs: ad.methods.clone(),
         assoc_type_decls: ad.assoc_types.clone(),
         supers: ad

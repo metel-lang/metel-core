@@ -943,18 +943,26 @@ fn parse_extend_impl_block(
     let scope = row_binders::Scope::of(&generics);
     row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
     row_binders::lower_type(&scope, &mut target_type, false)?;
+    let mut bare_row_args = Vec::new();
     for (_, _, args) in &mut aspects {
-        for a in args {
+        let mut bare = Vec::new();
+        for (position, a) in args.iter_mut().enumerate() {
             row_binders::lower_type(&scope, a, true)?;
-            // As for `..R` above: a row binder as an aspect's own type argument is a row splice.
-            if matches!(a, TypeExpr::RowArg(_)) {
+            let TypeExpr::RowArg(tail) = a else {
+                continue;
+            };
+            // `..R` splices a row; only a binder's bare name stands for an argument.
+            if !tail.bare {
                 return Err(MetelError::parse(
                     ParseErrorCode::P0001,
                     "a row splice (`..R`) is not supported in an aspect's own type argument list",
                     &span,
                 ));
             }
+            *a = TypeExpr::OpenRecord(Vec::new(), tail.clone());
+            bare.push(position);
         }
+        bare_row_args.push(bare);
     }
     let mut determining: Vec<&TypeExpr> = vec![&target_type];
     for (_, _, args) in &aspects {
@@ -985,20 +993,24 @@ fn parse_extend_impl_block(
 
         return aspects
             .into_iter()
-            .map(|(polarity, aspect_name, aspect_type_args)| {
-                Ok(ImplBlock {
-                    from_clause: false,
-                    polarity,
-                    generics: generics.clone(),
-                    aspect_name: Some(aspect_name),
-                    aspect_type_args,
-                    target_type: target_type.clone(),
-                    where_clause: where_clause.clone(),
-                    assoc_type_defs: vec![],
-                    methods: vec![],
-                    span: span.clone(),
-                })
-            })
+            .zip(bare_row_args)
+            .map(
+                |((polarity, aspect_name, aspect_type_args), bare_row_args)| {
+                    Ok(ImplBlock {
+                        bare_row_args,
+                        from_clause: false,
+                        polarity,
+                        generics: generics.clone(),
+                        aspect_name: Some(aspect_name),
+                        aspect_type_args,
+                        target_type: target_type.clone(),
+                        where_clause: where_clause.clone(),
+                        assoc_type_defs: vec![],
+                        methods: vec![],
+                        span: span.clone(),
+                    })
+                },
+            )
             .collect();
     }
 
@@ -1031,6 +1043,7 @@ fn parse_extend_impl_block(
         generics,
         aspect_name,
         aspect_type_args,
+        bare_row_args: bare_row_args.into_iter().next().unwrap_or_default(),
         target_type,
         where_clause,
         assoc_type_defs,
@@ -1234,6 +1247,7 @@ fn parse_enum_variant(
 fn parse_aspect_method(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
+    aspect_generics: &[GenericParam],
 ) -> Result<AspectMethod, MetelError> {
     let span = Span::of(&pair, filename);
     let mut inner = pair.into_inner();
@@ -1252,11 +1266,14 @@ fn parse_aspect_method(
             Rule::generic_params => generics = parse_generic_params(p, filename, &row_uses)?,
             Rule::param_list => params = parse_param_list(p, filename)?,
             Rule::type_expr => return_type = Some(parse_type_expr(p, filename)?),
-            Rule::block => default_body = Some(parse_block(p, filename)?),
+            Rule::block => {
+                let scope = row_binders::Scope::of_aspect_method(aspect_generics, &generics);
+                default_body = Some(row_binders::with_scope(scope, || parse_block(p, filename))?);
+            }
             _ => {}
         }
     }
-    let scope = row_binders::Scope::of(&generics);
+    let scope = row_binders::Scope::of_aspect_method(aspect_generics, &generics);
     row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
     Ok(AspectMethod {
         name,
@@ -4676,6 +4693,30 @@ fn parse_generic_params(
     Ok(params)
 }
 
+/// An aspect's own parameters. A bound on a row binder is rejected: nothing would enforce it.
+fn parse_aspect_generics(
+    pair: pest::iterators::Pair<Rule>,
+    filename: &str,
+    row_uses: &std::collections::HashSet<String>,
+    span: &Span,
+) -> Result<Vec<GenericParam>, MetelError> {
+    let generics = parse_generic_params(pair, filename, row_uses)?;
+    if let Some(g) = generics
+        .iter()
+        .find(|g| g.row_binder && !g.bounds.is_empty())
+    {
+        return Err(MetelError::parse(
+            ParseErrorCode::P0001,
+            format!(
+                "a bound on an aspect's row binder `{}` is not supported",
+                g.name
+            ),
+            span,
+        ));
+    }
+    Ok(generics)
+}
+
 fn parse_aspect_decl(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
@@ -4707,10 +4748,11 @@ fn parse_aspect_decl(
         .ok_or_else(|| MetelError::internal("aspect_decl: expected name"))?
         .as_str()
         .to_string();
-    let mut generics = vec![];
+    let mut generics: Vec<GenericParam> = vec![];
     let mut supers = vec![];
     let mut assoc_types = vec![];
     let mut methods = vec![];
+    let row_uses = row_uses_of(inner.clone());
     for p in inner {
         match p.as_rule() {
             Rule::super_aspects => {
@@ -4749,22 +4791,13 @@ fn parse_aspect_decl(
                 return Err(MetelError::parse(ParseErrorCode::P0001, message, &span));
             }
             Rule::generic_params => {
-                for gp in p.into_inner() {
-                    if gp.as_rule() == Rule::generic_param {
-                        let pname = gp
-                            .into_inner()
-                            .next()
-                            .map(|i| i.as_str().to_string())
-                            .unwrap_or_default();
-                        generics.push(pname);
-                    }
-                }
+                generics = parse_aspect_generics(p, filename, &row_uses, &span)?;
             }
             Rule::assoc_type_decl => {
                 assoc_types.push(parse_assoc_type_decl(p, filename)?);
             }
             Rule::aspect_method => {
-                methods.push(parse_aspect_method(p, filename)?);
+                methods.push(parse_aspect_method(p, filename, &generics)?);
             }
             _ => {}
         }
@@ -4772,7 +4805,12 @@ fn parse_aspect_decl(
     Ok(AspectDecl {
         visibility,
         name,
-        generics,
+        row_binders: generics
+            .iter()
+            .filter(|g| g.row_binder)
+            .map(|g| g.name.clone())
+            .collect(),
+        generics: generics.into_iter().map(|g| g.name).collect(),
         properties,
         supers,
         assoc_types,
