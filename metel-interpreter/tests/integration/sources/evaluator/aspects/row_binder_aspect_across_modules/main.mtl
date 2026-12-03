@@ -1,0 +1,13 @@
+// metel-core#2136: an aspect with a row binder is implemented, bounded and called across modules.
+import helper::Op;
+import helper::Add;
+import helper::apply;
+
+struct Pick {}
+extend Pick: Op<.{ .x: i64 }> { fun op(&self, args: .{ .x: i64 }) -> i64 { args.x } }
+
+fun main() {
+    assert(apply(&Add(), (2, 3)) == 5);
+    assert(apply(&Pick(), .{ .x = 4 }) == 4);
+    println("ok");
+}

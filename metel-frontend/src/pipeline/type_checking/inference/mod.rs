@@ -1977,6 +1977,82 @@ fn impl_signature_params(ib: &ImplBlock, next_type_var_id: &mut u32) -> Vec<Impl
         .collect()
 }
 
+/// What an `extend` header may give each parameter of its aspect: a row parameter takes a record,
+/// and only a row parameter takes a row binder's bare name.
+fn check_aspect_row_arguments(
+    ib: &ImplBlock,
+    aspect_name: &str,
+    ctx: &InferContext,
+) -> Result<(), MetelError> {
+    let Some(parameters) = ctx
+        .registry()
+        .aspect_row_parameters_in(ctx.current_module_path(), aspect_name)
+    else {
+        return Ok(());
+    };
+    let mut next_type_var_id = 0;
+    let impl_params = impl_signature_params(ib, &mut next_type_var_id);
+    let env = SignatureEnv {
+        generic_vars: impl_params
+            .iter()
+            .map(|param| (param.name.clone(), param.var))
+            .collect(),
+        alias_types: HashMap::new(),
+        self_ty: InferType::Concrete(Type::unit()),
+    };
+    for (position, ((parameter, is_row), argument)) in
+        parameters.iter().zip(&ib.aspect_type_args).enumerate()
+    {
+        let message = if *is_row {
+            if is_record_argument(ib, argument, &env) {
+                continue;
+            }
+            format!(
+                "`{aspect_name}`'s parameter `{parameter}` is a row; its argument must be a record, such as `.{{ .0: i64 }}`, or a row binder"
+            )
+        } else if ib.bare_row_args.contains(&position) {
+            format!(
+                "a row binder cannot stand for `{aspect_name}`'s type parameter `{parameter}`; write the record of its row, `.{{ .. }}`"
+            )
+        } else {
+            continue;
+        };
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0012,
+            message,
+            &ib.span,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether an aspect argument denotes a record: one written as such, a record-bounded or row
+/// parameter of the block, or a name for a record, tuple or `()`.
+fn is_record_argument(ib: &ImplBlock, argument: &TypeExpr, env: &SignatureEnv) -> bool {
+    match argument {
+        TypeExpr::Record(_)
+        | TypeExpr::OpenRecord(..)
+        | TypeExpr::RecordProjection { .. }
+        | TypeExpr::OpenRecordProjection { .. } => true,
+        TypeExpr::Named(name, args, _)
+            if args.is_empty()
+                && ib
+                    .generics
+                    .iter()
+                    .any(|g| g.name == *name && (g.is_record || g.is_row)) =>
+        {
+            true
+        }
+        _ => match signature_type_expr_to_infer(argument, env) {
+            InferType::Record(_) | InferType::RowExtend { .. } | InferType::Residual { .. } => true,
+            InferType::Concrete(ty) => {
+                ty == Type::unit() || matches!(ty, Type::Record(_) | Type::Residual { .. })
+            }
+            _ => false,
+        },
+    }
+}
+
 fn aspect_impl_method_signature_matches(
     method: &FunDecl,
     declared: &AspectMethod,

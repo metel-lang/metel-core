@@ -3265,6 +3265,8 @@ pub(crate) struct AspectEntry {
     pub method_names: Vec<String>,
     /// Ordered generic parameter names declared by the aspect.
     pub generics: Vec<String>,
+    /// The names in `generics` declared as row binders.
+    pub row_binders: Vec<String>,
     /// Full declared methods, including default bodies.
     pub method_defs: Vec<AspectMethod>,
     /// Declared associated-type members (name + optional bound), RFC-0082 §1.
@@ -6898,6 +6900,21 @@ impl TypeDefinitionRegistry {
     #[must_use]
     pub fn aspect_generics(&self, name: &str) -> Option<&Vec<String>> {
         self.aspect_entry(name).map(|e| &e.generics)
+    }
+
+    /// Which of an aspect's parameters, in order, are row binders.
+    #[must_use]
+    pub(crate) fn aspect_row_parameters_in(
+        &self,
+        current_module: &[String],
+        name: &str,
+    ) -> Option<Vec<(&str, bool)>> {
+        self.aspect_entry_in(current_module, name).map(|e| {
+            e.generics
+                .iter()
+                .map(|g| (g.as_str(), e.row_binders.contains(g)))
+                .collect()
+        })
     }
 
     /// `aspect_generics` scoped to `current_module` (metel-core#989).

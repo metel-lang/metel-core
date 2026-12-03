@@ -1,0 +1,5 @@
+// metel-core#2136: a row binder's bare name does not stand for a type parameter of an aspect.
+aspect Conv<T> { fun conv(&self, t: T); }
+struct S {}
+extend<..A> S: Conv<A> { fun conv(&self, t: .{ A }) {} }
+fun main() {}
