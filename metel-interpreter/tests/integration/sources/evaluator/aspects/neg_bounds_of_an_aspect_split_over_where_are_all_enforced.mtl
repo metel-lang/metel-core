@@ -1,0 +1,8 @@
+// metel-core#2317: an inline bound and a where clause both hold.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+struct T {}
+extend T: Op<String> { fun op(&self, a: String) -> i64 { 1 } }
+struct U {}
+extend U: Op<i64> { fun op(&self, a: i64) -> i64 { 2 } }
+fun f<X: Op<i64>>(x: &X) where X: Op<String> {}
+fun main() { f(&U()); }

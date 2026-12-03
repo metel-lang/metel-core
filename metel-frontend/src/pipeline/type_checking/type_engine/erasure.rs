@@ -215,7 +215,11 @@ impl TypeDefinitionRegistry {
         ) {
             return HeaderMatch::Refuses;
         }
-        for ((var, aspect), expected) in &candidate.conditions {
+        let conditions = candidate
+            .conditions
+            .iter()
+            .flat_map(|(bound, lists)| lists.iter().map(move |expected| (bound, expected)));
+        for ((var, aspect), expected) in conditions {
             let Some(aspect_id) = self.resolve_type_id(&candidate.module, aspect) else {
                 continue;
             };

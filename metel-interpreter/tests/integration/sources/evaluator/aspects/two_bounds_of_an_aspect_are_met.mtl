@@ -1,0 +1,20 @@
+// metel-core#2317: a type that implements an aspect at both arguments meets both bounds.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect Sub<A> requires Op<A> {}
+struct B {}
+extend B: Op<i64> { fun op(&self, a: i64) -> i64 { 1 } }
+extend B: Op<String> { fun op(&self, a: String) -> i64 { 2 } }
+extend B: Sub<i64> {}
+extend B: Sub<String> {}
+struct K<X> { x: X }
+extend<X: Op<i64>> K<X> { fun go(&self) -> i64 where X: Op<String> { 4 } }
+fun both<X: Op<i64> + Op<String>>(x: &X) -> i64 { 5 }
+fun split<X: Op<i64>>(x: &X) -> i64 where X: Op<String> { 6 }
+fun subs<X: Sub<i64> + Sub<String>>(x: &X) -> i64 { 7 }
+fun main() {
+    assert(both(&B()) == 5);
+    assert(split(&B()) == 6);
+    assert(subs(&B()) == 7);
+    assert(K(x = B()).go() == 4);
+    println("ok");
+}

@@ -2451,7 +2451,7 @@ impl TypeScheme {
     /// Positional like `with_assoc_eq_constraints`.
     #[must_use]
     pub fn with_aspect_arguments(mut self, by_var: &AspectTypeArguments) -> Self {
-        if by_var.values().all(std::vec::Vec::is_empty) {
+        if by_var.values().flatten().all(std::vec::Vec::is_empty) {
             return self;
         }
         self.aspect_arguments = self
@@ -2460,8 +2460,13 @@ impl TypeScheme {
             .map(|v| {
                 let mut named: Vec<(String, Vec<InferType>)> = by_var
                     .iter()
-                    .filter(|((var, _), args)| var == v && !args.is_empty())
-                    .map(|((_, aspect), args)| (aspect.clone(), args.clone()))
+                    .filter(|((var, _), _)| var == v)
+                    .flat_map(|((_, aspect), lists)| {
+                        lists
+                            .iter()
+                            .filter(|args| !args.is_empty())
+                            .map(|args| (aspect.clone(), args.clone()))
+                    })
                     .collect();
                 named.sort_by(|a, b| a.0.cmp(&b.0));
                 named
@@ -2663,7 +2668,23 @@ pub type AssocEqConstraints = HashMap<TypeVar, Vec<(String, String, InferType)>>
 pub type RowDecomposition = (Vec<(String, InferType)>, Option<TypeVar>);
 /// Body-local decompositions keyed by the row variable they describe.
 pub type RowDecompositions = HashMap<TypeVar, RowDecomposition>;
-pub type AspectTypeArguments = HashMap<(TypeVar, String), Vec<InferType>>;
+/// The argument lists of the bounds that name each aspect on a parameter, one per bound and in the order
+/// written: a parameter may be bounded by one aspect more than once (`X: Conv<i64> + Conv<String>`,
+/// metel-core#2317). A bound without arguments contributes an empty list.
+pub type AspectTypeArguments = HashMap<(TypeVar, String), Vec<Vec<InferType>>>;
+
+/// Add the bounds of a second source to `into`, leaving out those it already states.
+pub fn merge_aspect_arguments(into: &mut AspectTypeArguments, from: AspectTypeArguments) {
+    for (bound, lists) in from {
+        let known = into.entry(bound).or_default();
+        let stated = known.len();
+        for list in lists {
+            if !known[..stated].contains(&list) {
+                known.push(list);
+            }
+        }
+    }
+}
 /// How a positive impl of an aspect for a nominal type came to exist.
 #[derive(Debug, Clone)]
 pub enum ImplOrigin {
@@ -6237,7 +6258,10 @@ impl TypeDefinitionRegistry {
         name: String,
         mut arguments: AspectTypeArguments,
     ) {
-        arguments.retain(|_, args| !args.is_empty());
+        for lists in arguments.values_mut() {
+            lists.retain(|args| !args.is_empty());
+        }
+        arguments.retain(|_, lists| !lists.is_empty());
         if !arguments.is_empty() {
             self.fun_aspect_arguments.insert(name, arguments);
         }
@@ -8530,7 +8554,7 @@ impl InferContext {
         arguments: AspectTypeArguments,
     ) -> AspectTypeArguments {
         let saved = self.current_aspect_type_arguments.clone();
-        self.current_aspect_type_arguments.extend(arguments);
+        merge_aspect_arguments(&mut self.current_aspect_type_arguments, arguments);
         saved
     }
 
@@ -8553,19 +8577,26 @@ impl InferContext {
         &self.definition_aspect_arguments
     }
 
+    /// The distinct argument lists the bounds of `aspect` on a parameter name.
     #[must_use]
-    pub fn aspect_type_arguments_for(&self, tv: TypeVar, aspect: &str) -> Vec<InferType> {
+    pub fn aspect_type_arguments_for(&self, tv: TypeVar, aspect: &str) -> Vec<Vec<InferType>> {
         let resolved = self.cached_subst.apply(&InferType::Var(tv));
-        self.current_aspect_type_arguments
-            .iter()
-            .find(|((candidate, name), _)| {
-                name == aspect && self.cached_subst.apply(&InferType::Var(*candidate)) == resolved
-            })
-            .map_or_else(Vec::new, |(_, args)| {
-                args.iter()
+        let mut found: Vec<Vec<InferType>> = Vec::new();
+        for ((candidate, name), lists) in &self.current_aspect_type_arguments {
+            if name != aspect || self.cached_subst.apply(&InferType::Var(*candidate)) != resolved {
+                continue;
+            }
+            for list in lists.iter().filter(|list| !list.is_empty()) {
+                let list: Vec<_> = list
+                    .iter()
                     .map(|arg| self.cached_subst.apply(arg))
-                    .collect()
-            })
+                    .collect();
+                if !found.contains(&list) {
+                    found.push(list);
+                }
+            }
+        }
+        found
     }
 
     /// Returns the aspect names required by a type-param `TypeVar` in the current

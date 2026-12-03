@@ -956,6 +956,10 @@ value must be added to it.
 
 ## Aspect arguments and aspect row binders
 
+`AspectTypeArguments` keeps one argument list for each bound that names an aspect on a parameter, in the order
+written, so `X: Conv<i64> + Conv<String>` holds both; sources are combined with `merge_aspect_arguments`, never
+`extend`.
+
 Implementations of one aspect are told apart by their arguments. `impl_aspect_arguments` in `registry.rs` converts
 each argument of an `extend` header in full; the satisfaction table and the competing-method table both use it, and
 dropping an argument there makes two implementations look like one. A bound is compared against the recorded

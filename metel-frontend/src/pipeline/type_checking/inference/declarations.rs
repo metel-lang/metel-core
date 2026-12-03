@@ -15,7 +15,9 @@ use super::{
     type_expr_to_infer_with_generics, type_expr_to_infer_with_generics_and_self,
     type_expr_to_infer_with_self, type_to_infer,
 };
-use crate::pipeline::type_checking::type_engine::{AspectTypeArguments, RowDecompositions};
+use crate::pipeline::type_checking::type_engine::{
+    AspectTypeArguments, RowDecompositions, merge_aspect_arguments,
+};
 use std::collections::HashSet;
 
 // scatter one coherent dispatch table across many small functions with no
@@ -816,8 +818,7 @@ fn collect_polarized_aspect_arguments<'a>(
             else {
                 continue;
             };
-            arguments.insert(
-                (tv, aspect.clone()),
+            arguments.entry((tv, aspect.clone())).or_default().push(
                 args.iter()
                     .map(|arg| type_expr_to_infer_with_generics(arg, generic_map))
                     .collect(),
@@ -855,13 +856,16 @@ fn inherited_aspect_type_arguments(
         .type_param_aspect_arguments_for(ctx.current_module_path(), target)
         .into_iter()
         .flatten()
-        .filter_map(|((param, aspect), args)| {
+        .filter_map(|((param, aspect), lists)| {
             let InferType::Var(argument) = remap.apply(&InferType::Var(*param)) else {
                 return None;
             };
             Some((
                 (argument, aspect.clone()),
-                args.iter().map(|arg| remap.apply(arg)).collect(),
+                lists
+                    .iter()
+                    .map(|args| args.iter().map(|arg| remap.apply(arg)).collect())
+                    .collect(),
             ))
         })
         .collect()
@@ -1810,14 +1814,17 @@ fn solved_aspect_arguments(
 ) -> AspectTypeArguments {
     declared
         .iter()
-        .map(|((var, aspect), arguments)| {
+        .map(|((var, aspect), lists)| {
             let var = match solve(&InferType::Var(*var)) {
                 InferType::Var(solved) => solved,
                 _ => *var,
             };
             (
                 (var, aspect.clone()),
-                arguments.iter().map(&solve).collect(),
+                lists
+                    .iter()
+                    .map(|arguments| arguments.iter().map(&solve).collect())
+                    .collect(),
             )
         })
         .collect()
@@ -2411,11 +2418,14 @@ pub(super) fn infer_impl_method(
     // The arguments the block's and the method's own bounds name, which a call has to meet.
     let mut declared_arguments =
         collect_aspect_type_arguments(ib.generics.iter(), ib.where_clause.iter(), &impl_generics);
-    declared_arguments.extend(collect_aspect_type_arguments(
-        method.generics.iter(),
-        method.where_clause.iter(),
-        &generic_map,
-    ));
+    merge_aspect_arguments(
+        &mut declared_arguments,
+        collect_aspect_type_arguments(
+            method.generics.iter(),
+            method.where_clause.iter(),
+            &generic_map,
+        ),
+    );
     // Native methods have no Metel body; their signature comes entirely from
     // annotations (METEL-181). Skip body inference but still register the
     // method scheme below so call sites resolve.
@@ -2432,16 +2442,22 @@ pub(super) fn infer_impl_method(
         }
         let mut aspect_arguments =
             inherited_aspect_type_arguments(target_name, &impl_generics, ctx);
-        aspect_arguments.extend(collect_aspect_type_arguments(
-            ib.generics.iter(),
-            ib.where_clause.iter(),
-            &impl_generics,
-        ));
-        aspect_arguments.extend(collect_aspect_type_arguments(
-            method.generics.iter(),
-            method.where_clause.iter(),
-            &generic_map,
-        ));
+        merge_aspect_arguments(
+            &mut aspect_arguments,
+            collect_aspect_type_arguments(
+                ib.generics.iter(),
+                ib.where_clause.iter(),
+                &impl_generics,
+            ),
+        );
+        merge_aspect_arguments(
+            &mut aspect_arguments,
+            collect_aspect_type_arguments(
+                method.generics.iter(),
+                method.where_clause.iter(),
+                &generic_map,
+            ),
+        );
         // The impl's own aspect is a bound on `Self` (`struct_bounds` above): its type arguments belong to
         // that bound, or a method of `extend<T> T: Conv<i64>` has the bound `Self: Conv` with no argument and
         // its abstract signature is not retained (metel-core#1994).
@@ -2450,10 +2466,12 @@ pub(super) fn infer_impl_method(
         {
             aspect_arguments.insert(
                 (self_type_var, aspect.clone()),
-                ib.aspect_type_args
-                    .iter()
-                    .map(|argument| type_expr_to_infer_with_generics(argument, &impl_generics))
-                    .collect(),
+                vec![
+                    ib.aspect_type_args
+                        .iter()
+                        .map(|argument| type_expr_to_infer_with_generics(argument, &impl_generics))
+                        .collect(),
+                ],
             );
         }
         let saved_aspect_arguments = ctx.enter_aspect_type_arguments(aspect_arguments);
@@ -2463,12 +2481,15 @@ pub(super) fn infer_impl_method(
             &impl_generics,
             Polarity::Negative,
         );
-        negative_aspect_arguments.extend(collect_polarized_aspect_arguments(
-            method.generics.iter(),
-            method.where_clause.iter(),
-            &generic_map,
-            Polarity::Negative,
-        ));
+        merge_aspect_arguments(
+            &mut negative_aspect_arguments,
+            collect_polarized_aspect_arguments(
+                method.generics.iter(),
+                method.where_clause.iter(),
+                &generic_map,
+                Polarity::Negative,
+            ),
+        );
         ctx.record_definition_aspect_arguments(method.span.clone(), negative_aspect_arguments);
         let saved_type_params = ctx.swap_type_params(generic_map);
         let saved_tp_bounds = ctx.swap_type_param_bounds(struct_bounds);

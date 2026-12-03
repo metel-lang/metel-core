@@ -105,6 +105,17 @@ impl FactFreezer<'_> {
         index: usize,
         polarity: Polarity,
     ) -> Result<AbstractAspect, MetelError> {
+        self.aspect_of_bound(name, index, polarity, 0)
+    }
+
+    /// The aspect of the bound that names it for the `occurrence`th time on the parameter at `index`.
+    fn aspect_of_bound(
+        &self,
+        name: &str,
+        index: usize,
+        polarity: Polarity,
+        occurrence: usize,
+    ) -> Result<AbstractAspect, MetelError> {
         let identity = self
             .registry
             .resolve_type_id(self.module, name)
@@ -120,7 +131,8 @@ impl FactFreezer<'_> {
                 } else {
                     negative
                 };
-                table.get(&(variable, name.to_string()))
+                let lists = table.get(&(variable, name.to_string()))?;
+                lists.get(occurrence).or_else(|| lists.last())
             })
             .map(|args| {
                 args.iter()
@@ -230,10 +242,11 @@ impl FactFreezer<'_> {
         bound: &GenericBound,
         index: usize,
         polarity: Polarity,
+        occurrence: usize,
     ) -> Result<AbstractBound, MetelError> {
         Ok(match bound {
             GenericBound::Aspect(name) => {
-                AbstractBound::Aspect(self.aspect(name, index, polarity)?)
+                AbstractBound::Aspect(self.aspect_of_bound(name, index, polarity, occurrence)?)
             }
             GenericBound::Row(row) => AbstractBound::Row {
                 fields: row
@@ -266,11 +279,19 @@ impl FactFreezer<'_> {
 
     fn parameter(&self, index: usize) -> Result<AbstractParameterFacts, MetelError> {
         let bounds = |table: &[Vec<GenericBound>], polarity| {
-            table
-                .get(index)
-                .into_iter()
-                .flatten()
-                .map(|bound| self.bound(bound, index, polarity))
+            let written = table.get(index).map_or(&[][..], Vec::as_slice);
+            written
+                .iter()
+                .enumerate()
+                .map(|(position, bound)| {
+                    let occurrence = bound.aspect_name().map_or(0, |name| {
+                        written[..position]
+                            .iter()
+                            .filter(|earlier| earlier.aspect_name() == Some(name))
+                            .count()
+                    });
+                    self.bound(bound, index, polarity, occurrence)
+                })
                 .collect::<Result<_, _>>()
         };
         let associated_equalities = self

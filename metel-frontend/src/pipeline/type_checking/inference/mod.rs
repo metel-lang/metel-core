@@ -1903,33 +1903,25 @@ fn bound_aspect_arguments(
 ) -> Option<Vec<InferType>> {
     let mut found: Vec<Vec<InferType>> = Vec::new();
     let bounds = ctx.bounds_for_type_var(parameter).unwrap_or_default();
-    let names: Vec<&str> = bounds
-        .iter()
-        .filter_map(GenericBound::aspect_name)
-        .collect();
-    for (index, bound) in names.iter().copied().enumerate() {
-        // Two bounds of one aspect keep one of their argument lists here, so what they prove of
-        // another through an entry that names arguments cannot be told apart.
-        if names[..index].contains(&bound)
-            && ctx
-                .registry()
-                .aspect_entry_in(ctx.current_module_path(), bound)
-                .is_some_and(|entry| entry.super_arguments.iter().any(|(sup, _)| sup == aspect))
-        {
-            return None;
+    for bound in bounds.iter().filter_map(GenericBound::aspect_name) {
+        let mut written = ctx.aspect_type_arguments_for(parameter, bound);
+        if written.is_empty() {
+            written.push(Vec::new());
         }
-        for proven in proven_aspects(
-            ctx.registry(),
-            ctx.current_module_path(),
-            bound,
-            ctx.aspect_type_arguments_for(parameter, bound),
-            &InferType::Var(parameter),
-        ) {
-            if proven.name == aspect
-                && !proven.arguments.is_empty()
-                && !found.contains(&proven.arguments)
-            {
-                found.push(proven.arguments);
+        for arguments in written {
+            for proven in proven_aspects(
+                ctx.registry(),
+                ctx.current_module_path(),
+                bound,
+                arguments,
+                &InferType::Var(parameter),
+            ) {
+                if proven.name == aspect
+                    && !proven.arguments.is_empty()
+                    && !found.contains(&proven.arguments)
+                {
+                    found.push(proven.arguments);
+                }
             }
         }
     }
