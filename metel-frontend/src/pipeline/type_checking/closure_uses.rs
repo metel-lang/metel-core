@@ -583,6 +583,18 @@ pub(super) fn once_required_message(name: &str) -> String {
     format!("closure consumes captured `{name}`; write `once`")
 }
 
+/// Legality-10: a `once` call consumes the callee, so it needs the value itself.
+pub(super) const ONCE_CALL_THROUGH_REFERENCE: &str =
+    "cannot call a `once` function through a reference: the call consumes the function";
+
+/// The same for a function a closure holds only by reference.
+pub(super) fn once_call_of_reference_capture_message(name: &str) -> String {
+    format!(
+        "`{name}` is captured by reference, and calling a `once` function consumes it; \
+         capture it by value in a `once` closure"
+    )
+}
+
 /// Legality-10: a `var` closure is called through an exclusive place, never through a shared `&`.
 pub(super) const VAR_CALL_THROUGH_SHARED_REFERENCE: &str =
     "cannot call a `var` closure through a shared reference";

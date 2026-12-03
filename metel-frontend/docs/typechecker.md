@@ -935,6 +935,10 @@ inference records the capture for the definition-time checks, and construction r
 because a generic body is reconstructed at a call without inference facts. A function reached through a reference is
 not counted.
 
+A `once` call needs the function itself. Both passes reject it when the callee is a reference, or when the closure
+holds the callee's root only by reference. A `once` field or element reached through a reference is a move out of that
+reference, which the move check rejects, as it does for any other value.
+
 ## Known Limitations
 
 ### `as` Cast — Via `From<S>` Aspect (v0.4)

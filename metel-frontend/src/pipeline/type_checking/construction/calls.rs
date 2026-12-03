@@ -736,6 +736,15 @@ pub(super) fn construct_call(
     };
     match fun_ty_inner {
         Type::Fun(params, ret, call_multiplicity, _, call_mutation) => {
+            if *call_multiplicity == crate::data::types::CallMultiplicity::Once
+                && matches!(fun_ty, Type::Reference(_) | Type::MutReference(_))
+            {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0019,
+                    super::super::closure_uses::ONCE_CALL_THROUGH_REFERENCE,
+                    span,
+                ));
+            }
             if !matches!(fun_ty, Type::Reference(_) | Type::MutReference(_)) {
                 note_called_capture(
                     &typed_callee,

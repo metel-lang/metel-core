@@ -1,0 +1,11 @@
+// metel-core#2294 (legality-10): nor a `once` function in a field of what it captured by reference.
+fun make() -> once fun(i32): String {
+    let s := "x".to_string();
+    [s] once |n: i32| -> String { s }
+}
+struct Holder { pub go: once fun(i32): String }
+
+fun main() {
+    let held := Holder(go = make());
+    let h := [&held] once |x: i32| -> String { (held.go)(x) };
+}

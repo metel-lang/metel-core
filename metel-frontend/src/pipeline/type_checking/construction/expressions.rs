@@ -88,8 +88,9 @@ fn called_captures_of(
             crate::data::ast::CaptureSpec::SharedRef { .. } => {
                 called.by_shared_reference.insert(binding)
             }
-            // `[&var x]` makes the closure `var` whatever its body does (legality-25).
-            crate::data::ast::CaptureSpec::MutRef { .. } => false,
+            crate::data::ast::CaptureSpec::MutRef { .. } => {
+                called.by_exclusive_reference.insert(binding)
+            }
         };
     }
     called
@@ -103,6 +104,13 @@ fn verify_called_captures(
     call_mutation: crate::data::types::CallMutation,
     span: &Span,
 ) -> Result<(), MetelError> {
+    if let Some(name) = &called.consumed_through_reference {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0019,
+            super::super::closure_uses::once_call_of_reference_capture_message(name),
+            span,
+        ));
+    }
     if call_multiplicity != crate::data::types::CallMultiplicity::Once
         && let Some(name) = &called.consumed
     {
