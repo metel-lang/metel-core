@@ -117,6 +117,26 @@ impl ConstructCtx<'_> {
     /// The concrete `(label, type)` row of a struct brand at the given type
     /// arguments. Mirrors `Expr::RecordProjection` construction's own field
     /// resolution — a generic struct's fields are remapped per instantiation.
+    /// The type of what a closure body takes from a free name: the name's own, or that of a field
+    /// reached from it without passing through a reference.
+    pub(super) fn consumed_type(
+        &self,
+        used: &super::super::closure_uses::ConsumedUse,
+    ) -> Option<Type> {
+        let mut ty = self.lookup_at(&used.span)?.clone();
+        for (label, _) in &used.fields {
+            let row = match &ty {
+                Type::Named(brand, args, ..) | Type::Residual { brand, args, .. } => {
+                    self.resolve_struct_row(brand, args)?
+                }
+                Type::Record(fields) => fields.clone(),
+                _ => return None,
+            };
+            ty = row.into_iter().find(|(name, _)| name == label)?.1;
+        }
+        Some(ty)
+    }
+
     fn resolve_struct_row(&self, brand: &str, type_args: &[Type]) -> Option<Vec<(String, Type)>> {
         let brand_id = self.written_type_id(brand);
         if let Some(type_params) =

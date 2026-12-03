@@ -1,0 +1,32 @@
+// metel-core#2295: copying or borrowing from a capture leaves the closure reusable, and a written or
+// expected `once` allows the move.
+struct Pair { pub count: i32, pub name: String }
+
+fun take(s: String) {}
+fun see(s: &String) {}
+fun run(f: once fun(): ()) { f() }
+
+fun main() {
+    let p := Pair(count = 2i32, name = "a".to_string());
+    let reads := [p] || -> i32 {
+        see(&p.name);
+        p.count
+    };
+    assert(reads() == 2i32, "copy field");
+    assert(reads() == 2i32, "again");
+
+    let q := Pair(count = 1i32, name = "b".to_string());
+    let moves := [q] once || { take(q.name); };
+    moves();
+
+    let r := Pair(count = 1i32, name = "c".to_string());
+    run([r] || { take(r.name); });
+
+    let n := 3i32;
+    let nested := [n] || -> i32 {
+        let inner := [n] || -> i32 { n };
+        inner()
+    };
+    assert(nested() == 3i32, "a copied capture");
+    assert(nested() == 3i32, "again");
+}

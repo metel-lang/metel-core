@@ -1,0 +1,9 @@
+// metel-core#2295: a keyword argument takes its value like a positional one.
+struct Wrapper { pub name: String }
+
+fun main() {
+    let s := "a".to_string();
+    let h := [s] || { let w := Wrapper(name = s); };
+    h();
+    h();
+}

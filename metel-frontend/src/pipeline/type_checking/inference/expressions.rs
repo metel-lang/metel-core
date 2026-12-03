@@ -2864,18 +2864,7 @@ fn infer_expr_inner(
                     &mut consume_bound,
                     &mut consumed,
                 );
-                let called: Vec<String> =
-                    ctx.closure_capture_call_consumes(span).cloned().collect();
-                let mut consumed = consumed.into_iter().map(|(name, _)| name).chain(called);
-                if let Some((name, ty)) = consumed.find_map(|name| {
-                    captures
-                        .iter()
-                        .any(|capture| {
-                            matches!(capture, crate::data::ast::CaptureSpec::Owned { name: n, .. } if *n == name)
-                        })
-                        .then(|| ctx.lookup(&name).map(|ty| (name.clone(), ty)))
-                        .flatten()
-                }) {
+                if let Some((name, ty)) = first_consumed_capture(captures, &consumed, span, ctx)? {
                     ctx.record_closure_once_obligation(span.clone(), name, ty);
                 }
             }
@@ -3624,6 +3613,50 @@ fn closure_capture_write_violation(
             name,
             shared_ref: false,
         })
+}
+
+/// The first by-value capture the closure's body takes something from, with the type of what it
+/// takes: the capture itself, one of its fields, or a `once` function it calls.
+fn first_consumed_capture(
+    captures: &[crate::data::ast::CaptureSpec],
+    consumed: &[super::super::closure_uses::ConsumedUse],
+    closure: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+) -> Result<Option<(String, InferType)>, MetelError> {
+    let owned = |name: &str| {
+        captures.iter().any(|capture| {
+            matches!(capture, crate::data::ast::CaptureSpec::Owned { name: n, .. } if n == name)
+        })
+    };
+    for used in consumed.iter().filter(|used| owned(&used.name)) {
+        let Some(mut ty) = ctx.lookup(&used.name) else {
+            continue;
+        };
+        let mut through_reference = false;
+        for (_, access) in &used.fields {
+            through_reference |= matches!(
+                ctx.solve()?.apply(&ty),
+                InferType::Reference(_) | InferType::MutReference(_)
+            );
+            let Some(field) = ctx.definition_expression_types().get(access).cloned() else {
+                through_reference = true;
+                break;
+            };
+            ty = field;
+        }
+        // A field reached through a reference is not the capture's to give away.
+        if !through_reference {
+            return Ok(Some((used.name.clone(), ty)));
+        }
+    }
+    let called: Vec<String> = ctx
+        .closure_capture_call_consumes(closure)
+        .cloned()
+        .collect();
+    Ok(called
+        .into_iter()
+        .filter(|name| owned(name))
+        .find_map(|name| ctx.lookup(&name).map(|ty| (name, ty))))
 }
 
 /// A call that consumes a capture needs the capture by value, whatever the closure's qualifiers.
