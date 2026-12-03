@@ -213,11 +213,12 @@ fn verify_closure_capture_list(
         let mut consume_bound: std::collections::BTreeSet<String> =
             params.iter().map(|param| param.name.clone()).collect();
         super::super::closure_uses::collect_consumed_names(body, &mut consume_bound, &mut consumed);
-        for (name, use_span) in &consumed {
+        for used in &consumed {
+            let name = &used.name;
             if capture_specs.iter().any(|capture| {
                 matches!(capture, crate::data::ast::CaptureSpec::Owned { name: captured, .. } if captured == name)
-            }) && ctx.lookup_at(use_span).is_some_and(|ty| {
-                !ctx.registry.type_is_copy(ctx.current_module, ty)
+            }) && ctx.consumed_type(used).is_some_and(|ty| {
+                !ctx.registry.type_is_copy(ctx.current_module, &ty)
             }) {
                 return Err(MetelError::type_error(
                     TypeErrorCode::T0027,

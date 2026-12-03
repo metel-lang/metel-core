@@ -322,15 +322,26 @@ fn collect_closure_expr_uses(
     }
 }
 
-/// The free names a closure body consumes by value: a bare identifier in a position that takes
-/// ownership of it, namely a block tail, a `let` initialiser, a call or method-call argument, a
+/// A free name, or a field of one, that a closure body takes by value.
+pub(super) struct ConsumedUse {
+    pub name: String,
+    /// Where the name itself is written.
+    pub span: Span,
+    /// The fields taken from it, outermost first, each with the span of the access that takes it.
+    /// Empty when the whole value is taken.
+    pub fields: Vec<(String, Span)>,
+}
+
+/// The free names, and fields of them, a closure body consumes by value: a name or field chain in a
+/// position that takes ownership of it, namely a block tail, a `let` initialiser, a call or method-call argument, a
 /// `return` or `break` value, an assigned value, or an element of a tuple, array, record or struct
-/// literal. Whether a name is a non-`Copy` capture is for the caller to say; legality-8 asks for
-/// `once` only when it is.
+/// literal; or a name in a nested closure's by-value capture list (legality-22). Whether what is
+/// taken is a non-`Copy` part of a capture is for the caller to say; legality-8 asks for `once`
+/// only when it is.
 pub(super) fn collect_consumed_names(
     block: &crate::data::ast::Block,
     bound: &mut std::collections::BTreeSet<String>,
-    out: &mut Vec<(String, Span)>,
+    out: &mut Vec<ConsumedUse>,
 ) {
     for decl in &block.stmts {
         match decl {
@@ -361,7 +372,7 @@ pub(super) fn collect_consumed_names(
 fn stmt_consumed_names(
     stmt: &crate::data::ast::Stmt,
     bound: &mut std::collections::BTreeSet<String>,
-    out: &mut Vec<(String, Span)>,
+    out: &mut Vec<ConsumedUse>,
 ) {
     match stmt {
         crate::data::ast::Stmt::Expr(expr) => inner_consumed_names(expr, bound, out),
@@ -402,10 +413,32 @@ fn stmt_consumed_names(
     }
 }
 
-/// `expr` sits where its value is taken: a bare free identifier is consumed.
-fn consume(expr: &Expr, bound: &std::collections::BTreeSet<String>, out: &mut Vec<(String, Span)>) {
-    match expr {
-        Expr::Ident(name, span) if !bound.contains(name) => out.push((name.clone(), span.clone())),
+/// `expr` sits where its value is taken: a free name, or a field chain rooted at one, is consumed.
+fn consume(expr: &Expr, bound: &std::collections::BTreeSet<String>, out: &mut Vec<ConsumedUse>) {
+    if let Expr::NamedArg { value, .. } = expr {
+        return consume(value, bound, out);
+    }
+    let mut fields = Vec::new();
+    let mut place = expr;
+    while let Expr::FieldAccess {
+        object,
+        field,
+        span,
+        ..
+    } = place
+    {
+        fields.push((field.clone(), span.clone()));
+        place = object;
+    }
+    match place {
+        Expr::Ident(name, span) if !bound.contains(name) => {
+            fields.reverse();
+            out.push(ConsumedUse {
+                name: name.clone(),
+                span: span.clone(),
+                fields,
+            });
+        }
         _ => inner_consumed_names(expr, bound, out),
     }
 }
@@ -413,7 +446,7 @@ fn consume(expr: &Expr, bound: &std::collections::BTreeSet<String>, out: &mut Ve
 fn inner_consumed_names(
     expr: &Expr,
     bound: &std::collections::BTreeSet<String>,
-    out: &mut Vec<(String, Span)>,
+    out: &mut Vec<ConsumedUse>,
 ) {
     match expr {
         Expr::Array(items, _) => {
@@ -495,6 +528,20 @@ fn inner_consumed_names(
             }
         }
         Expr::Loop { body, .. } => collect_consumed_names(body, &mut bound.clone(), out),
+        // The nested body consumes from its own environment; building it moves what it lists.
+        Expr::Closure { captures, .. } => {
+            for capture in captures {
+                if let crate::data::ast::CaptureSpec::Owned { name, span } = capture
+                    && !bound.contains(name)
+                {
+                    out.push(ConsumedUse {
+                        name: name.clone(),
+                        span: span.clone(),
+                        fields: Vec::new(),
+                    });
+                }
+            }
+        }
         _ => {}
     }
 }
