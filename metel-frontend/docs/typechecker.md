@@ -986,6 +986,9 @@ Whether a type has an aspect at all is decided from the conditional entries, whi
 the bounded type does not implement. A condition on a type or at arguments the header's target does not fix is left
 to the instantiation that fixes them.
 
+The callable aspects (`CallOnce`, `CallMut`, `Call`) are ordinary declarations in `stdlib/core.mtl`; function types
+do not implement them yet.
+
 ## Known Limitations
 
 ### `as` Cast — Via `From<S>` Aspect (v0.4)

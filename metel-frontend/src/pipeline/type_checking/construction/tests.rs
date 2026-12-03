@@ -1368,6 +1368,26 @@ fn a_conditional_wrapper_meets_a_super_aspect_entry_with_arguments() {
     );
 }
 
+/// metel-core#2136: a wrapper as capable as what it holds writes one conditional impl per callable aspect
+/// (RFC-0161 section 2), and is only as capable as what it holds. Not a corpus fixture: the move check
+/// cannot analyse the methods (metel-core#2310).
+#[test]
+fn a_conditional_wrapper_implements_the_callable_aspects() {
+    typecheck_source(
+        "logged.mtl",
+        "struct Offset {}\n\
+         extend Offset: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { args.0 } }\n\
+         extend Offset: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { args.0 } }\n\
+         extend Offset: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { args.0 } }\n\
+         struct Logged<F> { inner: F }\n\
+         extend<..A, R, F> Logged<F>: CallOnce<A, R> where F: CallOnce<A, R> { fun call_once(self, args: .{ A }) -> R { self.inner.call_once(args) } }\n\
+         extend<..A, R, F> Logged<F>: CallMut<A, R> where F: CallMut<A, R> { fun call_mut(&var self, args: .{ A }) -> R { self.inner.call_mut(args) } }\n\
+         extend<..A, R, F> Logged<F>: Call<A, R> where F: Call<A, R> { fun call(&self, args: .{ A }) -> R { self.inner.call(args) } }\n\
+         fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }\n\
+         fun main() { let a := Offset(); let b := Logged(inner = a); let c := Logged(inner = b); let r: i64 := shared(&c, .{ .0 = 2 }); }\n",
+    );
+}
+
 // arch-verifies: ["arch.type-inference.requirement-3"]
 #[test]
 fn from_impl_lookup_runs_in_inference_not_construction() {

@@ -1,0 +1,40 @@
+// metel-core#2136: a user type writes the callable aspects, and a bound on one proves those it requires at the same signature.
+struct Offset { amount: i64 }
+extend Offset: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { args.0 + self.amount } }
+extend Offset: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.call(args) } }
+extend Offset: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { self.call(args) } }
+fun consume<..A, R, F: CallOnce<A, R>>(f: F, a: .{ A }) -> R { f.call_once(a) }
+fun mutate<..A, R, F: CallMut<A, R>>(f: &var F, a: .{ A }) -> R { f.call_mut(a) }
+fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }
+fun weaker<..A, R, F: Call<A, R>>(f: &var F, a: .{ A }) -> R { f.call_mut(a) }
+fun weakest<..A, R, F: Call<A, R>>(f: F, a: .{ A }) -> R { f.call_once(a) }
+fun pass<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { shared(f, a) }
+fun twice<..A, R, F: CallMut<A, R>>(f: &var F, a: .{ A }, b: .{ A }) -> (R, R) { (f.call_mut(a), f.call_mut(b)) }
+struct Nothing {}
+extend Nothing: CallOnce<(), i64> { fun call_once(self, args: ()) -> i64 { 9 } }
+struct Either {}
+extend Either: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { 1 } }
+extend Either: CallOnce<.{ .0: String }, i64> { fun call_once(self, args: .{ .0: String }) -> i64 { 2 } }
+fun main() {
+    let a: i64 := shared(&Offset(amount = 1), .{ .0 = 2 });
+    assert(a == 3);
+    let var offset := Offset(amount = 2);
+    let b: i64 := mutate(&var offset, .{ .0 = 2 });
+    assert(b == 4);
+    let c: i64 := weaker(&var offset, .{ .0 = 3 });
+    assert(c == 5);
+    let pair: (i64, i64) := twice(&var offset, .{ .0 = 1 }, .{ .0 = 2 });
+    assert(pair.0 == 3 && pair.1 == 4);
+    let d: i64 := consume(offset, .{ .0 = 5 });
+    assert(d == 7);
+    let e: i64 := weakest(Offset(amount = 4), .{ .0 = 1 });
+    assert(e == 5);
+    let g: i64 := pass(&Offset(amount = 1), .{ .0 = 1 });
+    assert(g == 2);
+    let h: i64 := consume(Nothing(), ());
+    assert(h == 9);
+    let i: i64 := consume(Either(), .{ .0 = "s" });
+    let j: i64 := consume(Either(), .{ .0 = 1 });
+    assert(i == 2 && j == 1);
+    println("ok");
+}
