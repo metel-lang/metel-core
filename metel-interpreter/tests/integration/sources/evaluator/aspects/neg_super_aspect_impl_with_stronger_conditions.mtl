@@ -1,0 +1,9 @@
+// metel-core#2318: `A` is only implemented for `T: Copy`, so `B` cannot be implemented for every `T`.
+aspect A { fun a(&self) -> i64; }
+aspect B requires A {}
+struct W<T> { t: T }
+extend<T> W<T>: B {}
+extend<T: Copy> W<T>: A { fun a(&self) -> i64 { 1 } }
+struct N {}
+fun f<X: B>(x: &X) -> i64 { x.a() }
+fun main() { f(&W(t = N())); }

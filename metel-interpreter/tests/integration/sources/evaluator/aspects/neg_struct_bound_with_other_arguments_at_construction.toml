@@ -1,0 +1,8 @@
+[options]
+skip = "pending: #2315"
+error = ["T0012"]
+spec = ["spec.declarations.aspects.aspect-bounds-on-function-type-parameters.legality-7"]
+
+[expect]
+status = "typecheck_error"
+code = "T0012"
