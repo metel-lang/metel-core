@@ -102,7 +102,7 @@ Bugs are not planned work, so they are not scheduled into themes.
   theme.
 - **Severity.**
   - `severity:soundness`: accepts a program that breaks a language guarantee (type,
-    ownership, memory safety). Blocks the next release wherever it is found.
+    ownership, memory safety). Blocks the next release wherever it is found, unless deferred (below).
   - `severity:incorrect`: wrong result, crash, internal error, or a spurious rejection.
   - `severity:diagnostic`: wrong or misleading message only; the behaviour is right.
 - **Regressions.** A bug that worked in an earlier tag also carries `regression`, and is
@@ -112,6 +112,11 @@ Bugs are not planned work, so they are not scheduled into themes.
   patch when the fix makes the implementation follow the unchanged spec (Release type, below);
   otherwise to the minor. A soundness bug or a regression introduced since the
   last tag is committed by default. Deferring one moves it back to Backlog, never to a theme.
+- **Deferring a soundness bug.** Until the new compiler pipeline replaces the current one, the
+  language owner may defer a soundness bug that has no small fix. All three must exist: the decision,
+  written in the issue; a limitation record that cites the issue; and a fixture that shows the bug,
+  skipped with `pending: #N`. A soundness bug without all three still blocks. A regression keeps
+  its own rule.
 - **Release type.** A fix can ship in a patch when it makes the implementation follow the
   unchanged spec, including when it changes which programs are accepted (a spurious rejection
   removed, or a program the spec forbids now rejected). A fix that needs a spec change, or where
