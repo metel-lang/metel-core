@@ -1,0 +1,7 @@
+// metel-core#2329: a borrowed field reaches a bounded generic function as the field's type.
+aspect Op { fun op(&self) -> i64; }
+struct S {}
+extend S: Op { fun op(&self) -> i64 { 9 } }
+fun go<T: Op>(t: &T) -> i64 { t.op() }
+struct L { inner: S }
+fun main() { let l := L(inner = S()); assert(go(&l.inner) == 9); println("ok"); }
