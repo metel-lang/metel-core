@@ -793,11 +793,21 @@ fn infer_expr_inner(
             if elems.is_empty() {
                 return Ok(InferType::SizedArray(Box::new(ctx.fresh_var()), 0));
             }
-            let first_ty = infer_expr(&elems[0], ctx, fun_generalizations)?;
-            for elem in &elems[1..] {
-                let ty = infer_expr(elem, ctx, fun_generalizations)?;
-                ctx.add_constraint(ty, first_ty.clone(), span.clone());
+            let mut elem_tys = Vec::with_capacity(elems.len());
+            for elem in elems {
+                elem_tys.push(infer_expr(elem, ctx, fun_generalizations)?);
             }
+            let first_ty = if let Some(shared) = super::join_siblings(ctx, &elem_tys)? {
+                for ty in elem_tys {
+                    ctx.add_expected_constraint(ty, shared.clone(), span.clone());
+                }
+                shared
+            } else {
+                for ty in &elem_tys[1..] {
+                    ctx.add_constraint(ty.clone(), elem_tys[0].clone(), span.clone());
+                }
+                elem_tys.swap_remove(0)
+            };
             // RFC-0053/RFC-0177: an unannotated literal is an owning fixed-size
             // array. It can still coerce to `[T]` at an explicit view-typed use
             // site; keeping the intrinsic length here is what lets later lookup
@@ -1274,9 +1284,17 @@ fn infer_expr_inner(
                     ),
                     _ => then_ty.clone(),
                 };
-                ctx.add_constraint(then_ty, joined.clone(), span.clone());
-                ctx.add_constraint(else_ty, joined.clone(), span.clone());
-                joined
+                let sides = [then_ty.clone(), else_ty.clone()];
+                if let Some(shared) = super::join_siblings(ctx, &sides)? {
+                    for side in sides {
+                        ctx.add_expected_constraint(side, shared.clone(), span.clone());
+                    }
+                    shared
+                } else {
+                    ctx.add_constraint(then_ty, joined.clone(), span.clone());
+                    ctx.add_constraint(else_ty, joined.clone(), span.clone());
+                    joined
+                }
             } else {
                 ctx.add_constraint(then_ty, InferType::unit(), span.clone());
                 InferType::unit()
@@ -1308,6 +1326,16 @@ fn infer_expr_inner(
                     span: target_span,
                 } => {
                     let obj_ty = infer_expr(object, ctx, fun_generalizations)?;
+                    // A reference already known to be shared gets the diagnostic for writing, not a
+                    // unification failure.
+                    let known = ctx.solve()?.apply(&obj_ty);
+                    if matches!(known, InferType::Reference(_)) {
+                        return Err(MetelError::type_error(
+                            TypeErrorCode::T0002,
+                            format!("cannot write through `{known}`; `&var T` required"),
+                            target_span,
+                        ));
+                    }
                     let inner = ctx.fresh_var();
                     ctx.add_constraint(
                         obj_ty,

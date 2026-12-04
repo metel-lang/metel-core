@@ -1,0 +1,8 @@
+// metel-core#2326: accepting this wrote an immutable `let`.
+fun write(x: &var i64) { *x = 5; }
+
+fun main() {
+    let n := 0;
+    let r: &i64 := &n;
+    write(r); // ERROR[T0001]
+}

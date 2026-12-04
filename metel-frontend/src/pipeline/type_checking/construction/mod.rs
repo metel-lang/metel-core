@@ -1298,7 +1298,7 @@ pub(super) fn construct_generic_body(
     let mut subst = Substitution::new();
     for (param_it, arg_ty) in param_infertypes.iter().zip(arg_types.iter()) {
         let arg_it = type_to_infer(arg_ty);
-        if let Ok(s) = type_engine::unify(&subst.apply(param_it), &arg_it) {
+        if let Ok(s) = type_engine::unify_expected_found(&subst.apply(param_it), &arg_it) {
             subst = subst.compose(&s);
         }
     }

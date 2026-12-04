@@ -887,7 +887,8 @@ fn construct_expr_inner(
                 .iter()
                 .map(|e| construct_expr(e, None, ctx))
                 .collect::<Result<_, _>>()?;
-            let elem_ty = typed[0].ty().clone();
+            let elem_tys: Vec<Type> = typed.iter().map(|elem| elem.ty().clone()).collect();
+            let elem_ty = super::patterns::merge_branch_types(&elem_tys, span);
             // RFC-0053/RFC-0177: a literal owns its elements and retains its
             // statically known length. Coercion to `[T]` is inserted only when
             // an enclosing use site explicitly requires the view type.
@@ -1080,10 +1081,13 @@ fn construct_expr_inner(
                     // RFC-0078: prefer whichever branch's type isn't `!` — a
                     // diverging branch (e.g. a `return`-only `then`) must not mask
                     // the other branch's real type; only `!` if both diverge.
-                    let ty = merge_branch_types(&[
-                        block_result_type(&then_branch),
-                        block_result_type(&typed_else),
-                    ]);
+                    let ty = merge_branch_types(
+                        &[
+                            block_result_type(&then_branch),
+                            block_result_type(&typed_else),
+                        ],
+                        span,
+                    );
                     (Some(typed_else), ty)
                 }
                 None => (None, Type::unit()),

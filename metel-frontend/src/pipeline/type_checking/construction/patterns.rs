@@ -3,7 +3,7 @@ use super::{
     Substitution, Type, TypeErrorCode, TypedBlock, TypedDecl, TypedExpr, TypedMatchArm,
     TypedMatchExpr, TypedPattern, TypedStmt, VariantInfo, check_type_does_not_satisfy_bound,
     check_type_satisfies_bounds, construct_block, construct_expr, infer_type_to_type,
-    peel_type_references, type_to_infer, unify,
+    peel_type_references, type_to_infer,
 };
 use crate::identity::symbols::SymbolId;
 
@@ -196,6 +196,7 @@ pub(super) fn construct_match(
                 .iter()
                 .map(|a| block_result_type(&a.body))
                 .collect::<Vec<_>>(),
+            &m.span,
         )
     };
     Ok(TypedExpr::Match(TypedMatchExpr {
@@ -405,7 +406,15 @@ pub(super) fn fun_body_diverges(block: &TypedBlock) -> bool {
 /// if every branch diverges. A diverging branch imposes no constraint of its own
 /// (`! <: T` for all `T`), so it must never be picked over a concretely-typed
 /// sibling regardless of source order.
-pub(super) fn merge_branch_types(types: &[Type]) -> Type {
+///
+/// References of both kinds merge at the shared one (metel-core#2326).
+pub(super) fn merge_branch_types(types: &[Type], span: &Span) -> Type {
+    let infer: Vec<_> = types.iter().map(type_to_infer).collect();
+    if let Some(joined) = crate::pipeline::type_checking::type_engine::shared_reference_join(&infer)
+        && let Ok(joined) = infer_type_to_type(&joined, span)
+    {
+        return joined;
+    }
     types
         .iter()
         .find(|t| **t != Type::Never)
@@ -1091,7 +1100,7 @@ pub(super) fn construct_enum_literal_ty(
         {
             let instantiated = init_subst.apply(&field_entry.ty);
             let actual = type_to_infer(typed_expr.ty());
-            if let Ok(s) = unify(
+            if let Ok(s) = crate::pipeline::type_checking::type_engine::unify_expected_found(
                 &local_subst.apply(&instantiated),
                 &local_subst.apply(&actual),
             ) {

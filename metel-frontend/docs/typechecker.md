@@ -97,6 +97,13 @@ unify(fun(?t0) -> ?t0, fun(Int) -> Int) → ok, bind ?t0 = Int
 unify(?t0, Array(?t0))                 → error, occurs check
 ```
 
+`unify` is directional where one type is usable as another: the type found is on the left and the type
+expected on the right. `&var T` unifies with an expected `&T`, never the reverse, and below an `&var` or a
+function type the two reference types do not substitute at all. Construction instantiates a scheme with the
+expected type on the left, so that its variables are bound from the value, and goes through
+`unify_expected_found` there. Siblings (branches, arms, array elements) that mix the two kinds are joined at
+`&T` first (`shared_reference_join`), and an annotation that writes `&T` is what the binding has.
+
 ### Substitution and Constraints
 
 A **substitution** is a map from type variables to types (`?t0 → Int`, `?t1 → String`). Applying a substitution replaces all variables in a type with their bindings.
