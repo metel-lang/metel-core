@@ -4328,14 +4328,19 @@ pub fn eval_expr(
                 }
                 UnaryOp::Ref => {
                     return match &**operand {
-                        TypedExpr::Ident(name, binding, _, _) => ident_rc(*binding, env, runtime)
-                            .map(|rc| Signal::Value(Value::Reference(rc)))
-                            .ok_or_else(|| {
-                                MetelError::internal_with_code(
-                                    InternalErrorCode::I0003,
-                                    format!("undefined variable `{name}`"),
-                                )
-                            }),
+                        TypedExpr::Ident(_, binding, _, _) => {
+                            if let Some(rc) = ident_rc(*binding, env, runtime) {
+                                return Ok(Signal::Value(Value::Reference(rc)));
+                            }
+                            // A function item has no cell of its own: the reference is to a copy of
+                            // its value, which nothing can change.
+                            Ok(match eval_to_value(operand, env, runtime)? {
+                                ControlFlow::Continue(value) => {
+                                    Signal::Value(Value::Reference(Rc::new(RefCell::new(value))))
+                                }
+                                ControlFlow::Break(signal) => signal,
+                            })
+                        }
                         other if is_lvalue_path_typed(other) => {
                             let (root_name, root_binding, path) =
                                 match build_mut_path(other, env, runtime, span)? {
