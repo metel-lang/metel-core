@@ -67,8 +67,10 @@ gh issue list --label severity:soundness --state open
 gh issue list --label regression --state open
 ```
 
-An open `severity:soundness` bug blocks the release wherever it is milestoned. An open
-`regression` introduced since the last tag blocks it unless the user explicitly defers it.
+An open `severity:soundness` bug blocks the release wherever it is milestoned, unless it was
+deferred with a decision, a limitation record and a `pending:` fixture (`ROADMAP.md` § Bugs);
+check all three. An open `regression` introduced since the last tag blocks it unless the user
+explicitly defers it.
 Confirm closed issues had their acceptance criteria satisfied; a closed box is not proof.
 
 ## Step 1b — Integration session

@@ -61,7 +61,7 @@ Then report two classes of blocker at the top of the Step 4 output:
 **Class 1 — Not yet integrated (`2-accepted` or below).** Implementation work does not
 start below `3-integrated`: the spec has not been updated and the worked examples have not
 been checked against everything else already integrated. Any issue implementing such an
-RFC is blocked on integrating it first.
+RFC is blocked on integrating it first. A prototype that stays unmerged is not blocked.
 
 **Class 2 — Integrated but untracked.** An RFC at `3-integrated` or beyond whose
 `impl_status`/`impl_tracking` frontmatter is missing, stale, or points at a closed issue.
