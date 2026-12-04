@@ -989,7 +989,7 @@ to the instantiation that fixes them.
 The callable aspects (`CallOnce`, `CallMut`, `Call`) are declarations in `stdlib/core.mtl` with builtin
 identities. A written function type has no impl of them: `type_engine/callable.rs` answers both whether it has one
 (`infer_type_satisfies_aspect`) and at which arguments (`instance_supply`) from its qualifiers, parameters and
-result. Their methods are called through a bound; inference rejects them on a written function type directly, and
+result. Their methods are called through a bound; inference does not yet resolve them on a written function type directly (metel-core#2333), and
 construction accepts them there only so that a generic body can be rebuilt at run time. A blanket impl conditional on
 a callable aspect does not apply to a function type.
 
