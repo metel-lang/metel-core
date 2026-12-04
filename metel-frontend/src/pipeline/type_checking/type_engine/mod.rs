@@ -801,7 +801,40 @@ pub(in crate::pipeline::type_checking) fn unify_expected_found(
     expected: &InferType,
     found: &InferType,
 ) -> Result<Substitution, MetelError> {
-    unify(expected, &share_where_expected(expected, found))
+    let expected = accept_shared_parameters(found, expected);
+    unify(&expected, &share_where_expected(&expected, found))
+}
+
+/// `expected`, with a function parameter's `&var` rewritten to `&` where the function found takes `&`: a
+/// caller that passes an exclusive reference can call a function that only reads (metel-core#2326). Only
+/// for the parameters of the function type itself. `unify` stays strict, so this applies where the direction
+/// is known.
+fn accept_shared_parameters(found: &InferType, expected: &InferType) -> InferType {
+    match (found, expected) {
+        (InferType::Reference(found), InferType::Reference(expected)) => {
+            InferType::Reference(Box::new(accept_shared_parameters(found, expected)))
+        }
+        (
+            InferType::Fun(found_params, ..),
+            InferType::Fun(params, ret, call, use_multiplicity, mutation),
+        ) if found_params.len() == params.len() => InferType::Fun(
+            found_params
+                .iter()
+                .zip(params)
+                .map(|(found, expected)| match (found, expected) {
+                    (InferType::Reference(_), InferType::MutReference(referent)) => {
+                        InferType::Reference(referent.clone())
+                    }
+                    _ => expected.clone(),
+                })
+                .collect(),
+            ret.clone(),
+            *call,
+            *use_multiplicity,
+            *mutation,
+        ),
+        _ => expected.clone(),
+    }
 }
 
 /// `found`, with each `&var` that sits where `expected` has `&` rewritten to `&`. Not below a function type
@@ -867,7 +900,52 @@ pub(in crate::pipeline::type_checking) fn shared_reference_join(
         .iter()
         .filter(|ty| !matches!(ty, InferType::Never))
         .collect();
-    join_shared(&types)
+    join_exclusive_parameters(&types).or_else(|| join_shared(&types))
+}
+
+/// The same join for sibling function values whose parameters take references of both kinds. A parameter
+/// is the other way round: the joined function takes `&var`, which a function taking `&` accepts.
+fn join_exclusive_parameters(types: &[&InferType]) -> Option<InferType> {
+    let functions: Vec<&Vec<InferType>> = types
+        .iter()
+        .map(|ty| match ty {
+            InferType::Fun(params, ..) => Some(params),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let InferType::Fun(params, ret, call, use_multiplicity, mutation) = *types.first()? else {
+        return None;
+    };
+    if functions.iter().any(|other| other.len() != params.len()) {
+        return None;
+    }
+    let mut changed = false;
+    let joined = params
+        .iter()
+        .enumerate()
+        .map(|(i, own)| {
+            let shared = functions
+                .iter()
+                .any(|f| matches!(f[i], InferType::Reference(_)));
+            let exclusive = functions.iter().find_map(|f| match &f[i] {
+                InferType::MutReference(referent) => Some(referent),
+                _ => None,
+            });
+            match exclusive {
+                Some(referent)
+                    if shared
+                        && functions.iter().all(|f| {
+                            matches!(f[i], InferType::Reference(_) | InferType::MutReference(_))
+                        }) =>
+                {
+                    changed = true;
+                    InferType::MutReference(referent.clone())
+                }
+                _ => own.clone(),
+            }
+        })
+        .collect();
+    changed.then(|| InferType::Fun(joined, ret.clone(), *call, *use_multiplicity, *mutation))
 }
 
 fn join_shared(types: &[&InferType]) -> Option<InferType> {
@@ -2055,6 +2133,11 @@ fn apply_constraint_with_coercion(
 ) -> Result<(), MetelError> {
     let lhs = registry.resolve_row_views(module, &subst.apply(&constraint.lhs));
     let rhs = registry.resolve_row_views(module, &subst.apply(&constraint.rhs));
+    let rhs = if constraint.found_then_expected {
+        accept_shared_parameters(&lhs, &rhs)
+    } else {
+        rhs
+    };
     let is_anonymous_row = |var| is_anonymous_row_var(anonymous_row_vars, subst, var);
     let erasure = if constraint.found_then_expected {
         unify_dyn_boundary(&lhs, &rhs)

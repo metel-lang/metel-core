@@ -101,7 +101,10 @@ unify(?t0, Array(?t0))                 → error, occurs check
 expected on the right. `&var T` unifies with an expected `&T`, never the reverse, and below an `&var` or a
 function type the two reference types do not substitute at all. Construction instantiates a scheme with the
 expected type on the left, so that its variables are bound from the value, and goes through
-`unify_expected_found` there. Siblings (branches, arms, array elements) that mix the two kinds are joined at
+`unify_expected_found` there. One relaxation
+runs the other way: where a constraint's direction is known, a function taking `&T` is accepted for a
+parameter written `&var T` (`accept_shared_parameters`). It is not part of `unify` itself, whose callers
+do not all keep the order. Siblings (branches, arms, array elements) that mix the two kinds are joined at
 `&T` first (`shared_reference_join`), and an annotation that writes `&T` is what the binding has.
 
 ### Substitution and Constraints
