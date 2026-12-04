@@ -1,0 +1,6 @@
+// metel-core#2327: `L<F>` is callable with the arguments of `F`, so a `String` does not fit.
+struct L<F> { f: F }
+extend<..A, R, F: Call<A, R>> L<F>: CallOnce<A, R> { fun call_once(self, args: .{ A }) -> R { self.f.call(args) } }
+fun bad<..A, R, F: CallOnce<A, R>>(f: F, a: .{ A }) -> i64 { f.call_once(a); 1 }
+fun inc(x: i64) -> i64 { x + 1 }
+fun main() { let g := inc; bad(L(f = g), .{ .0 = "s" }); }

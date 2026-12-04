@@ -1,0 +1,7 @@
+// metel-core#2315: `F: Op<i64>` does not give the `F: Op<String>` that `g` needs.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+struct S {}
+extend S: Op<i64> { fun op(&self, a: i64) -> i64 { a + 1 } }
+fun g<F: Op<String>>(x: &F) -> i64 { x.op("a") }
+fun f<F: Op<i64>>(x: &F) -> i64 { g(x) }
+fun main() { f(&S()); }
