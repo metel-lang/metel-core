@@ -1,0 +1,9 @@
+// metel-core#2327: bounds that share an argument nothing else determines have to agree on it.
+aspect Give<R> { fun give(&self) -> R; }
+struct S {}
+extend S: Give<i64> { fun give(&self) -> i64 { 1 } }
+aspect Take<R> { fun take(&self, r: R) -> i64; }
+struct T {}
+extend T: Take<String> { fun take(&self, r: String) -> i64 { 1 } }
+fun pipe<R, F: Give<R>, G: Take<R>>(f: &F, g: &G) -> i64 { g.take(f.give()) }
+fun main() { pipe(&S(), &T()); }

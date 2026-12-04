@@ -1,7 +1,7 @@
 //! The callable aspects the written function types implement (RFC-0161 section 3).
 
-use super::{GenericBound, InferType, SymbolId, TypeDefinitionRegistry};
-use crate::data::types::{CallMultiplicity, CallMutation};
+use super::{GenericBound, InferType, SymbolId, TypeDefinitionRegistry, type_to_infer};
+use crate::data::types::{CallMultiplicity, CallMutation, Type};
 use crate::identity::symbols::Builtin;
 use crate::identity::symbols::is_callable_aspect;
 
@@ -68,6 +68,26 @@ impl TypeDefinitionRegistry {
                     self.resolve_type_id(module, aspect)
                         .is_some_and(is_callable_aspect)
                 })
+    }
+
+    /// The arguments of the instance of `aspect` a function type implements.
+    pub(in crate::pipeline::type_checking) fn function_aspect_instance(
+        &self,
+        current_module: &[String],
+        concrete: &Type,
+        aspect: &str,
+    ) -> Option<Vec<Type>> {
+        let id = self.resolve_type_id(current_module, aspect)?;
+        let Type::Fun(params, ret, ..) = concrete else {
+            return None;
+        };
+        function_instance(&type_to_infer(concrete), id)?;
+        let row = params
+            .iter()
+            .enumerate()
+            .map(|(position, param)| (position.to_string(), param.clone()))
+            .collect();
+        Some(vec![Type::Record(row), ret.as_ref().clone()])
     }
 
     pub(super) fn function_type_is_callable(
