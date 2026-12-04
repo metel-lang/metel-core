@@ -1,0 +1,3 @@
+// metel-core#2136: a `once` function value passed by value to a `CallOnce` bound is moved.
+fun consume<F: CallOnce<(), String>>(f: F) -> String { f.call_once(()) }
+fun main() { let s := "x"; let g := [s] once || { s }; let a: String := consume(g); let b := g(); }

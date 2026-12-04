@@ -1,0 +1,6 @@
+// metel-core#2136: a `var` function value is not callable through shared access.
+fun consume<..A, R, F: CallOnce<A, R>>(f: F, a: .{ A }) -> R { f.call_once(a) }
+fun mutate<..A, R, F: CallMut<A, R>>(f: &var F, a: .{ A }) -> R { f.call_mut(a) }
+fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }
+fun inc(x: i64) -> i64 { x + 1 }
+fun main() { var n := 0; let g := var || { n = n + 1; n }; let r: i64 := shared(&g, ()); }

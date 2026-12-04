@@ -248,6 +248,9 @@ builtins! {
     Display, "Display", Aspect;
     Iterable, "Iterable", Aspect;
     From, "From", Aspect;
+    CallOnce, "CallOnce", Aspect;
+    CallMut, "CallMut", Aspect;
+    Call, "Call", Aspect;
 }
 
 impl Builtin {
@@ -289,6 +292,25 @@ pub const SYM_TYPE_RANGE_INCLUSIVE: SymbolId = Builtin::RangeInclusive.id();
 pub const SYM_ASPECT_DISPLAY: SymbolId = Builtin::Display.id();
 pub const SYM_ASPECT_ITERABLE: SymbolId = Builtin::Iterable.id();
 pub const SYM_ASPECT_FROM: SymbolId = Builtin::From.id();
+
+/// The callable aspect that declares `method` (RFC-0161 section 1).
+#[must_use]
+pub fn callable_aspect_of_method(method: &str) -> Option<SymbolId> {
+    match method {
+        "call_once" => Some(Builtin::CallOnce.id()),
+        "call_mut" => Some(Builtin::CallMut.id()),
+        "call" => Some(Builtin::Call.id()),
+        _ => None,
+    }
+}
+
+/// Whether `aspect` is one of the callable aspects, which the written function types implement.
+#[must_use]
+pub fn is_callable_aspect(aspect: SymbolId) -> bool {
+    [Builtin::CallOnce, Builtin::CallMut, Builtin::Call]
+        .iter()
+        .any(|builtin| builtin.id() == aspect)
+}
 
 /// The well-known id of the builtin named `name` of `kind`, if there is one.
 #[must_use]
@@ -532,10 +554,10 @@ mod architecture_evidence_tests {
                 "duplicate builtin name {name}"
             );
         }
-        assert_eq!(Builtin::ALL.len(), 21);
+        assert_eq!(Builtin::ALL.len(), 24);
         let kinds = |k| Builtin::ALL.iter().filter(|b| b.kind() == k).count();
         assert_eq!(kinds(BuiltinKind::Type), 18);
-        assert_eq!(kinds(BuiltinKind::Aspect), 3);
+        assert_eq!(kinds(BuiltinKind::Aspect), 6);
     }
 
     #[test]

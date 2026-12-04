@@ -13,8 +13,9 @@ use crate::pipeline::type_checking::type_engine::TypeDefinitionRegistry;
 /// function's `TypeScheme` and build the `Substitution` for `ConstructCtx`.
 ///
 /// Limitations:
-/// - Closures: the concrete function type is not stored in the runtime callable, so
-///   `Fun([], Box::new(Unit))` is returned as a placeholder.
+/// - A function value carries the signature of the expression that last read it
+///   (`with_signature`); one that was never read that way, such as a host function, yields
+///   `Fun([], Box::new(Unit))` as a placeholder.
 ///
 /// Generic structs/enums (issue #267): the runtime value itself carries no type
 /// argument info (`Wrapper { value: 5 }`'s only intrinsic type tag is bare
@@ -86,6 +87,7 @@ pub(super) fn value_to_type(value: &Value, registry: &TypeDefinitionRegistry, sp
             super::RuntimeCallable::Closure(rc) => rc
                 .fun_type
                 .clone()
+                .or_else(|| rc.read_signature.clone())
                 .unwrap_or_else(|| default_fun_type(vec![], Type::unit())),
             super::RuntimeCallable::Intrinsic { .. } => default_fun_type(vec![], Type::unit()),
         },

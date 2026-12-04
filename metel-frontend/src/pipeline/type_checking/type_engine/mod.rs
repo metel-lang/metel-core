@@ -22,6 +22,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
+mod callable;
 mod erasure;
 pub(in crate::pipeline::type_checking) use erasure::InstanceSupply;
 mod ownership_rules;
@@ -5750,13 +5751,15 @@ impl TypeDefinitionRegistry {
                 return false;
             }
             for (pos_bounds, neg_bounds) in entries {
-                if self.check_conditional_entry(
-                    current_module,
-                    std::slice::from_ref(ty),
-                    pos_bounds,
-                    neg_bounds,
-                    assumptions,
-                ) {
+                if !self.blanket_misses_function(current_module, ty, pos_bounds)
+                    && self.check_conditional_entry(
+                        current_module,
+                        std::slice::from_ref(ty),
+                        pos_bounds,
+                        neg_bounds,
+                        assumptions,
+                    )
+                {
                     return true;
                 }
             }
@@ -5956,9 +5959,11 @@ impl TypeDefinitionRegistry {
                 false
             }
             // `Var` is answered by the assumption lookup above and cannot
-            // reach here; `Never` and `Fun` implement nothing, matching what
-            // the pre-`InferType` version returned for them.
+            // reach here; `Never` implements nothing.
             InferType::Fun(_, _, _, use_multiplicity, call_mutation) => {
+                if self.function_type_is_callable(current_module, ty, aspect_name) {
+                    return true;
+                }
                 // A `Copy` closure is `Clone`: the clone is the copy (RFC-0206 section 2).
                 if is_copy || aspect_name == "Clone" {
                     *use_multiplicity == UseMultiplicity::Copy

@@ -1232,6 +1232,9 @@ pub struct ClosureValue {
     /// The concrete function type of this closure, if known. Used by `value_to_type` to
     /// recover the closure's parameter/return types when it is passed as a generic argument.
     pub fun_type: Option<crate::data::types::Type>,
+    /// For a value without a `fun_type`, such as a named function: the signature of the expression
+    /// that last read it. Only run-time typing uses it; how the value is copied does not depend on it.
+    pub read_signature: Option<crate::data::types::Type>,
 }
 
 /// Deep-clone a value so that arrays get independent copies.
@@ -1270,6 +1273,7 @@ fn deep_clone_value(v: Value) -> Value {
                 generic_method_scheme: closure.generic_method_scheme.clone(),
                 scheme_id: None,
                 fun_type: closure.fun_type.clone(),
+                read_signature: closure.read_signature.clone(),
             })))
         }
         Value::Array(rc) => {
@@ -1766,6 +1770,7 @@ fn structural_method_callable(
         generic_method_scheme: generic_method_scheme(method, env),
         scheme_id: None,
         fun_type: None,
+        read_signature: None,
     }))
 }
 
@@ -2506,6 +2511,7 @@ pub(crate) fn register_impl_block(
                         generic_method_scheme: None,
                         scheme_id: None,
                         fun_type: None,
+                        read_signature: None,
                     })),
                     FunBody::Generic(b) => RuntimeCallable::Closure(Rc::new(ClosureValue {
                         name: Some(method.name.clone()),
@@ -2522,6 +2528,7 @@ pub(crate) fn register_impl_block(
                         generic_method_scheme: generic_method_scheme(method, env),
                         scheme_id: None,
                         fun_type: None,
+                        read_signature: None,
                     })),
                 };
                 let runtime_method = runtime_method_from_decl(
@@ -2612,6 +2619,7 @@ pub(crate) fn register_impl_block(
                         generic_method_scheme: None,
                         scheme_id: None,
                         fun_type: None,
+                        read_signature: None,
                     })),
                     FunBody::Generic(b) => RuntimeCallable::Closure(Rc::new(ClosureValue {
                         name: Some(method.name.clone()),
@@ -2628,6 +2636,7 @@ pub(crate) fn register_impl_block(
                         generic_method_scheme: generic_method_scheme(method, env),
                         scheme_id: None,
                         fun_type: None,
+                        read_signature: None,
                     })),
                 };
                 let runtime_method = runtime_method_from_decl(
@@ -2768,6 +2777,7 @@ fn run_passes(
                         .map(BindingId::Global)
                         .or(f.local_id.map(BindingId::Local)),
                     fun_type: None,
+                    read_signature: None,
                 })));
                 if let Some(id) = f.symbol_id.or(f.def_id) {
                     runtime.register_symbol_value(id, value);
@@ -2957,6 +2967,7 @@ fn build_and_set_nested_fun(
             .map(BindingId::Global)
             .or(f.local_id.map(BindingId::Local)),
         fun_type: None,
+        read_signature: None,
     })));
     // `f.local_id` is the same id `hoist_nested_funs` filed the placeholder
     // under (metel-core#1052b). No name-map fallback remains for a `None`
@@ -3672,6 +3683,19 @@ fn eval_method_call_expr(
     let receiver_target_type_args = receiver_type_arguments(&static_receiver_ty, impl_site);
     let erased = erased_receiver(&recv_val, span)?;
     let recv_type_view = deref_value(&recv_val, span)?.unwrap_or_else(|| recv_val.clone());
+    if let MethodDispatch::Aspect { aspect_id } = dispatch
+        && crate::identity::symbols::is_callable_aspect(*aspect_id)
+        && matches!(recv_type_view, Value::Callable(_))
+    {
+        return call_function_value(
+            recv_type_view,
+            &arg_vals,
+            &static_arg_tys,
+            expected_ret,
+            span,
+            runtime,
+        );
+    }
     let method_entry = if let Some(Value::DynAspect { methods, .. }) = &erased {
         match dispatch {
             MethodDispatch::Aspect { aspect_id } => {
@@ -3889,6 +3913,64 @@ fn eval_method_call_expr(
     }
 }
 
+/// A callable aspect's method on a function value: the one argument is the row of the function's
+/// parameters (RFC-0161 section 3), and the call is the ordinary call of that value.
+fn call_function_value(
+    function: Value,
+    arguments: &[Value],
+    static_arg_tys: &[crate::data::types::Type],
+    expected_ret: &crate::data::types::Type,
+    span: &Span,
+    runtime: &RuntimeRegistry,
+) -> Result<Signal, MetelError> {
+    let ([Value::Record { fields, .. }], [crate::data::types::Type::Record(row)]) =
+        (arguments, static_arg_tys)
+    else {
+        return Err(MetelError::internal_with_code(
+            InternalErrorCode::I0007,
+            "call: the argument of a callable aspect method is not a row",
+        ));
+    };
+    let mut parameters = Vec::with_capacity(row.len());
+    let mut types = Vec::with_capacity(row.len());
+    for (label, ty) in row {
+        let value = fields.get(label.as_str()).ok_or_else(|| {
+            MetelError::internal_with_code(
+                InternalErrorCode::I0007,
+                format!("call: the argument row has no position `{label}`"),
+            )
+        })?;
+        parameters.push(value.clone());
+        types.push(ty.clone());
+    }
+    call::call_function(
+        function,
+        &parameters,
+        Some(&types),
+        Some(expected_ret),
+        span,
+        runtime,
+    )
+}
+
+/// Give a function value the signature of the expression that reads it. A named function, or an
+/// instantiation of a generic one, carries none of its own, and a generic body rebuilt at run time
+/// reads the types of its arguments from their values.
+fn with_signature(value: Value, ty: &crate::data::types::Type) -> Value {
+    match value {
+        Value::Callable(RuntimeCallable::Closure(closure))
+            if closure.fun_type.is_none()
+                && closure.read_signature.as_ref() != Some(ty)
+                && matches!(ty, crate::data::types::Type::Fun(..)) =>
+        {
+            let mut closure = (*closure).clone();
+            closure.read_signature = Some(ty.clone());
+            Value::Callable(RuntimeCallable::Closure(Rc::new(closure)))
+        }
+        other => other,
+    }
+}
+
 /// Resolve a static-method callee's value directly by identity, without the
 /// `eval_to_value`/`eval_expr` round trip through the generic `Path` arm
 /// (metel-core#1107). `callee`'s own `Path` node already carries the owning
@@ -4052,7 +4134,7 @@ pub fn eval_expr(
             Ok(Signal::Value(val))
         }
 
-        TypedExpr::Ident(name, binding, _, _span) => {
+        TypedExpr::Ident(name, binding, ty, _span) => {
             // Resolve by frozen identity first (metel-core#1052b): a lexical
             // local through the id-indexed frame, a global through the
             // `SymbolId` value registry. `std_core_lookup` remains the
@@ -4062,7 +4144,7 @@ pub fn eval_expr(
             match binding {
                 Some(crate::identity::BindingId::Local(id)) => {
                     if let Some(val) = env.get_local(*id) {
-                        return Ok(Signal::Value(val));
+                        return Ok(Signal::Value(with_signature(val, ty)));
                     }
                 }
                 Some(crate::identity::BindingId::Global(sym)) => {
@@ -4073,7 +4155,7 @@ pub fn eval_expr(
                         return Ok(Signal::Value(cell.borrow().clone()));
                     }
                     if let Some(val) = runtime.get_symbol_value(*sym).cloned() {
-                        return Ok(Signal::Value(val));
+                        return Ok(Signal::Value(with_signature(val, ty)));
                     }
                 }
                 None => {}
@@ -4795,6 +4877,7 @@ pub fn eval_expr(
                     generic_method_scheme: None,
                     scheme_id: None,
                     fun_type: Some(ty.clone()),
+                    read_signature: None,
                 }),
             ))))
         }
@@ -4829,6 +4912,7 @@ pub fn eval_expr(
                     generic_method_scheme: None,
                     scheme_id: *scheme_id,
                     fun_type: None,
+                    read_signature: None,
                 }),
             ))))
         }

@@ -1384,7 +1384,8 @@ fn a_conditional_wrapper_implements_the_callable_aspects() {
          extend<..A, R, F> Logged<F>: CallMut<A, R> where F: CallMut<A, R> { fun call_mut(&var self, args: .{ A }) -> R { self.inner.call_mut(args) } }\n\
          extend<..A, R, F> Logged<F>: Call<A, R> where F: Call<A, R> { fun call(&self, args: .{ A }) -> R { self.inner.call(args) } }\n\
          fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }\n\
-         fun main() { let a := Offset(); let b := Logged(inner = a); let c := Logged(inner = b); let r: i64 := shared(&c, .{ .0 = 2 }); }\n",
+         fun inc(x: i64) -> i64 { x }\n\
+         fun main() { let a := Offset(); let b := Logged(inner = a); let c := Logged(inner = b); let r: i64 := shared(&c, .{ .0 = 2 }); let f := Logged(inner = inc); let s: i64 := shared(&f, .{ .0 = 2 }); }\n",
     );
 }
 

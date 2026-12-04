@@ -1,0 +1,6 @@
+// metel-core#2136: a `once` function value is only `CallOnce`.
+fun consume<..A, R, F: CallOnce<A, R>>(f: F, a: .{ A }) -> R { f.call_once(a) }
+fun mutate<..A, R, F: CallMut<A, R>>(f: &var F, a: .{ A }) -> R { f.call_mut(a) }
+fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }
+fun inc(x: i64) -> i64 { x + 1 }
+fun main() { let s := "x"; var g := [s] once || { s }; let r: String := mutate(&var g, ()); }

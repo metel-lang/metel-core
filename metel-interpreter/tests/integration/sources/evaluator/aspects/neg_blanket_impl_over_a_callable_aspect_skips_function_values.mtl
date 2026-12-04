@@ -1,0 +1,6 @@
+// metel-core#2331: nothing dispatches a blanket implementation's methods on a function value yet.
+aspect Z { fun z(&self) -> i64 { 1 } }
+extend<T: Call<(i64,), i64>> T: Z {}
+fun inc(x: i64) -> i64 { x + 1 }
+fun f<R: Z>(r: &R) -> i64 { r.z() }
+fun main() { f(&inc); }
