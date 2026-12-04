@@ -1290,12 +1290,13 @@ pub(super) fn construct_generic_body(
     // This handles cases where generic type parameters can't be recovered from runtime
     // values (e.g. `Named("MyResult", [])` vs `Named("MyResult", [T, E])`).
     let mut subst = Substitution::new();
-    for (param_it, arg_ty) in param_infertypes.iter().zip(arg_types.iter()) {
-        let arg_it = type_to_infer(arg_ty);
-        if let Ok(s) = type_engine::unify_expected_found(&subst.apply(param_it), &arg_it) {
-            subst = subst.compose(&s);
-        }
-    }
+    let values = arg_types.iter().map(type_to_infer);
+    type_engine::bind_expected_found(
+        &mut subst,
+        param_infertypes.iter().zip(values),
+        &type_ctx.registry,
+        &type_ctx.current_module,
+    );
 
     // metel-core#716: a type parameter that appears only in the return position (no
     // argument mentions it — `fun make<V>() -> V[]`, `List::new<T>() -> List<T>`) gets

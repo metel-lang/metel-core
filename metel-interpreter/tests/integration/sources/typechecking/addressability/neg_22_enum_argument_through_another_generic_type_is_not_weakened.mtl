@@ -1,0 +1,10 @@
+struct Holder<T> { f: fun(T): () }
+
+fun write(x: &var i64) { *x = 5; }
+
+enum Wrapped<T> { Some { holder: Holder<T> }, Empty, }
+
+fun main() {
+    let a: Wrapped<&var i64> := Wrapped::Some(Holder(f = write));
+    let b: Wrapped<&i64> := a; // ERROR[T0001]
+}
