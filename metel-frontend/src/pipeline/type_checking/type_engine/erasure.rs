@@ -1,10 +1,12 @@
 //! Impl selection and interface construction for aspect objects.
 
+use super::callable::function_instance;
 use super::{
     AspectAssumptions, AspectEntry, AspectMethod, AspectTypeArguments, GenericBound, InferType,
     Span, Substitution, SymbolId, Type, TypeDefinitionRegistry, TypeVar, TypeVarGenerator,
     contains_type_var, dyn_heads_match, nested_fun_axes_match_at, type_to_infer, unify,
 };
+use crate::identity::symbols::is_callable_aspect;
 
 /// How deep a chain of conditional impls is followed before it is left undecided.
 const CONDITION_DEPTH: usize = 16;
@@ -46,6 +48,25 @@ pub(super) struct ErasedImpl {
 fn matches_exactly(substitution: &Substitution, pattern: &InferType, actual: &InferType) -> bool {
     let resolved = substitution.apply(pattern);
     resolved == *actual && nested_fun_axes_match_at(&resolved, actual, 1)
+}
+
+/// A function type has one instance of each callable aspect it implements, and no impl to find it in.
+fn function_supply(
+    source: &InferType,
+    aspect: SymbolId,
+    arguments: &[InferType],
+) -> InstanceSupply {
+    let supplied = function_instance(source, aspect).is_some_and(|instance| {
+        instance.len() == arguments.len()
+            && instance.iter().zip(arguments).all(|(given, wanted)| {
+                given == wanted && nested_fun_axes_match_at(given, wanted, 1)
+            })
+    });
+    if supplied {
+        InstanceSupply::Supplied
+    } else {
+        InstanceSupply::Refused
+    }
 }
 
 impl ErasedImpl {
@@ -238,6 +259,9 @@ impl TypeDefinitionRegistry {
         arguments: &[InferType],
         depth: usize,
     ) -> InstanceSupply {
+        if matches!(source, InferType::Fun(..)) && is_callable_aspect(aspect_id) {
+            return function_supply(source, aspect_id, arguments);
+        }
         let mut found = InstanceSupply::Untracked;
         let mut undecided = false;
         for candidate in self.erased_impls.get(&aspect_id).into_iter().flatten() {
@@ -265,6 +289,11 @@ impl TypeDefinitionRegistry {
         let Some(mut substitution) = candidate.target_match(source) else {
             return HeaderMatch::OtherType;
         };
+        if matches!(candidate.target, InferType::Var(_))
+            && self.blanket_misses_function(&candidate.module, source, &candidate.positive)
+        {
+            return HeaderMatch::OtherType;
+        }
         if arguments.len() != candidate.arguments.len() {
             return HeaderMatch::Refuses;
         }

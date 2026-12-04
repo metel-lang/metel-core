@@ -1665,6 +1665,34 @@ fn construct_expr_inner(
                 });
             }
 
+            // A callable aspect's method on a function value (RFC-0161 section 3). Source programs reach
+            // this only when a generic body is rebuilt at run time with a function type for its bounded
+            // parameter; the definition was checked against the bound.
+            if let Type::Fun(params, ret, ..) = peel_type_references(typed_receiver.ty())
+                && let Some(aspect_id) = crate::identity::symbols::callable_aspect_of_method(method)
+                && let [argument] = args.as_slice()
+            {
+                let row = Type::Record(
+                    params
+                        .iter()
+                        .enumerate()
+                        .map(|(position, param)| (position.to_string(), param.clone()))
+                        .collect(),
+                );
+                let ty = ret.as_ref().clone();
+                let argument = construct_expr(argument, Some(&row), ctx)?;
+                return Ok(TypedExpr::MethodCall {
+                    order,
+                    receiver: Box::new(typed_receiver),
+                    method: method.clone(),
+                    args: vec![argument],
+                    ty,
+                    impl_site: None,
+                    dispatch: MethodDispatch::Aspect { aspect_id },
+                    span: span.clone(),
+                });
+            }
+
             // The `Clone` the compiler provides for a kind with no impl to write it in (RFC-0206 section
             // 2): the unit type, a tuple of `Clone` parts, a `Copy` closure. The runtime performs the copy.
             if method == "clone"

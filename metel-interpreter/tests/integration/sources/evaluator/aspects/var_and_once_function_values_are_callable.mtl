@@ -1,0 +1,25 @@
+// metel-core#2136: a `var` function value keeps its state through `call_mut`, and a `once` one is called by value.
+fun consume<..A, R, F: CallOnce<A, R>>(f: F, a: .{ A }) -> R { f.call_once(a) }
+fun mutate<..A, R, F: CallMut<A, R>>(f: &var F, a: .{ A }) -> R { f.call_mut(a) }
+fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }
+fun inc(x: i64) -> i64 { x + 1 }
+fun twice<F: CallMut<(), i64>>(f: F) -> i64 {
+    var g := f;
+    let first: i64 := g.call_mut(());
+    let second: i64 := g.call_mut(());
+    first * 10 + second
+}
+fun main() {
+    var count := 0;
+    var counter := var || { count = count + 1; count };
+    let a: i64 := mutate(&var counter, ());
+    let b: i64 := mutate(&var counter, ());
+    assert(a == 1 && b == 2 && counter() == 3);
+    assert(twice(counter) == 45);
+    assert(counter() == 4);
+    let text := "x";
+    let taken := [text] once || { text };
+    let out: String := consume(taken, ());
+    assert(out == "x");
+    println("ok");
+}
