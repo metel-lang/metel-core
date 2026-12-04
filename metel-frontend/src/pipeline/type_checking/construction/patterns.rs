@@ -1103,6 +1103,8 @@ pub(super) fn construct_enum_literal_ty(
             if let Ok(s) = crate::pipeline::type_checking::type_engine::unify_expected_found(
                 &local_subst.apply(&instantiated),
                 &local_subst.apply(&actual),
+                ctx.registry,
+                ctx.current_module,
             ) {
                 local_subst = local_subst.compose(&s);
             }

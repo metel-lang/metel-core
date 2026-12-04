@@ -24,6 +24,7 @@ use std::time::Instant;
 
 mod callable;
 mod erasure;
+mod variance;
 pub(in crate::pipeline::type_checking) use erasure::InstanceSupply;
 mod ownership_rules;
 
@@ -800,9 +801,29 @@ fn unify_seq(
 pub(in crate::pipeline::type_checking) fn unify_expected_found(
     expected: &InferType,
     found: &InferType,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
 ) -> Result<Substitution, MetelError> {
     let expected = accept_shared_parameters(found, expected);
-    unify(&expected, &share_where_expected(&expected, found))
+    let found = share_where_expected(&expected, found, registry, current_module);
+    unify(&expected, &found)
+}
+
+/// Bind `subst` from values found where each expected type is declared, skipping a pair that does not unify:
+/// for the callers that only recover type arguments from values already checked.
+pub(in crate::pipeline::type_checking) fn bind_expected_found<'a>(
+    subst: &mut Substitution,
+    pairs: impl Iterator<Item = (&'a InferType, InferType)>,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) {
+    for (expected, found) in pairs {
+        if let Ok(s) =
+            unify_expected_found(&subst.apply(expected), &found, registry, current_module)
+        {
+            *subst = subst.compose(&s);
+        }
+    }
 }
 
 /// `expected`, with a function parameter's `&var` rewritten to `&` where the function found takes `&`: a
@@ -838,20 +859,42 @@ fn accept_shared_parameters(found: &InferType, expected: &InferType) -> InferTyp
 }
 
 /// `found`, with each `&var` that sits where `expected` has `&` rewritten to `&`. Not below a function type
-/// or an `&var`, where a reference keeps its kind.
-fn share_where_expected(expected: &InferType, found: &InferType) -> InferType {
-    let boxed = |e: &InferType, f: &InferType| Box::new(share_where_expected(e, f));
+/// or an `&var`, where a reference keeps its kind, and in a type argument only where the type holds that
+/// parameter by value (metel-core#2337). `unify` does none of this under a nominal type itself.
+fn share_where_expected(
+    expected: &InferType,
+    found: &InferType,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> InferType {
+    let share = |e: &InferType, f: &InferType| share_where_expected(e, f, registry, current_module);
+    let boxed = |e: &InferType, f: &InferType| Box::new(share(e, f));
     match (expected, found) {
         (InferType::Reference(e), InferType::MutReference(f) | InferType::Reference(f)) => {
             InferType::Reference(boxed(e, f))
+        }
+        (InferType::Concrete(e @ Type::Named(..)), InferType::Named(..)) => {
+            share(&type_to_infer(e), found)
+        }
+        (InferType::Named(..), InferType::Concrete(f @ Type::Named(..))) => {
+            share(expected, &type_to_infer(f))
         }
         (InferType::Named(_, e, _), InferType::Named(name, f, id)) => InferType::Named(
             name.clone(),
             f.iter()
                 .enumerate()
                 .map(|(i, f)| {
-                    e.get(i)
-                        .map_or_else(|| f.clone(), |e| share_where_expected(e, f))
+                    let Some(shared) = e.get(i).map(|e| share(e, f)) else {
+                        return f.clone();
+                    };
+                    // The definition is read only where weakening would change something.
+                    if shared != *f
+                        && registry.type_argument_is_covariant(current_module, name, id, i)
+                    {
+                        shared
+                    } else {
+                        f.clone()
+                    }
                 })
                 .collect(),
             id.clone(),
@@ -868,12 +911,42 @@ fn share_where_expected(expected: &InferType, found: &InferType) -> InferType {
                     let shared = e
                         .iter()
                         .find(|(other, _)| other == label)
-                        .map_or_else(|| f.clone(), |(_, e)| share_where_expected(e, f));
+                        .map_or_else(|| f.clone(), |(_, e)| share(e, f));
                     (label.clone(), shared)
                 })
                 .collect(),
         ),
         _ => found.clone(),
+    }
+}
+
+/// Whether two types that unified take the same kind of reference everywhere. A type argument is not
+/// weakened by unification, whichever side it is on.
+fn reference_kinds_match(a: &InferType, b: &InferType) -> bool {
+    match (a, b) {
+        (InferType::Reference(_), InferType::MutReference(_))
+        | (InferType::MutReference(_), InferType::Reference(_)) => false,
+        (InferType::Reference(a), InferType::Reference(b))
+        | (InferType::MutReference(a), InferType::MutReference(b))
+        | (
+            InferType::Array(a) | InferType::SizedArray(a, _),
+            InferType::Array(b) | InferType::SizedArray(b, _),
+        ) => reference_kinds_match(a, b),
+        (InferType::Fun(a_params, a_ret, ..), InferType::Fun(b_params, b_ret, ..)) => {
+            a_params
+                .iter()
+                .zip(b_params)
+                .all(|(a, b)| reference_kinds_match(a, b))
+                && reference_kinds_match(a_ret, b_ret)
+        }
+        (InferType::Record(a), InferType::Record(b)) => a
+            .iter()
+            .zip(b)
+            .all(|((_, a), (_, b))| reference_kinds_match(a, b)),
+        (InferType::Named(_, a, _), InferType::Named(_, b, _)) => {
+            a.iter().zip(b).all(|(a, b)| reference_kinds_match(a, b))
+        }
+        _ => true,
     }
 }
 
@@ -1408,6 +1481,9 @@ fn unify_with_rows(
             let mut subst = Substitution::new();
             for (a1, a2) in args1.iter().zip(args2.iter()) {
                 unify_seq(&mut subst, a1, a2, is_anonymous_row)?;
+                if !reference_kinds_match(&subst.apply(a1), &subst.apply(a2)) {
+                    return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+                }
             }
             Ok(subst)
         }
@@ -1455,6 +1531,9 @@ fn unify_with_rows(
             let mut subst = Substitution::new();
             for (arg1, arg2) in args1.iter().zip(args2) {
                 unify_seq(&mut subst, arg1, arg2, is_anonymous_row)?;
+                if !reference_kinds_match(&subst.apply(arg1), &subst.apply(arg2)) {
+                    return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+                }
             }
             for ((name1, ty1), (name2, ty2)) in fields1.iter().zip(fields2.iter()) {
                 if name1 != name2 {
@@ -2144,7 +2223,14 @@ fn apply_constraint_with_coercion(
     } else {
         None
     };
-    let attempt = erasure.unwrap_or_else(|| unify_with_rows(&lhs, &rhs, &is_anonymous_row));
+    let attempt = erasure.unwrap_or_else(|| {
+        if constraint.found_then_expected {
+            let found = share_where_expected(&rhs, &lhs, registry, module);
+            unify_with_rows(&found, &rhs, &is_anonymous_row)
+        } else {
+            unify_with_rows(&lhs, &rhs, &is_anonymous_row)
+        }
+    });
     let solved = if let Ok(s) = attempt {
         s
     } else {
