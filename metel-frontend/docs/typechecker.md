@@ -104,7 +104,10 @@ expected type on the left, so that its variables are bound from the value, and g
 `unify_expected_found` there. One relaxation
 runs the other way: where a constraint's direction is known, a function taking `&T` is accepted for a
 parameter written `&var T` (`accept_shared_parameters`). It is not part of `unify` itself, whose callers
-do not all keep the order. Siblings (branches, arms, array elements) that mix the two kinds are joined at
+do not all keep the order.
+Type arguments of a nominal type are likewise not weakened by `unify`: the same two paths rewrite an
+argument's `&var` to `&` only where `type_argument_is_covariant` finds that every field of the definition
+holds that parameter by value. Siblings (branches, arms, array elements) that mix the two kinds are joined at
 `&T` first (`shared_reference_join`), and an annotation that writes `&T` is what the binding has.
 
 ### Substitution and Constraints

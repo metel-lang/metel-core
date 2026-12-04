@@ -1378,7 +1378,9 @@ pub fn infer_named_type_args(
             continue;
         };
         let actual_it = type_to_infer(actual_ty);
-        if let Ok(s) = type_engine::unify_expected_found(&subst.apply(&entry.ty), &actual_it) {
+        if let Ok(s) =
+            type_engine::unify_expected_found(&subst.apply(&entry.ty), &actual_it, registry, &[])
+        {
             subst = subst.compose(&s);
         }
     }

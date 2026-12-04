@@ -1,0 +1,9 @@
+// Through the weakened field a shared reference could be stored where `r` promises an exclusive one.
+struct Slot<T> { r: &var T }
+
+fun main() {
+    var a := 0;
+    var r := &var a;
+    let s: Slot<&var i64> := Slot(r = &var r);
+    let t: Slot<&i64> := s; // ERROR[T0001]
+}
