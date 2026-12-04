@@ -360,4 +360,4 @@ The same day Metel-Core and MIR design got a first exit, the kernel sketch. The 
 - **Pipelines ends with `>->`** (#2269, #2346) and no longer with hole sections (#2142, #2144).
 - The release has eight stages.
 - **Exit tests are lower** for Drop and partial moves, Linear types and Narrowed drop receivers: the main path works, and the rest gives a "not implemented yet" error. #842, #1351, #1822, #1826, #1827, #1840 and #1844 moved to other themes.
-- **The open bugs were sorted.** v0.17.1 keeps #1769, #1774 and #2185. #2327 is deferred although it is labelled soundness, and #2315 and #2318 are recorded as limitations. #1704, #2093 and #2094 are closed as not planned, because the new compiler pipeline replaces the code they are about.
+- **The open bugs were sorted.** v0.17.1 keeps #1769, #1774 and #2185. #2315 and #2318 are recorded as limitations. #1704, #2093 and #2094 are closed as not planned, because the new compiler pipeline replaces the code they are about.
