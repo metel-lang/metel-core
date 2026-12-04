@@ -1203,19 +1203,18 @@ pub(super) fn check_fun_call_aspect_arguments(
     let Some(arguments) = registry.fun_aspect_arguments_for(fun_name) else {
         return Ok(());
     };
-    for ((tv, aspect), lists) in arguments {
-        for expected in lists {
-            compare_aspect_arguments(
-                fun_name,
-                (tv, aspect, expected),
-                var_to_type,
-                span,
-                registry,
-                current_module,
-            )?;
-        }
-    }
-    Ok(())
+    let bounds = arguments
+        .iter()
+        .flat_map(|((tv, aspect), lists)| lists.iter().map(move |expected| (tv, aspect, expected)))
+        .collect();
+    check_aspect_arguments(
+        fun_name,
+        bounds,
+        var_to_type,
+        span,
+        registry,
+        current_module,
+    )
 }
 
 /// The same check from the scheme a caller in another module sees (metel-core#1988): the arguments a bound
@@ -1229,19 +1228,167 @@ pub(super) fn check_scheme_aspect_arguments(
     registry: &TypeDefinitionRegistry,
     current_module: &[String],
 ) -> Result<(), MetelError> {
-    for (tv, bounds) in scheme.quantified_vars.iter().zip(&scheme.aspect_arguments) {
-        for (aspect, expected) in bounds {
-            compare_aspect_arguments(
+    let bounds = scheme
+        .quantified_vars
+        .iter()
+        .zip(&scheme.aspect_arguments)
+        .flat_map(|(tv, bounds)| {
+            bounds
+                .iter()
+                .map(move |(aspect, expected)| (tv, aspect, expected))
+        })
+        .collect();
+    check_aspect_arguments(
+        fun_name,
+        bounds,
+        var_to_type,
+        span,
+        registry,
+        current_module,
+    )
+}
+
+/// A bound of a scheme that names aspect arguments: the bounded variable, the aspect, the arguments.
+type ArgumentBound<'a> = (&'a TypeVar, &'a String, &'a Vec<InferType>);
+
+/// Check the bounds of one call together. An argument the call does not otherwise determine is fixed by
+/// the only instance the bounded type has, and every bound naming it has to agree (metel-core#2327). Where a
+/// type has several instances, or only generic or conditional impls, such a bound is not decided here.
+fn check_aspect_arguments(
+    fun_name: &str,
+    mut open: Vec<ArgumentBound<'_>>,
+    var_to_type: &HashMap<TypeVar, Type>,
+    span: &Span,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> Result<(), MetelError> {
+    let mut solved = Substitution::new();
+    for (var, ty) in var_to_type {
+        solved.bind(*var, type_to_infer(ty));
+    }
+    loop {
+        let before = open.len();
+        let mut still_open = Vec::new();
+        for bound in open {
+            if !settle_aspect_arguments(
                 fun_name,
-                (tv, aspect, expected),
+                bound,
+                &mut solved,
                 var_to_type,
                 span,
                 registry,
                 current_module,
-            )?;
+            )? {
+                still_open.push(bound);
+            }
+        }
+        if still_open.is_empty() || still_open.len() == before {
+            return Ok(());
+        }
+        open = still_open;
+    }
+}
+
+/// Check one bound, if what is known determines it or the type's only instance does. `false` leaves it
+/// for a later pass.
+fn settle_aspect_arguments(
+    fun_name: &str,
+    (tv, aspect, expected): ArgumentBound<'_>,
+    solved: &mut Substitution,
+    var_to_type: &HashMap<TypeVar, Type>,
+    span: &Span,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> Result<bool, MetelError> {
+    let Some(concrete) = var_to_type.get(tv) else {
+        return Ok(true);
+    };
+    let pattern: Vec<_> = expected
+        .iter()
+        .map(|argument| solved.apply(argument))
+        .collect();
+    if let Ok(wanted) = pattern
+        .iter()
+        .map(|argument| infer_type_to_type(argument, span))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        compare_aspect_arguments(
+            fun_name,
+            (concrete, aspect, &wanted),
+            span,
+            registry,
+            current_module,
+        )?;
+        return Ok(true);
+    }
+    let instances = known_instances(registry, current_module, concrete, aspect);
+    let mut matching = instances.iter().filter_map(|instance| {
+        if instance.len() != pattern.len() {
+            return None;
+        }
+        let mut step = Substitution::new();
+        for (wanted, given) in pattern.iter().zip(instance) {
+            let given = type_to_infer(given);
+            let next = unify(&step.apply(wanted), &given).ok()?;
+            step = step.compose(&next);
+            if step.apply(wanted) != given {
+                return None;
+            }
+        }
+        Some(step)
+    });
+    match (matching.next(), matching.next()) {
+        (Some(step), None) => {
+            *solved = solved.compose(&step);
+            Ok(true)
+        }
+        (Some(_), Some(_)) => Ok(false),
+        (None, _) if instances.is_empty() => Ok(false),
+        (None, _) => {
+            let found: Vec<_> = instances
+                .iter()
+                .map(|instance| written_instance(aspect, instance))
+                .collect();
+            Err(MetelError::type_error(
+                TypeErrorCode::T0012,
+                format!(
+                    "`{concrete}` does not implement `{aspect}` at the arguments the bounds of `{fun_name}` need; it implements {}",
+                    found.join(", ")
+                ),
+                span,
+            ))
         }
     }
-    Ok(())
+}
+
+/// The argument lists at which `concrete` is known to implement `aspect` without choosing among generic
+/// or conditional impls.
+fn known_instances(
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+    concrete: &Type,
+    aspect: &str,
+) -> Vec<Vec<Type>> {
+    if let Type::Dyn { type_args, .. } = concrete {
+        return vec![type_args.clone()];
+    }
+    if let Some(instance) = registry.function_aspect_instance(current_module, concrete, aspect) {
+        return vec![instance];
+    }
+    registry
+        .unconditional_aspect_impl_arguments(current_module, concrete, aspect)
+        .map_or_else(Vec::new, |lists| {
+            lists
+                .iter()
+                .filter(|list| !list.is_empty())
+                .cloned()
+                .collect()
+        })
+}
+
+fn written_instance(aspect: &str, arguments: &[Type]) -> String {
+    let shown: Vec<String> = arguments.iter().map(ToString::to_string).collect();
+    format!("{aspect}<{}>", shown.join(", "))
 }
 
 /// What the declared impls say about `concrete: aspect<wanted>`, conditional and generic ones included.
@@ -1261,26 +1408,11 @@ fn declared_instance(
 
 fn compare_aspect_arguments(
     fun_name: &str,
-    (tv, aspect, expected): (&TypeVar, &String, &Vec<InferType>),
-    var_to_type: &HashMap<TypeVar, Type>,
+    (concrete, aspect, wanted): (&Type, &str, &Vec<Type>),
     span: &Span,
     registry: &TypeDefinitionRegistry,
     current_module: &[String],
 ) -> Result<(), MetelError> {
-    let Some(concrete) = var_to_type.get(tv) else {
-        return Ok(());
-    };
-    let mut solved = Substitution::new();
-    for (var, ty) in var_to_type {
-        solved.bind(*var, type_to_infer(ty));
-    }
-    let mut wanted = Vec::with_capacity(expected.len());
-    for argument in expected {
-        let Ok(resolved) = infer_type_to_type(&solved.apply(argument), span) else {
-            return Ok(());
-        };
-        wanted.push(resolved);
-    }
     let recorded: &[Vec<Type>] = if let Type::Dyn { type_args, .. } = concrete {
         std::slice::from_ref(type_args)
     } else {
@@ -1288,13 +1420,13 @@ fn compare_aspect_arguments(
             .unconditional_aspect_impl_arguments(current_module, concrete, aspect)
             .map_or(&[], Vec::as_slice)
     };
-    if recorded.contains(&wanted) {
+    if recorded.contains(wanted) {
         return Ok(());
     }
     let supply = if matches!(concrete, Type::Dyn { .. }) {
         InstanceSupply::Untracked
     } else {
-        declared_instance(registry, current_module, concrete, aspect, &wanted)
+        declared_instance(registry, current_module, concrete, aspect, wanted)
     };
     let refused = match supply {
         InstanceSupply::Supplied => false,

@@ -993,6 +993,9 @@ result. Their methods are called through a bound; inference rejects them on a wr
 construction accepts them there only so that a generic body can be rebuilt at run time. A blanket impl conditional on
 a callable aspect does not apply to a function type.
 
+An aspect argument that a call leaves undetermined is fixed by the only instance the bounded type has, jointly over
+the call's bounds (`check_aspect_arguments`); against generic or conditional impls it stays undecided.
+
 ## Known Limitations
 
 ### `as` Cast — Via `From<S>` Aspect (v0.4)
