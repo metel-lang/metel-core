@@ -1928,6 +1928,20 @@ fn bound_aspect_arguments(
     (found.len() < 2).then(|| found.pop().unwrap_or_default())
 }
 
+/// The shared reference that sibling values (branches, arms, elements) join at, when they are references
+/// of both kinds.
+fn join_siblings(
+    ctx: &mut InferContext,
+    types: &[InferType],
+) -> Result<Option<InferType>, MetelError> {
+    if types.len() < 2 {
+        return Ok(None);
+    }
+    let solved = ctx.solve()?;
+    let known: Vec<_> = types.iter().map(|ty| solved.apply(ty)).collect();
+    Ok(super::type_engine::shared_reference_join(&known))
+}
+
 struct SignatureEnv {
     generic_vars: HashMap<String, TypeVar>,
     alias_types: HashMap<String, InferType>,
@@ -2891,6 +2905,12 @@ fn constrain_at_declared_boundary(
     // Erasure is a declared-type boundary, not just a coercion check: retaining
     // the concrete initializer would expose methods absent from the dyn vtable.
     if contains_dyn_erasure(&declared) {
+        ctx.add_expected_constraint(actual, declared.clone(), span);
+        return declared;
+    }
+    // A written `&T` is what the binding has, even when the value is a `&var T`: keeping the value's type
+    // would hand the exclusive reference on to a later use (metel-core#2326).
+    if super::type_engine::writes_shared_reference(&declared) {
         ctx.add_expected_constraint(actual, declared.clone(), span);
         return declared;
     }

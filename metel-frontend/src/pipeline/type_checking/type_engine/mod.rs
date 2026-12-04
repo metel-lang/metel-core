@@ -791,6 +791,156 @@ fn unify_seq(
     Ok(())
 }
 
+/// `unify` for the construction pass's instantiation of a scheme, which puts the expected type on the left
+/// so that its variables are bound from the value found. An exclusive reference found where a shared one is
+/// expected is read as shared first (metel-core#2326).
+///
+/// # Errors
+/// As [`unify`].
+pub(in crate::pipeline::type_checking) fn unify_expected_found(
+    expected: &InferType,
+    found: &InferType,
+) -> Result<Substitution, MetelError> {
+    unify(expected, &share_where_expected(expected, found))
+}
+
+/// `found`, with each `&var` that sits where `expected` has `&` rewritten to `&`. Not below a function type
+/// or an `&var`, where a reference keeps its kind.
+fn share_where_expected(expected: &InferType, found: &InferType) -> InferType {
+    let boxed = |e: &InferType, f: &InferType| Box::new(share_where_expected(e, f));
+    match (expected, found) {
+        (InferType::Reference(e), InferType::MutReference(f) | InferType::Reference(f)) => {
+            InferType::Reference(boxed(e, f))
+        }
+        (InferType::Named(_, e, _), InferType::Named(name, f, id)) => InferType::Named(
+            name.clone(),
+            f.iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    e.get(i)
+                        .map_or_else(|| f.clone(), |e| share_where_expected(e, f))
+                })
+                .collect(),
+            id.clone(),
+        ),
+        (InferType::Array(e) | InferType::SizedArray(e, _), InferType::Array(f)) => {
+            InferType::Array(boxed(e, f))
+        }
+        (InferType::Array(e) | InferType::SizedArray(e, _), InferType::SizedArray(f, n)) => {
+            InferType::SizedArray(boxed(e, f), *n)
+        }
+        (InferType::Record(e), InferType::Record(f)) => InferType::Record(
+            f.iter()
+                .map(|(label, f)| {
+                    let shared = e
+                        .iter()
+                        .find(|(other, _)| other == label)
+                        .map_or_else(|| f.clone(), |(_, e)| share_where_expected(e, f));
+                    (label.clone(), shared)
+                })
+                .collect(),
+        ),
+        _ => found.clone(),
+    }
+}
+
+/// Whether a declared type writes a `&` that a value's `&var` could be read as, so not one below a function
+/// type or an `&var`.
+pub(in crate::pipeline::type_checking) fn writes_shared_reference(declared: &InferType) -> bool {
+    match declared {
+        InferType::Reference(_) => true,
+        InferType::Array(inner) | InferType::SizedArray(inner, _) => writes_shared_reference(inner),
+        InferType::Named(_, args, _) => args.iter().any(writes_shared_reference),
+        InferType::Record(fields) => fields.iter().any(|(_, ty)| writes_shared_reference(ty)),
+        _ => false,
+    }
+}
+
+/// The type that sibling values (branches, arms, elements) join at where they hold references of both kinds
+/// in the same position: a shared reference there, which an exclusive one is usable as (metel-core#2326).
+/// Looks through records, arrays and generic arguments. `None` when no position has both kinds, which
+/// leaves the join as it is.
+pub(in crate::pipeline::type_checking) fn shared_reference_join(
+    types: &[InferType],
+) -> Option<InferType> {
+    let types: Vec<&InferType> = types
+        .iter()
+        .filter(|ty| !matches!(ty, InferType::Never))
+        .collect();
+    join_shared(&types)
+}
+
+fn join_shared(types: &[&InferType]) -> Option<InferType> {
+    let first = *types.first()?;
+    let referents: Option<Vec<&InferType>> = types
+        .iter()
+        .map(|ty| match ty {
+            InferType::Reference(inner) | InferType::MutReference(inner) => Some(inner.as_ref()),
+            _ => None,
+        })
+        .collect();
+    if let Some(referents) = referents {
+        let shared = types.iter().any(|ty| matches!(ty, InferType::Reference(_)));
+        let exclusive = types
+            .iter()
+            .any(|ty| matches!(ty, InferType::MutReference(_)));
+        return (shared && exclusive).then(|| InferType::Reference(Box::new(referents[0].clone())));
+    }
+    // The positions below `first`'s head, taken from every sibling; `None` unless all have the same shape.
+    let column = |index: usize| -> Option<Vec<&InferType>> {
+        types
+            .iter()
+            .map(|ty| match (first, *ty) {
+                (InferType::Record(a), InferType::Record(b)) if a.len() == b.len() => b
+                    .get(index)
+                    .filter(|(label, _)| a.get(index).is_some_and(|(other, _)| other == label))
+                    .map(|(_, ty)| ty),
+                (InferType::Named(a, x, _), InferType::Named(b, y, _))
+                    if a == b && x.len() == y.len() =>
+                {
+                    y.get(index)
+                }
+                (InferType::Array(_), InferType::Array(inner)) => Some(inner.as_ref()),
+                (InferType::SizedArray(_, n), InferType::SizedArray(inner, m)) if n == m => {
+                    Some(inner.as_ref())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut changed = false;
+    let mut join_at = |index: usize, own: &InferType| -> InferType {
+        match column(index).and_then(|column| join_shared(&column)) {
+            Some(joined) => {
+                changed = true;
+                joined
+            }
+            None => own.clone(),
+        }
+    };
+    let joined = match first {
+        InferType::Record(fields) => InferType::Record(
+            fields
+                .iter()
+                .enumerate()
+                .map(|(i, (label, ty))| (label.clone(), join_at(i, ty)))
+                .collect(),
+        ),
+        InferType::Named(name, args, id) => InferType::Named(
+            name.clone(),
+            args.iter()
+                .enumerate()
+                .map(|(i, ty)| join_at(i, ty))
+                .collect(),
+            id.clone(),
+        ),
+        InferType::Array(inner) => InferType::Array(Box::new(join_at(0, inner))),
+        InferType::SizedArray(inner, n) => InferType::SizedArray(Box::new(join_at(0, inner)), *n),
+        _ => return None,
+    };
+    changed.then_some(joined)
+}
+
 /// Structural axis check for the parameter / return types of a first-order
 /// function-type unification.
 ///
@@ -813,6 +963,9 @@ fn nested_fun_axes_match_at(a: &InferType, b: &InferType, fun_depth: usize) -> b
     let same = |a: &InferType, b: &InferType| nested_fun_axes_match_at(a, b, fun_depth);
     let deeper = |a: &InferType, b: &InferType| nested_fun_axes_match_at(a, b, fun_depth + 1);
     match (a, b) {
+        // Below a function type or an `&var`, a reference keeps its kind (metel-core#2326).
+        (InferType::Reference(_), InferType::MutReference(_))
+        | (InferType::MutReference(_), InferType::Reference(_)) => false,
         (InferType::Fun(ap, ar, ac, au, am), InferType::Fun(bp, br, bc, bu, bm)) => {
             let use_ok = au == bu
                 || (fun_depth == 0
@@ -1147,14 +1300,25 @@ fn unify_with_rows(
         {
             Err(MetelError::internal(format!("cannot unify {a} with {b}")))
         }
+        // A shared reference is never an exclusive one (metel-core#2326). `a` is what was found.
+        (InferType::Reference(_), InferType::MutReference(_)) => {
+            Err(MetelError::internal(format!("cannot unify {a} with {b}")))
+        }
+        // The referent of `&var` is written through it, so nothing in it may be weakened: a slot of type
+        // `&T` reached this way could be filled with a shared reference where `&var T` is held.
+        (InferType::MutReference(t1), InferType::MutReference(t2)) => {
+            let mut subst = Substitution::new();
+            unify_seq(&mut subst, t1, t2, is_anonymous_row)?;
+            if !nested_fun_axes_match(&subst.apply(t1), &subst.apply(t2)) {
+                return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+            }
+            Ok(subst)
+        }
         // [T; N] coerces to T[] (one-directional). `unify` callers use the
         // actual type on the left and the expected type on the right.
         (InferType::Array(t1) | InferType::SizedArray(t1, _), InferType::Array(t2))
         | (InferType::Array(t1), InferType::SizedArray(t2, _))
-        | (
-            InferType::Reference(t1) | InferType::MutReference(t1),
-            InferType::Reference(t2) | InferType::MutReference(t2),
-        ) => {
+        | (InferType::Reference(t1) | InferType::MutReference(t1), InferType::Reference(t2)) => {
             let mut subst = Substitution::new();
             unify_seq(&mut subst, t1, t2, is_anonymous_row)?;
             Ok(subst)

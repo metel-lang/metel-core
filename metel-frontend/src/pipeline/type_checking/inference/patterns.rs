@@ -47,6 +47,7 @@ pub(super) fn infer_match(
     let scrutinee_struct_name: Option<String> =
         scrutinee_named_ty.filter(|name| ctx.get_struct_fields(name).is_some());
     let result_var = ctx.fresh_var();
+    let mut arm_tys = Vec::with_capacity(m.arms.len());
     // metel-core#958: each arm's row-narrowing move state forks from the state
     // before the `match`, and the arms join afterward — so a later arm never
     // sees an earlier arm's partial move, and a move in any arm still narrows
@@ -76,13 +77,24 @@ pub(super) fn infer_match(
             ctx.add_constraint(g, InferType::bool(), arm.span.clone());
         }
         let arm_ty = infer_block(&arm.body, ctx, fun_generalizations)?;
-        ctx.add_constraint(arm_ty, result_var.clone(), arm.span.clone());
+        arm_tys.push((arm_ty, arm.span.clone()));
         ctx.pop_scope();
         joined_flow.union_from(ctx.flow_ref());
         any_arm = true;
     }
     if any_arm {
         *ctx.flow_mut() = joined_flow;
+    }
+    let sides: Vec<_> = arm_tys.iter().map(|(ty, _)| ty.clone()).collect();
+    if let Some(shared) = super::join_siblings(ctx, &sides)? {
+        ctx.add_constraint(result_var.clone(), shared.clone(), m.span.clone());
+        for (ty, span) in arm_tys {
+            ctx.add_expected_constraint(ty, shared.clone(), span);
+        }
+    } else {
+        for (ty, span) in arm_tys {
+            ctx.add_constraint(ty, result_var.clone(), span);
+        }
     }
     Ok(result_var)
 }

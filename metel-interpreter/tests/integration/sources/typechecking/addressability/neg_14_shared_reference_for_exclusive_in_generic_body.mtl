@@ -1,0 +1,7 @@
+fun sink<T>(x: &var T) {}
+
+fun pass<T>(x: &T) {
+    sink(x); // ERROR[T0001]
+}
+
+fun main() {}

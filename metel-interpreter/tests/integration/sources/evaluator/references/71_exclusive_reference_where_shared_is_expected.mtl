@@ -1,0 +1,38 @@
+// metel-core#2326: the direction that stays. An exclusive reference is usable as a shared one.
+struct Cell { value: i64 }
+
+extend Cell {
+    fun read_with(&self, other: &i64) -> i64 { self.value + *other }
+}
+
+struct Holder { slot: &i64 }
+
+fun read(x: &i64) -> i64 { *x }
+
+fun read_generic<T: Copy>(x: &T) -> T { *x }
+
+fun as_shared(x: &var i64) -> &i64 { x }
+
+fun same<T>(a: &T, b: &T) {}
+
+fun main() {
+    var n := 1;
+    var m := 2;
+
+    assert(read(&var n) == 1);
+    assert(read_generic(&var n) == 1);
+    assert(*as_shared(&var n) == 1);
+    same(&var n, &m);
+    same(&n, &var m);
+    assert(Cell(value = 10).read_with(&var n) == 11);
+    assert(*Holder(slot = &var n).slot == 1);
+
+    // Siblings of both kinds join as shared, in either order.
+    assert(read(if (true) { &var n } else { &m }) == 1);
+    assert(read(if (false) { &n } else { &var m }) == 2);
+    assert(read(match (1) { 1 => &var n, _ => &m }) == 1);
+    let both := [&var n, &m];
+    assert(*both[0] == 1);
+    let pair: (&i64, i64) := if (true) { (&var n, 1) } else { (&m, 2) };
+    assert(*pair.0 == 1);
+}

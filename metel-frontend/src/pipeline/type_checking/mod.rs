@@ -14,7 +14,7 @@ use crate::pipeline::parsing::module_loader::LoadedModule;
 use crate::pipeline::path_normalization::NormalizedModuleGraph;
 use crate::pipeline::type_checking::type_engine::{
     GenericBound, InferContext, InferType, Substitution, TypeDefinitionRegistry, TypeScheme,
-    TypeVar, TypeVarGenerator, generalize_with_names, unify,
+    TypeVar, TypeVarGenerator, generalize_with_names,
 };
 
 mod closure_uses;
@@ -1378,7 +1378,7 @@ pub fn infer_named_type_args(
             continue;
         };
         let actual_it = type_to_infer(actual_ty);
-        if let Ok(s) = unify(&subst.apply(&entry.ty), &actual_it) {
+        if let Ok(s) = type_engine::unify_expected_found(&subst.apply(&entry.ty), &actual_it) {
             subst = subst.compose(&s);
         }
     }

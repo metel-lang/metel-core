@@ -992,7 +992,7 @@ pub(super) fn try_generic_method_scheme(
         .collect::<Result<_, _>>()?;
     for (param_it, arg) in partial_params.iter().skip(1).zip(typed_args.iter()) {
         let arg_it = type_to_infer(arg.ty());
-        if let Ok(s) = type_engine::unify(&subst.apply(param_it), &arg_it) {
+        if let Ok(s) = type_engine::unify_expected_found(&subst.apply(param_it), &arg_it) {
             subst = subst.compose(&s);
         }
     }
@@ -2523,7 +2523,7 @@ pub(super) fn instantiate_scheme_for_call(
         let arg_infer = type_to_infer(arg_ty);
         let applied = subst.apply(param);
         let s = type_engine::unify_dyn_boundary(&arg_infer, &applied)
-            .unwrap_or_else(|| unify(&applied, &arg_infer))
+            .unwrap_or_else(|| type_engine::unify_expected_found(&applied, &arg_infer))
             .map_err(|_| {
                 MetelError::type_error(
                     TypeErrorCode::T0001,
@@ -2777,9 +2777,10 @@ pub(super) fn instantiate_scheme_with_expected_ret(
         let applied = subst.apply(param);
         // `unify` accepts a `dyn Aspect`/concrete-type pairing as a coercion
         // (RFC-0008 §6) -- see the comment in `instantiate_scheme_for_call`.
-        let s = type_engine::unify(&applied, &type_to_infer(arg_ty)).map_err(|_| {
-            MetelError::type_error(TypeErrorCode::T0001, "argument type mismatch", span)
-        })?;
+        let s =
+            type_engine::unify_expected_found(&applied, &type_to_infer(arg_ty)).map_err(|_| {
+                MetelError::type_error(TypeErrorCode::T0001, "argument type mismatch", span)
+            })?;
         subst = subst.compose(&s);
     }
     let applied_ret = subst.apply(&ret);
