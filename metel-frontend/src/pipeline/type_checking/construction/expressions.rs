@@ -1707,7 +1707,7 @@ fn construct_expr_inner(
                         TypeErrorCode::T0003,
                         if matches!(provided, Type::Fun(..)) {
                             format!(
-                                "no method `clone` on `{provided}`: a function type implements no aspect, so it has no methods"
+                                "no method `clone` on `{provided}`: a function type is `Clone` only when it is `Copy`"
                             )
                         } else {
                             format!("no method `clone` on `{provided}`: it is not `Clone`")

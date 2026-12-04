@@ -2420,17 +2420,23 @@ fn infer_expr_inner(
                 return Ok(peeled_recv_for_bounds);
             }
 
-            // A function type is a known type with no methods: it satisfies no aspect, so there is
-            // no `Clone`, `Display` or any other method to dispatch to (GAP-FUNCTIONS-002/003).
-            // Saying "add a type annotation" here sends the user to a change that does nothing
-            // (metel-core#1242).
+            // A function type is a known type with no method to call here: it implements no `Display`
+            // or other aspect with methods besides the callable ones, which are not yet callable on it
+            // directly (metel-core#2333). Saying "add a type annotation" here sends the user to a change
+            // that does nothing (metel-core#1242).
             if matches!(peeled_recv_for_bounds, InferType::Fun(..)) {
+                let reason = if crate::identity::symbols::callable_aspect_of_method(method)
+                    .is_some()
+                {
+                    "a callable aspect's method cannot be called directly on a function value yet \
+                     (metel-core#2333); call the value itself, as in `f(..)`"
+                } else {
+                    "a function type implements only the callable aspects and, when `Copy`, `Clone`, \
+                     so it has no such method"
+                };
                 return Err(MetelError::type_error(
                     TypeErrorCode::T0003,
-                    format!(
-                        "no method `{method}` on `{peeled_recv_for_bounds}`: a function type implements no aspect, \
-                         so it has no methods"
-                    ),
+                    format!("no method `{method}` on `{peeled_recv_for_bounds}`: {reason}"),
                     span,
                 ));
             }
