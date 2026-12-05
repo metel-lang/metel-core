@@ -1144,6 +1144,7 @@ fn parse_param(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Para
             receiver: Some(ReceiverKind::Value),
             name: "self".into(),
             type_ann: None,
+            default: None,
             span,
         });
     }
@@ -1153,6 +1154,7 @@ fn parse_param(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Para
             receiver: Some(ReceiverKind::Ref),
             name: "self".into(),
             type_ann: None,
+            default: None,
             span,
         });
     }
@@ -1162,6 +1164,7 @@ fn parse_param(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Para
             receiver: Some(ReceiverKind::RefMut),
             name: "self".into(),
             type_ann: None,
+            default: None,
             span,
         });
     }
@@ -1176,11 +1179,19 @@ fn parse_param(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Para
         .next()
         .map(|p| parse_type_expr(p, filename))
         .transpose()?;
+    // RFC-0248: `name: T := value`.
+    let default = inner
+        .next()
+        .filter(|p| p.as_rule() == Rule::param_default)
+        .and_then(|p| p.into_inner().next())
+        .map(|p| parse_expr(p, filename))
+        .transpose()?;
     Ok(Param {
         mutable: false,
         receiver: None,
         name,
         type_ann,
+        default,
         span,
     })
 }
@@ -1912,6 +1923,7 @@ fn shift_expr_span(expr: &mut Expr, base_start: usize, base_line: u32, base_col:
             shift_span(span, base_start, base_line, base_col);
         }
         Expr::Literal(_, span)
+        | Expr::UseDefaults(span)
         | Expr::Ident(_, span)
         | Expr::Array(_, span)
         | Expr::RepeatArray(_, _, span)
@@ -3110,8 +3122,12 @@ fn collect_args(
     filename: &str,
 ) -> Result<Vec<Expr>, MetelError> {
     pairs
-        .filter(|p| p.as_rule() == Rule::call_arg)
-        .map(|p| parse_call_arg(p, filename))
+        .filter_map(|p| match p.as_rule() {
+            Rule::call_arg => Some(parse_call_arg(p, filename)),
+            // RFC-0248: the final `..`.
+            Rule::use_defaults => Some(Ok(Expr::UseDefaults(Span::of(&p, filename)))),
+            _ => None,
+        })
         .collect()
 }
 

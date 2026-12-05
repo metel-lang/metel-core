@@ -318,7 +318,7 @@ fn collect_closure_expr_uses(
                 }
             }
         }
-        Expr::Literal(_, _) | Expr::Path(..) | Expr::Continue(_) => {}
+        Expr::Literal(_, _) | Expr::UseDefaults(_) | Expr::Path(..) | Expr::Continue(_) => {}
     }
 }
 

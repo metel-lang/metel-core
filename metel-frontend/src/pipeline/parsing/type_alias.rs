@@ -1185,8 +1185,11 @@ impl Expander<'_> {
     #[allow(clippy::too_many_lines)]
     fn walk_expr(&mut self, expr: &mut Expr) -> Result<(), MetelError> {
         match expr {
-            Expr::Literal(..) | Expr::Ident(..) | Expr::ResolvedPath { .. } | Expr::Continue(_) => {
-            }
+            Expr::Literal(..)
+            | Expr::UseDefaults(..)
+            | Expr::Ident(..)
+            | Expr::ResolvedPath { .. }
+            | Expr::Continue(_) => {}
             // A value path (`E::Variant`, `Alias::assoc()`) or a record
             // projection (`P.{ f }`) may lead with a type-alias name.
             Expr::Path(segs, _, _) => self.rewrite_value_path(segs)?,

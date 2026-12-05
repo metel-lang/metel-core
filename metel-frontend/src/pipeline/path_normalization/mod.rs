@@ -387,9 +387,11 @@ fn normalize_expr(
     symbols: &PathSymbols<'_>,
 ) -> Result<(), MetelError> {
     match expr {
-        Expr::Literal(_, _) | Expr::Ident(_, _) | Expr::ResolvedPath { .. } | Expr::Continue(_) => {
-            Ok(())
-        }
+        Expr::Literal(_, _)
+        | Expr::UseDefaults(_)
+        | Expr::Ident(_, _)
+        | Expr::ResolvedPath { .. }
+        | Expr::Continue(_) => Ok(()),
 
         Expr::Path(segments, seg_spans, span) => {
             if let Some((path, type_id)) =

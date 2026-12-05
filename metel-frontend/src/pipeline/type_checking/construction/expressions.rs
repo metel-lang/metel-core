@@ -557,6 +557,9 @@ fn construct_expr_inner(
 ) -> Result<TypedExpr, MetelError> {
     match expr {
         Expr::Literal(lit, span) => ctx.construct_literal_expr(lit, expected_ty, span, false),
+        Expr::UseDefaults(_) => Err(MetelError::internal(
+            "a call's final `..` reached construction unbound",
+        )),
         Expr::Ident(name, span) => {
             if let Some(ty) = ctx.lookup_at(span).cloned() {
                 // RFC-0137 slice 2 (metel-core#858): a binding with a field moved

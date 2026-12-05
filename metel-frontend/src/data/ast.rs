@@ -692,6 +692,8 @@ pub struct Param {
     pub receiver: Option<ReceiverKind>,
     pub name: String,
     pub type_ann: Option<TypeExpr>,
+    /// RFC-0248: the declared default, `name: T := value`. A call uses it only through a final `..`.
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -845,6 +847,9 @@ pub enum Expr {
         value: Box<Expr>,
         span: Span,
     },
+    /// RFC-0248: the final bare `..` of a call's argument list, which binds every parameter the call
+    /// left unbound to its declared default. Only ever the last argument of a call.
+    UseDefaults(Span),
     Call {
         callee: Box<Expr>,
         input_first: bool,
@@ -961,6 +966,7 @@ impl Expr {
             | Expr::UnaryOp(_, _, s)
             | Expr::Assign { span: s, .. }
             | Expr::NamedArg { span: s, .. }
+            | Expr::UseDefaults(s)
             | Expr::Call { span: s, .. }
             | Expr::MethodCall { span: s, .. }
             | Expr::FieldAccess { span: s, .. }

@@ -551,6 +551,13 @@ fn infer_expr_inner(
 ) -> Result<InferType, MetelError> {
     match expr {
         Expr::Literal(lit, _) => Ok(infer_literal(lit, ctx)),
+        // RFC-0248: a call that can use defaults consumes its final `..` while binding its arguments;
+        // one that reaches here is a call whose callee declares no defaults it could apply.
+        Expr::UseDefaults(span) => Err(MetelError::type_error(
+            TypeErrorCode::T0004,
+            "`..` applies declared defaults, but this call's callee declares none".to_string(),
+            span,
+        )),
         Expr::Ident(name, span) => {
             if let Some(err) = ctx.check_glob_conflict(name, span) {
                 return Err(err);
