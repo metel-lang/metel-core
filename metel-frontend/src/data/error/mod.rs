@@ -68,6 +68,7 @@ pub enum TypeErrorCode {
     T0046, // A declaration-clause entry the language rejects: not an aspect, not `declared`, has methods, or not derivable (RFC-0207, #1800)
     T0045, // A misused aspect declaration property: `implicit`/`auto` outside std, a bad `implicit` aspect, or an `extend` of a `declared` aspect (RFC-0212, #1803)
     T0048, // A nominal brace literal outside an `extend` block of its own type; construct with the call form instead (RFC-0100 section 3, #2200)
+    T0049, // A default value on a closure parameter or an aspect-impl method's parameter (RFC-0248, #2352)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

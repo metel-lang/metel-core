@@ -149,7 +149,28 @@ pub enum Value {
     },
 }
 
+/// The reserved name of [`Value::absent`].
+const ABSENT: &str = "<absent>";
+
 impl Value {
+    /// RFC-0248: the value a call passes for a parameter it leaves to its default. The callee's
+    /// prologue replaces it before the body runs, so no other code observes it. Its names cannot be
+    /// written in source, so it never equals a user enum.
+    pub(crate) fn absent() -> Value {
+        Value::Enum {
+            name: ABSENT.to_string(),
+            type_id: None,
+            variant: ABSENT.to_string(),
+            variant_id: None,
+            fields: HashMap::new(),
+        }
+    }
+
+    /// Whether this is [`Value::absent`].
+    pub(crate) fn is_absent(&self) -> bool {
+        matches!(self, Value::Enum { name, type_id: None, variant, .. } if name == ABSENT && variant == ABSENT)
+    }
+
     /// The unit value `()`: the empty anonymous record (RFC-0231).
     #[must_use]
     pub fn unit() -> Value {
@@ -4456,6 +4477,8 @@ pub fn eval_expr(
                         )),
                     };
                 }
+                // RFC-0248: the argument a final `..` leaves to the callee's default.
+                UnaryOp::Omitted => return Ok(Signal::Value(Value::absent())),
                 _ => {}
             }
             let v = match eval_to_value(operand, env, runtime)? {
@@ -4470,6 +4493,15 @@ pub fn eval_expr(
                 (UnaryOp::Neg, Value::F64(f)) => Value::F64(-f),
                 (UnaryOp::Neg, Value::F32(f)) => Value::F32(-f),
                 (UnaryOp::Not, Value::Boolean(b)) => Value::Boolean(!b),
+                // RFC-0248: the prologue's test of a borrowed parameter.
+                (UnaryOp::Absent, Value::Reference(rc) | Value::MutReference(rc)) => {
+                    Value::Boolean(rc.borrow().is_absent())
+                }
+                (UnaryOp::Absent, _) => {
+                    return Err(MetelError::internal(
+                        "a parameter's absence test expects a borrowed parameter",
+                    ));
+                }
                 (UnaryOp::Deref, Value::Reference(rc) | Value::MutReference(rc)) => {
                     rc.borrow().clone()
                 }

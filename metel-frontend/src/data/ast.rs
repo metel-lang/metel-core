@@ -850,6 +850,13 @@ pub enum Expr {
     /// RFC-0248: the final bare `..` of a call's argument list, which binds every parameter the call
     /// left unbound to its declared default. Only ever the last argument of a call.
     UseDefaults(Span),
+    /// RFC-0248: whether the parameter `operand` borrows (`&p`) received no argument, so its default
+    /// applies. Only the parser writes it, in the prologue it adds for each parameter with a default:
+    /// `let p: T := if (absent(&p)) { default } else { p };`.
+    ParamAbsent {
+        operand: Box<Expr>,
+        span: Span,
+    },
     Call {
         callee: Box<Expr>,
         input_first: bool,
@@ -967,6 +974,7 @@ impl Expr {
             | Expr::Assign { span: s, .. }
             | Expr::NamedArg { span: s, .. }
             | Expr::UseDefaults(s)
+            | Expr::ParamAbsent { span: s, .. }
             | Expr::Call { span: s, .. }
             | Expr::MethodCall { span: s, .. }
             | Expr::FieldAccess { span: s, .. }
@@ -1128,6 +1136,12 @@ pub enum UnaryOp {
     Ref,
     RefMut,
     Deref,
+    /// RFC-0248: whether the borrowed parameter received no argument (`Expr::ParamAbsent`, lowered).
+    /// Never written in source; `boolean`.
+    Absent,
+    /// RFC-0248: the argument a call's final `..` passes for a parameter it leaves to its default.
+    /// Never written in source; its operand is `()` and its type the parameter's.
+    Omitted,
 }
 
 #[derive(Debug, Clone, PartialEq)]

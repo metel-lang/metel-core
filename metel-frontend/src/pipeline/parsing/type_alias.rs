@@ -1216,7 +1216,8 @@ impl Expander<'_> {
             }
             Expr::RepeatArray(e, _, _)
             | Expr::UnaryOp(_, e, _)
-            | Expr::NamedArg { value: e, .. } => self.walk_expr(e)?,
+            | Expr::NamedArg { value: e, .. }
+            | Expr::ParamAbsent { operand: e, .. } => self.walk_expr(e)?,
             Expr::BinOp(l, _, r, _) => {
                 self.walk_expr(l)?;
                 self.walk_expr(r)?;

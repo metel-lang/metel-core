@@ -348,6 +348,7 @@ impl Walker<'_, '_> {
             Expr::Cast { expr, .. }
             | Expr::Ascribe { expr, .. }
             | Expr::NamedArg { value: expr, .. }
+            | Expr::ParamAbsent { operand: expr, .. }
             | Expr::PropagateError { expr, .. } => self.resolve_expr(expr),
             Expr::Assign { target, value, .. } => {
                 self.resolve_assign_target(target);

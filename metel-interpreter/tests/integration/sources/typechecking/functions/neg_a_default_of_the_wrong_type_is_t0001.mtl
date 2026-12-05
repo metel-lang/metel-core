@@ -1,0 +1,7 @@
+fun f(a: i64 := "text") -> i64 {
+    a
+}
+
+fun main() {
+    let _ := f(..);
+}

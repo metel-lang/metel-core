@@ -1794,6 +1794,7 @@ fn seed_identity(ctx: &mut InferContext, program: &Program, identity: FrozenIden
     ctx.set_method_params(identity.binding_spans.method_params());
     if let Some(filename) = module_file {
         ctx.set_callee_params(identity.binding_spans.callee_params_in_file(filename));
+        ctx.set_callee_defaults(identity.binding_spans.callee_defaults_in_file(filename));
     }
 }
 

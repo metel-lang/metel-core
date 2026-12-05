@@ -1,0 +1,31 @@
+// RFC-0248 (metel-core#2352): a call evaluates its written arguments first, then the defaults it
+// needs in parameter order, each at that call; a parameter bound by an argument never evaluates its
+// default.
+var log := "";
+
+fun note(tag: String, value: i64) -> i64 {
+    log = log + tag;
+    value
+}
+
+fun f(a: i64 := note("A", 1), b: i64 := note("B", 2), c: i64 := note("C", 3)) -> i64 {
+    a * 100 + b * 10 + c
+}
+
+fun main() {
+    assert(f(..) == 123);
+    assert(log == "ABC");
+    log = "";
+    assert(f(c = note("c", 9), ..) == 129);
+    assert(log == "cAB");
+    log = "";
+    assert(f(note("a", 7), ..) == 723);
+    assert(log == "aBC");
+    log = "";
+    assert(f(4, 5, 6) == 456);
+    assert(log == "");
+    log = "";
+    f(..);
+    f(..);
+    assert(log == "ABCABC");
+}

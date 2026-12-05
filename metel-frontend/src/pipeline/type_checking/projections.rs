@@ -1221,6 +1221,7 @@ impl Cx<'_> {
             Expr::RepeatArray(value, _, _)
             | Expr::UnaryOp(_, value, _)
             | Expr::NamedArg { value, .. }
+            | Expr::ParamAbsent { operand: value, .. }
             | Expr::FieldAccess { object: value, .. }
             | Expr::PropagateError { expr: value, .. } => {
                 self.expr(value, generics, self_allowed, self_target, local_types)

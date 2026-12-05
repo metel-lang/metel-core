@@ -8145,6 +8145,8 @@ pub struct InferContext {
     /// Reference spans of this module that resolve to a function, with its declared parameter names
     /// (RFC-0223): how a keyword-argument call finds the names to bind against.
     callee_params: std::rc::Rc<HashMap<Span, std::rc::Rc<[String]>>>,
+    /// As `callee_params`, which of those parameters declare a default (RFC-0248).
+    callee_defaults: std::rc::Rc<HashMap<Span, std::rc::Rc<[bool]>>>,
     /// Every declared method's parameter names by method name, graph-wide (RFC-0223).
     method_params: std::rc::Rc<HashMap<String, Vec<crate::identity::MethodParams>>>,
     definition_snapshots: HashMap<Span, Box<super::handoff::ResolvedInferenceFacts>>,
@@ -8262,6 +8264,7 @@ impl InferContext {
             definition_snapshot_sites: HashSet::new(),
             local_members: std::rc::Rc::default(),
             callee_params: std::rc::Rc::default(),
+            callee_defaults: std::rc::Rc::default(),
             method_params: std::rc::Rc::default(),
             definition_snapshots: HashMap::new(),
             definition_break_targets: HashSet::new(),
@@ -10574,6 +10577,18 @@ impl InferContext {
     /// The declared parameter names of the function the reference written at `span` resolves to.
     pub(super) fn callee_params_at(&self, span: &Span) -> Option<std::rc::Rc<[String]>> {
         self.callee_params.get(span).cloned()
+    }
+
+    pub(super) fn set_callee_defaults(
+        &mut self,
+        callee_defaults: HashMap<Span, std::rc::Rc<[bool]>>,
+    ) {
+        self.callee_defaults = std::rc::Rc::new(callee_defaults);
+    }
+
+    /// Which parameters of the function the reference at `span` resolves to declare a default.
+    pub(super) fn callee_defaults_at(&self, span: &Span) -> Option<std::rc::Rc<[bool]>> {
+        self.callee_defaults.get(span).cloned()
     }
 
     pub(super) fn retain_definition_snapshot(&mut self, span: &Span) -> Result<(), MetelError> {

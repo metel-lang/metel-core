@@ -1,0 +1,8 @@
+[options]
+move_check = true
+error = ["T0019"]
+spec = ["spec.functions.default-parameter-values.legality-2"]
+
+[expect]
+status = "typecheck_error"
+code = "T0019"

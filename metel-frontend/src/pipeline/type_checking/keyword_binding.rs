@@ -19,18 +19,23 @@ use crate::identity::{MethodOwner, MethodParams};
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ParamSlot<'a> {
     pub name: &'a str,
+    /// Whether the parameter declares a default a final `..` may apply (RFC-0248).
+    pub has_default: bool,
 }
 
 /// For each parameter in declaration order, the index into the written argument list that fills it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Binding {
-    pub arg_for_param: Vec<usize>,
+    /// For each parameter, the written argument bound to it, or `None` when a final `..` leaves it to
+    /// its default (RFC-0248).
+    pub arg_for_param: Vec<Option<usize>>,
 }
 
 impl Binding {
     /// Whether the written order already is the declaration order, so no reordering is needed.
     pub(super) fn is_identity(&self) -> bool {
-        self.arg_for_param.iter().enumerate().all(|(i, &a)| i == a)
+        let written: Vec<usize> = self.arg_for_param.iter().flatten().copied().collect();
+        written.iter().enumerate().all(|(i, &a)| i == a)
     }
 
     /// When the reorder is observable (dynamics-1: arguments evaluate strictly as written), for each
@@ -43,8 +48,10 @@ impl Binding {
             .count();
         (!self.is_identity() && non_literal > 1).then(|| {
             let mut order = vec![0; args.len()];
-            for (param, &written) in self.arg_for_param.iter().enumerate() {
-                order[written] = param;
+            for (param, written) in self.arg_for_param.iter().enumerate() {
+                if let Some(written) = written {
+                    order[*written] = param;
+                }
             }
             order
         })
@@ -62,6 +69,11 @@ pub(super) fn bind_arguments(
     args: &[Expr],
     call_span: &Span,
 ) -> Result<Binding, MetelError> {
+    // RFC-0248: a final `..` applies the declared defaults; the grammar admits it only last.
+    let (args, use_defaults) = match args {
+        [written @ .., Expr::UseDefaults(_)] => (written, true),
+        _ => (args, false),
+    };
     let mut slot_arg: Vec<Option<usize>> = vec![None; params.len()];
     let mut seen_keyword: Option<&str> = None;
     let mut next_positional = 0usize;
@@ -96,24 +108,41 @@ pub(super) fn bind_arguments(
                     ));
                 }
                 if next_positional >= params.len() {
-                    return Err(arity(callee, params.len(), args.len(), &[], call_span));
+                    return Err(arity(callee, params.len(), args.len(), &[], call_span, ""));
                 }
                 slot_arg[next_positional] = Some(index);
                 next_positional += 1;
             }
         }
     }
-    let unbound: Vec<&str> = params
+    let unbound: Vec<&ParamSlot<'_>> = params
         .iter()
         .zip(&slot_arg)
         .filter(|(_, slot)| slot.is_none())
-        .map(|(p, _)| p.name)
+        .map(|(p, _)| p)
         .collect();
-    if !unbound.is_empty() {
-        return Err(arity(callee, params.len(), args.len(), &unbound, call_span));
+    let undefaulted: Vec<&str> = unbound
+        .iter()
+        .filter(|p| !(use_defaults && p.has_default))
+        .map(|p| p.name)
+        .collect();
+    if !undefaulted.is_empty() {
+        let hint = if !use_defaults && unbound.iter().all(|p| p.has_default) {
+            "; each declares a default: end the call with `..` to apply them"
+        } else {
+            ""
+        };
+        return Err(arity(
+            callee,
+            params.len(),
+            args.len(),
+            &undefaulted,
+            call_span,
+            hint,
+        ));
     }
     Ok(Binding {
-        arg_for_param: slot_arg.into_iter().flatten().collect(),
+        arg_for_param: slot_arg,
     })
 }
 
@@ -156,6 +185,16 @@ pub(super) fn construction_fields(
             bound.push((name.clone(), (**value).clone()));
             continue;
         }
+        if let Expr::UseDefaults(span) = arg {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0004,
+                format!(
+                    "`{callee}` builds a value, whose fields declare no defaults; a final `..` \
+                     applies a function's parameter defaults"
+                ),
+                span,
+            ));
+        }
         if let Some(keyword) = seen_keyword {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0040,
@@ -169,7 +208,7 @@ pub(super) fn construction_fields(
         let name = match fields {
             ConstructionFields::Declared(names) => names
                 .get(index)
-                .ok_or_else(|| arity(callee, names.len(), args.len(), &[], call_span))?
+                .ok_or_else(|| arity(callee, names.len(), args.len(), &[], call_span, ""))?
                 .clone(),
             ConstructionFields::Unknown => index.to_string(),
             ConstructionFields::Unqualified => {
@@ -190,15 +229,18 @@ pub(super) fn construction_fields(
 
 /// What a keyword-argument call's callee tells the binder.
 pub(super) enum CalleeNames<'a> {
-    /// A declared function: its value-parameter names, receiver excluded.
-    Declared(&'a [String]),
+    /// A declared function: its value-parameter names, receiver excluded, and which of them declare
+    /// a default (RFC-0248; empty when none is recorded).
+    Declared(&'a [String], &'a [bool]),
     /// No declared names are known: a closure or other function value, whose type carries none.
     Value,
 }
 
-/// Whether any written argument is a keyword argument.
+/// Whether the call needs binding against the callee's declared parameters: some written argument
+/// is a keyword argument (RFC-0223), or the call ends with `..` (RFC-0248).
 pub(super) fn has_keyword(args: &[Expr]) -> bool {
-    args.iter().any(|arg| matches!(arg, Expr::NamedArg { .. }))
+    args.iter()
+        .any(|arg| matches!(arg, Expr::NamedArg { .. } | Expr::UseDefaults(_)))
 }
 
 /// A keyword call rewritten to the positional call it is equivalent to.
@@ -223,28 +265,56 @@ pub(super) fn to_positional(
     args: &[Expr],
     call_span: &Span,
 ) -> Result<Positional, MetelError> {
-    let CalleeNames::Declared(names) = names else {
-        let keyword = args.iter().find_map(|arg| match arg {
-            Expr::NamedArg { span, .. } => Some(span),
-            _ => None,
-        });
+    let CalleeNames::Declared(names, defaults) = names else {
+        let (keyword, what) = args
+            .iter()
+            .find_map(|arg| match arg {
+                Expr::NamedArg { span, .. } => Some((span, "parameter names")),
+                Expr::UseDefaults(span) => Some((span, "parameter defaults")),
+                _ => None,
+            })
+            .map_or((call_span, "parameter names"), |found| found);
         return Err(MetelError::type_error(
             TypeErrorCode::T0041,
             format!(
                 "`{callee}` is called through a function value, which takes positional arguments \
-                 only because a function type carries no parameter names"
+                 only because a function type carries no {what}"
             ),
-            keyword.unwrap_or(call_span),
+            keyword,
         ));
     };
-    let params: Vec<ParamSlot<'_>> = names.iter().map(|name| ParamSlot { name }).collect();
+    let params: Vec<ParamSlot<'_>> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| ParamSlot {
+            name,
+            has_default: defaults.get(i).copied().unwrap_or(false),
+        })
+        .collect();
     let binding = bind_arguments(callee, &params, args, call_span)?;
-    let written_to_param = binding.written_to_param(args);
+    let written: &[Expr] = match args {
+        [written @ .., Expr::UseDefaults(_)] => written,
+        _ => args,
+    };
+    let written_to_param = binding.written_to_param(written);
+    let use_defaults = args.last().map_or(call_span, Expr::span);
     Ok(Positional {
         args: binding
             .arg_for_param
             .iter()
-            .map(|&index| unwrap_keyword(&args[index]).clone())
+            .map(|index| match index {
+                Some(index) => unwrap_keyword(&written[*index]).clone(),
+                // RFC-0248: the argument a final `..` leaves to the callee's default. Not
+                // `Expr::UseDefaults`, so the rewritten call is not bound a second time.
+                None => Expr::UnaryOp(
+                    crate::data::ast::UnaryOp::Omitted,
+                    Box::new(Expr::Literal(
+                        crate::data::ast::Literal::Unit,
+                        use_defaults.clone(),
+                    )),
+                    use_defaults.clone(),
+                ),
+            })
             .collect(),
         written_to_param,
     })
@@ -260,7 +330,7 @@ fn method_names<'a>(
     method: &str,
     candidates: &'a [MethodParams],
     head: Option<&str>,
-) -> Result<&'a [String], MetelError> {
+) -> Result<(&'a [String], &'a [bool]), MetelError> {
     let narrowed: Vec<&MethodParams> = match head {
         Some(head) => candidates
             .iter()
@@ -279,8 +349,11 @@ fn method_names<'a>(
              (RFC-0223, metel-core#1858)"
         )));
     };
-    if pool.iter().all(|c| c.names == first.names) {
-        Ok(&first.names)
+    if pool
+        .iter()
+        .all(|c| c.names == first.names && c.defaults == first.defaults)
+    {
+        Ok((&first.names, &first.defaults))
     } else {
         Err(MetelError::not_implemented(format!(
             "keyword arguments on `{method}`: methods of that name declare different parameter \
@@ -304,16 +377,17 @@ pub(super) fn positional_for_call(
     args: &[Expr],
     span: &Span,
     names: Option<&[String]>,
+    defaults: Option<&[bool]>,
     methods: &std::collections::HashMap<String, Vec<MethodParams>>,
 ) -> Result<Positional, MetelError> {
     if let Expr::Path(segments, _, _) = callee
         && let [.., owner, name] = segments.as_slice()
     {
         let candidates = methods.get(name).map_or(&[][..], Vec::as_slice);
-        let names = method_names(name, candidates, Some(owner))?;
+        let (names, defaults) = method_names(name, candidates, Some(owner))?;
         return to_positional(
             &format!("{owner}::{name}"),
-            &CalleeNames::Declared(names),
+            &CalleeNames::Declared(names, defaults),
             args,
             span,
         );
@@ -325,7 +399,12 @@ pub(super) fn positional_for_call(
         ));
     };
     match names {
-        Some(names) => to_positional(name, &CalleeNames::Declared(names), args, span),
+        Some(names) => to_positional(
+            name,
+            &CalleeNames::Declared(names, defaults.unwrap_or(&[])),
+            args,
+            span,
+        ),
         None => to_positional(name, &CalleeNames::Value, args, span),
     }
 }
@@ -375,8 +454,8 @@ pub(super) fn positional_for_method(
     receiver_head: Option<&str>,
 ) -> Result<Positional, MetelError> {
     let candidates = methods.get(method).map_or(&[][..], Vec::as_slice);
-    let names = method_names(method, candidates, receiver_head)?;
-    to_positional(method, &CalleeNames::Declared(names), args, span)
+    let (names, defaults) = method_names(method, candidates, receiver_head)?;
+    to_positional(method, &CalleeNames::Declared(names, defaults), args, span)
 }
 
 fn unwrap_keyword(arg: &Expr) -> &Expr {
@@ -400,7 +479,14 @@ fn unknown_keyword(callee: &str, name: &str, params: &[ParamSlot<'_>], span: &Sp
     )
 }
 
-fn arity(callee: &str, expected: usize, got: usize, unbound: &[&str], span: &Span) -> MetelError {
+fn arity(
+    callee: &str,
+    expected: usize,
+    got: usize,
+    unbound: &[&str],
+    span: &Span,
+    hint: &str,
+) -> MetelError {
     let detail = if unbound.is_empty() {
         String::new()
     } else {
@@ -409,7 +495,7 @@ fn arity(callee: &str, expected: usize, got: usize, unbound: &[&str], span: &Spa
     };
     MetelError::type_error(
         TypeErrorCode::T0004,
-        format!("`{callee}` takes {expected} argument(s), got {got}{detail}"),
+        format!("`{callee}` takes {expected} argument(s), got {got}{detail}{hint}"),
         span,
     )
 }
@@ -436,7 +522,13 @@ mod tests {
     }
 
     fn slots<'a>(names: &[&'a str]) -> Vec<ParamSlot<'a>> {
-        names.iter().map(|&name| ParamSlot { name }).collect()
+        names
+            .iter()
+            .map(|&name| ParamSlot {
+                name,
+                has_default: false,
+            })
+            .collect()
     }
 
     fn code(err: &MetelError) -> TypeErrorCode {
@@ -451,9 +543,65 @@ mod tests {
     }
 
     #[test]
+    fn a_final_use_defaults_leaves_defaulted_parameters_unbound() {
+        let params = [
+            ParamSlot {
+                name: "text",
+                has_default: false,
+            },
+            ParamSlot {
+                name: "width",
+                has_default: true,
+            },
+            ParamSlot {
+                name: "fill",
+                has_default: true,
+            },
+        ];
+        let b = bind_arguments(
+            "pad",
+            &params,
+            &[pos(), kw("fill"), Expr::UseDefaults(span())],
+            &span(),
+        )
+        .unwrap();
+        assert_eq!(b.arg_for_param, vec![Some(0), None, Some(1)]);
+        assert!(b.is_identity());
+    }
+
+    #[test]
+    fn use_defaults_cannot_fill_a_parameter_without_a_default() {
+        let params = [
+            ParamSlot {
+                name: "text",
+                has_default: false,
+            },
+            ParamSlot {
+                name: "width",
+                has_default: true,
+            },
+        ];
+        let err =
+            bind_arguments("pad", &params, &[Expr::UseDefaults(span())], &span()).unwrap_err();
+        assert_eq!(code(&err), TypeErrorCode::T0004);
+        assert!(err.to_string().contains("`text`"), "{err}");
+    }
+
+    #[test]
+    fn omitting_defaulted_parameters_without_use_defaults_suggests_it() {
+        let params = [ParamSlot {
+            name: "width",
+            has_default: true,
+        }];
+        let err = bind_arguments("pad", &params, &[], &span()).unwrap_err();
+        assert_eq!(code(&err), TypeErrorCode::T0004);
+        assert!(err.to_string().contains("end the call with `..`"), "{err}");
+    }
+
+    #[test]
     fn a_purely_positional_call_binds_in_order() {
         let b = bind(&["a", "b"], &[pos(), pos()]).unwrap();
-        assert_eq!(b.arg_for_param, vec![0, 1]);
+        assert_eq!(b.arg_for_param, vec![Some(0), Some(1)]);
         assert!(b.is_identity());
     }
 
@@ -464,7 +612,7 @@ mod tests {
             &[pos(), kw("timeout"), kw("port")],
         )
         .unwrap();
-        assert_eq!(b.arg_for_param, vec![0, 2, 1]);
+        assert_eq!(b.arg_for_param, vec![Some(0), Some(2), Some(1)]);
         assert!(!b.is_identity());
     }
 

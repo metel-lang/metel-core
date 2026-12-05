@@ -1,0 +1,15 @@
+aspect Sized {
+    fun size(self, scale: i64) -> i64;
+}
+
+struct Square {
+    side: i64,
+}
+
+extend Square: Sized {
+    fun size(self, scale: i64 := 1) -> i64 {
+        self.side * scale
+    }
+}
+
+fun main() {}

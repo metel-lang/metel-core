@@ -192,6 +192,7 @@ fn in_expr<'a>(expression: &'a Expr, found: &mut impl Visitor<'a>) {
         Expr::RepeatArray(value, _, _)
         | Expr::UnaryOp(_, value, _)
         | Expr::NamedArg { value, .. }
+        | Expr::ParamAbsent { operand: value, .. }
         | Expr::Cast { expr: value, .. }
         | Expr::Ascribe { expr: value, .. }
         | Expr::PropagateError { expr: value, .. }

@@ -581,6 +581,12 @@ fn parse_fun_decl(
     row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
     let signature: Vec<&TypeExpr> = params.iter().filter_map(|p| p.type_ann.as_ref()).collect();
     row_binders::check_row_only_params(&generics, where_clause.as_ref(), &signature, &span)?;
+    if native.is_some() && params.iter().any(|p| p.default.is_some()) {
+        return Err(MetelError::not_implemented(
+            "a default value on a parameter of a `native` function (RFC-0248, metel-core#2352)",
+        ));
+    }
+    let body = with_default_prologue(&name, &params, body)?;
     Ok(FunDecl {
         visibility,
         name,
@@ -592,6 +598,96 @@ fn parse_fun_decl(
         body,
         span,
     })
+}
+
+/// RFC-0248: the callee applies its own defaults. For each parameter `p: T := default`, in order, the
+/// body starts with `let p: T := if (absent(&p)) { default } else { p };`, so a default is checked,
+/// resolved and moved exactly like code at the top of the body: in the scope of the parameters, with
+/// each earlier parameter already completed. A default that names a later parameter is rejected here,
+/// since the prologue would otherwise see that parameter's argument.
+fn with_default_prologue(
+    fun: &str,
+    params: &[Param],
+    mut body: Block,
+) -> Result<Block, MetelError> {
+    let mut prologue = Vec::new();
+    for (index, param) in params.iter().enumerate() {
+        let Some(default) = &param.default else {
+            continue;
+        };
+        let later: Vec<&str> = params[index + 1..]
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        let mut later_use: Option<(String, Span)> = None;
+        crate::data::decl_walk::for_each_expression_in_expr(default, &mut |expr| {
+            if let Expr::Ident(used, used_span) = expr
+                && later_use.is_none()
+                && later.contains(&used.as_str())
+            {
+                later_use = Some((used.clone(), used_span.clone()));
+            }
+        });
+        if let Some((used, used_span)) = later_use {
+            return Err(MetelError::type_error(
+                crate::data::error::TypeErrorCode::T0003,
+                format!(
+                    "the default of `{}` names `{used}`, a later parameter of `{fun}`; a default sees \
+                     only the parameters declared before it",
+                    param.name
+                ),
+                &used_span,
+            ));
+        }
+        // Every prologue node needs a span of its own: identity and construction key bindings and
+        // references by span, so reusing the default's span would make `h := w`'s `let h` the binding
+        // `w` resolves to. Within the parameter's text, a prefix `[start, start + k)` or a suffix
+        // `[start + k, end)` (0 < k) is no real node's span: the parameter's own span is the whole
+        // text, and its type and default start later and end earlier or at the end.
+        let prefix = |k: usize| inner_span(&param.span, 0, k);
+        let suffix = |k: usize| inner_span(&param.span, k, param.span.end - param.span.start);
+        let read = || Expr::Ident(param.name.clone(), prefix(1));
+        let absent = Expr::ParamAbsent {
+            operand: Box::new(Expr::UnaryOp(UnaryOp::Ref, Box::new(read()), prefix(2))),
+            span: prefix(3),
+        };
+        let value = Expr::If {
+            condition: Box::new(absent),
+            then_branch: Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(default.clone())),
+                span: suffix(2),
+            },
+            else_branch: Some(Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(read())),
+                span: suffix(3),
+            }),
+            span: suffix(1),
+        };
+        prologue.push(Decl::Let(LetDecl {
+            name: param.name.clone(),
+            type_ann: param.type_ann.clone(),
+            value,
+            span: prefix(4),
+        }));
+    }
+    if !prologue.is_empty() {
+        prologue.append(&mut body.stmts);
+        body.stmts = prologue;
+    }
+    Ok(body)
+}
+
+/// The part `[from, to)` of `span`, by offset into it, on the span's first line.
+fn inner_span(span: &Span, from: usize, to: usize) -> Span {
+    Span {
+        start: span.start + from,
+        end: span.start + to,
+        filename: span.filename.clone(),
+        line: span.line,
+        col: span.col + u32::try_from(from).unwrap_or(0),
+    }
 }
 
 /// An empty placeholder block for `native` functions, which have no body.
@@ -1036,6 +1132,23 @@ fn parse_extend_impl_block(
         Some((_, name, args)) => (Some(name), args),
         None => (None, vec![]),
     };
+    // RFC-0248: an aspect method's defaults come from the aspect's declaration, never an impl's.
+    if let Some(aspect) = &aspect_name
+        && let Some(defaulted) = methods
+            .iter()
+            .flat_map(|m| m.params.iter())
+            .find(|p| p.default.is_some())
+    {
+        return Err(MetelError::type_error(
+            crate::data::error::TypeErrorCode::T0049,
+            format!(
+                "parameter `{}` of an `{aspect}` method declares a default in an `extend` block; \
+                 an aspect method's defaults are declared once, on the aspect",
+                defaulted.name
+            ),
+            &defaulted.span,
+        ));
+    }
 
     Ok(vec![ImplBlock {
         from_clause: false,
@@ -1286,6 +1399,11 @@ fn parse_aspect_method(
     }
     let scope = row_binders::Scope::of_aspect_method(aspect_generics, &generics);
     row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
+    if params.iter().any(|p| p.default.is_some()) {
+        return Err(MetelError::not_implemented(
+            "a default value on an aspect method's parameter (RFC-0248, metel-core#2352)",
+        ));
+    }
     Ok(AspectMethod {
         name,
         generics,
@@ -1934,7 +2052,11 @@ fn shift_expr_span(expr: &mut Expr, base_start: usize, base_line: u32, base_col:
         | Expr::ResolvedPath { span, .. } => {
             shift_span(span, base_start, base_line, base_col);
         }
-        Expr::NamedArg { value, span, .. } => {
+        Expr::NamedArg { value, span, .. }
+        | Expr::ParamAbsent {
+            operand: value,
+            span,
+        } => {
             shift_expr_span(value, base_start, base_line, base_col);
             shift_span(span, base_start, base_line, base_col);
         }
@@ -2443,6 +2565,18 @@ fn parse_closure_expr(
             Rule::block => body = Some(parse_block(p, filename)?),
             _ => {}
         }
+    }
+    // RFC-0248: a closure parameter has no default.
+    if let Some(defaulted) = params.iter().find(|p| p.default.is_some()) {
+        return Err(MetelError::type_error(
+            crate::data::error::TypeErrorCode::T0049,
+            format!(
+                "closure parameter `{}` declares a default; a default belongs to a named function's \
+                 parameter, and a closure applies one by calling that function with `..`",
+                defaulted.name
+            ),
+            &defaulted.span,
+        ));
     }
     Ok(Expr::Closure {
         captures,

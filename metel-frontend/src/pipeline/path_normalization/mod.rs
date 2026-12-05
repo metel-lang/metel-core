@@ -472,7 +472,8 @@ fn normalize_expr(
         }
         Expr::Cast { expr: inner, .. }
         | Expr::Ascribe { expr: inner, .. }
-        | Expr::NamedArg { value: inner, .. } => {
+        | Expr::NamedArg { value: inner, .. }
+        | Expr::ParamAbsent { operand: inner, .. } => {
             normalize_expr(inner, scope, current_module, module_names, symbols)
         }
         Expr::Assign { value, .. } => {
