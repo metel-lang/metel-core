@@ -557,6 +557,12 @@ fn construct_expr_inner(
 ) -> Result<TypedExpr, MetelError> {
     match expr {
         Expr::Literal(lit, span) => ctx.construct_literal_expr(lit, expected_ty, span, false),
+        Expr::ParamAbsent { operand, span } => Ok(TypedExpr::UnaryOp(
+            crate::data::ast::UnaryOp::Absent,
+            Box::new(construct_expr(operand, None, ctx)?),
+            Type::Boolean,
+            span.clone(),
+        )),
         Expr::UseDefaults(_) => Err(MetelError::internal(
             "a call's final `..` reached construction unbound",
         )),
@@ -962,11 +968,15 @@ fn construct_expr_inner(
                 .identity
                 .binding_spans
                 .get(callee.span())
-                .and_then(crate::identity::BindingId::as_global)
-                .and_then(|symbol| ctx.identity.binding_spans.callee_params(symbol));
+                .and_then(|binding| ctx.identity.binding_spans.callee_params(binding));
+            let defaults = ctx
+                .identity
+                .binding_spans
+                .get(callee.span())
+                .and_then(|binding| ctx.identity.binding_spans.callee_defaults(binding));
             let methods = ctx.identity.binding_spans.method_params();
             let positional = super::super::keyword_binding::positional_for_call(
-                callee, args, span, names, &methods,
+                callee, args, span, names, defaults, &methods,
             )?;
             let call = construct_call(
                 callee,

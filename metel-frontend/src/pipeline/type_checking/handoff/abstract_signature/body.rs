@@ -1248,10 +1248,14 @@ impl BodyFreezer<'_, '_> {
             .identity
             .binding_spans
             .get(callee.span())
-            .and_then(crate::identity::BindingId::as_global)
-            .and_then(|symbol| self.identity.binding_spans.callee_params(symbol));
+            .and_then(|binding| self.identity.binding_spans.callee_params(binding));
+        let defaults = self
+            .identity
+            .binding_spans
+            .get(callee.span())
+            .and_then(|binding| self.identity.binding_spans.callee_defaults(binding));
         let methods = self.identity.binding_spans.method_params();
-        positional_for_call(callee, args, span, names, &methods)
+        positional_for_call(callee, args, span, names, defaults, &methods)
             .map(|positional| (Cow::Owned(positional.args), positional.written_to_param))
             .map_err(|error| error.to_string())
     }

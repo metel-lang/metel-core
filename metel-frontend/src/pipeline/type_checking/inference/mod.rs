@@ -2856,6 +2856,8 @@ fn infer_unaryop(
             ctx.add_constraint(ty, InferType::bool(), span.clone());
             Ok(InferType::bool())
         }
+        UnaryOp::Absent => Ok(InferType::bool()),
+        UnaryOp::Omitted => Ok(ctx.fresh_var()),
         UnaryOp::Ref => Ok(InferType::Reference(Box::new(ty))),
         UnaryOp::RefMut => {
             if let Expr::Ident(name, ident_span) = operand {

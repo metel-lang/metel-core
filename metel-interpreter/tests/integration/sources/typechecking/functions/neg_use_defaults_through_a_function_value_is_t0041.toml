@@ -1,0 +1,8 @@
+[options]
+error = ["T0041"]
+spec = ["spec.functions.default-parameter-values.legality-4"]
+
+[expect]
+status = "typecheck_error"
+code = "T0041"
+contains = "parameter defaults"

@@ -1,0 +1,7 @@
+fun f(s: String, t: String := s) -> String {
+    s + t
+}
+
+fun main() {
+    let _ := f("a", ..);
+}

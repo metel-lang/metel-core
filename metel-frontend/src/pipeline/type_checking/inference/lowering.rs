@@ -860,6 +860,10 @@ fn lower_projections_in_expr(expr: &Expr, generics: &std::collections::HashSet<S
             value: Box::new(go(value)),
             span: span.clone(),
         },
+        Expr::ParamAbsent { operand, span } => Expr::ParamAbsent {
+            operand: Box::new(go(operand)),
+            span: span.clone(),
+        },
         Expr::Assign {
             target,
             op,

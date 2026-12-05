@@ -2301,6 +2301,20 @@ fn construct_unaryop(
     expected_ty: Option<&Type>,
     ctx: &mut ConstructCtx,
 ) -> Result<TypedExpr, MetelError> {
+    // RFC-0248: the argument a final `..` leaves to the callee's default takes the parameter's type;
+    // its `()` operand is a placeholder, never checked against it.
+    if matches!(op, UnaryOp::Omitted) {
+        return Ok(TypedExpr::UnaryOp(
+            UnaryOp::Omitted,
+            Box::new(TypedExpr::Literal(
+                Literal::Unit,
+                Type::unit(),
+                span.clone(),
+            )),
+            expected_ty.cloned().unwrap_or(Type::Never),
+            span.clone(),
+        ));
+    }
     let operand = match (op, operand) {
         (UnaryOp::Neg, Expr::Literal(lit @ Literal::Int(_), literal_span)) => {
             ctx.construct_literal_expr(lit, expected_ty, literal_span, true)?
@@ -2319,7 +2333,8 @@ fn construct_unaryop(
             }
             t.clone()
         }
-        UnaryOp::Not => Type::Boolean,
+        UnaryOp::Not | UnaryOp::Absent => Type::Boolean,
+        UnaryOp::Omitted => unreachable!("an omitted argument returns above"),
         // metel-core#280: addressability is checked here, not at run time. The rule is
         // purely syntactic on the typed AST, so it was always static-determinable; the
         // evaluator used to decide it with the same predicate and raise

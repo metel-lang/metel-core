@@ -212,6 +212,7 @@ fn record_impl_method_params(impl_block: &ImplBlock, acc: &mut ModuleAlloc) {
                     aspect: impl_block.aspect_name.clone(),
                 },
                 names: declared_param_names(method),
+                defaults: declared_param_defaults(&method.params),
                 span: method.span.clone(),
             },
         ));
@@ -231,6 +232,7 @@ fn record_aspect_method_params(aspect: &AspectDecl, acc: &mut ModuleAlloc) {
                     .filter(|param| param.receiver.is_none())
                     .map(|param| param.name.clone())
                     .collect(),
+                defaults: declared_param_defaults(&method.params),
                 span: method.span.clone(),
             },
         ));
@@ -243,6 +245,15 @@ fn declared_param_names(fun: &FunDecl) -> std::rc::Rc<[String]> {
         .iter()
         .filter(|param| param.receiver.is_none())
         .map(|param| param.name.clone())
+        .collect()
+}
+
+/// Which value parameters declare a default (RFC-0248), receiver excluded, aligned with the names.
+fn declared_param_defaults(params: &[crate::data::ast::Param]) -> std::rc::Rc<[bool]> {
+    params
+        .iter()
+        .filter(|param| param.receiver.is_none())
+        .map(|param| param.default.is_some())
         .collect()
 }
 
@@ -269,6 +280,8 @@ pub enum MethodOwner {
 pub struct MethodParams {
     pub owner: MethodOwner,
     pub names: std::rc::Rc<[String]>,
+    /// Which of `names` declare a default (RFC-0248), aligned with them.
+    pub defaults: std::rc::Rc<[bool]>,
     /// Where the method is declared, for diagnostics.
     pub span: Span,
 }
@@ -299,7 +312,10 @@ pub struct BindingSpans {
     /// A function's declared value-parameter names, receiver excluded, in declaration order, keyed by
     /// the function's symbol (RFC-0223, metel-core#1858). A call binds keyword arguments against
     /// these; a type carries no names, so this is the one place a callee's parameter names live.
-    callee_params: HashMap<super::SymbolId, std::rc::Rc<[String]>>,
+    callee_params: HashMap<BindingId, std::rc::Rc<[String]>>,
+    /// Which of each function's value parameters declare a default (RFC-0248), aligned with
+    /// `callee_params`.
+    callee_defaults: HashMap<BindingId, std::rc::Rc<[bool]>>,
     /// Every aspect and impl method's declared parameter names by method name, graph-wide. A method
     /// call resolves its receiver only during checking, so it finds the names here by the method's
     /// name and narrows by owner (RFC-0223, metel-core#1858). Shared, so each module's inference pass
@@ -334,8 +350,17 @@ impl BindingSpans {
     /// `None` when `symbol` is not a function the identity walk recorded (a builtin, a native with no
     /// declaration here).
     #[must_use]
-    pub fn callee_params(&self, symbol: super::SymbolId) -> Option<&[String]> {
-        self.callee_params.get(&symbol).map(|names| &**names)
+    pub fn callee_params(&self, binding: BindingId) -> Option<&[String]> {
+        self.callee_params.get(&binding).map(|names| &**names)
+    }
+
+    /// Which of the function's value parameters declare a default (RFC-0248), aligned with
+    /// [`Self::callee_params`].
+    #[must_use]
+    pub fn callee_defaults(&self, binding: BindingId) -> Option<&[bool]> {
+        self.callee_defaults
+            .get(&binding)
+            .map(|defaults| &**defaults)
     }
 
     /// A shared handle on every declared method's parameter names, by method name.
@@ -353,8 +378,21 @@ impl BindingSpans {
             .iter()
             .filter(|(span, _)| span.filename == filename)
             .filter_map(|(span, binding)| {
-                let names = self.callee_params.get(&binding.as_global()?)?;
+                let names = self.callee_params.get(binding)?;
                 Some((span.clone(), std::rc::Rc::clone(names)))
+            })
+            .collect()
+    }
+
+    /// As [`Self::callee_params_in_file`], for which parameters declare a default (RFC-0248).
+    #[must_use]
+    pub fn callee_defaults_in_file(&self, filename: &str) -> HashMap<Span, std::rc::Rc<[bool]>> {
+        self.bindings
+            .iter()
+            .filter(|(span, _)| span.filename == filename)
+            .filter_map(|(span, binding)| {
+                let defaults = self.callee_defaults.get(binding)?;
+                Some((span.clone(), std::rc::Rc::clone(defaults)))
             })
             .collect()
     }
@@ -409,7 +447,10 @@ pub fn allocate_module(
                     // top-level function's identity off the span like any other binding.
                     acc.method_body_spans
                         .insert(fun.span.clone(), BindingId::Global(sym));
-                    acc.callee_params.insert(sym, declared_param_names(fun));
+                    acc.callee_params
+                        .insert(BindingId::Global(sym), declared_param_names(fun));
+                    acc.callee_defaults
+                        .insert(BindingId::Global(sym), declared_param_defaults(&fun.params));
                     walk_body(
                         BindingId::Global(sym),
                         &fun.params,
@@ -491,6 +532,7 @@ pub fn allocate_module(
     binding_spans.declared_type_params = acc.declared_type_params;
     binding_spans.type_decl_params = acc.type_decl_params;
     binding_spans.callee_params = acc.callee_params;
+    binding_spans.callee_defaults = acc.callee_defaults;
     for (method, params) in acc.method_params {
         std::rc::Rc::make_mut(&mut binding_spans.method_params)
             .entry(method)
@@ -538,7 +580,8 @@ struct ModuleAlloc {
     type_param_spans: HashMap<Span, TypeParamId>,
     declared_type_params: HashMap<Span, Vec<(String, TypeParamId)>>,
     type_decl_params: HashMap<super::SymbolId, Vec<(String, TypeParamId)>>,
-    callee_params: HashMap<super::SymbolId, std::rc::Rc<[String]>>,
+    callee_params: HashMap<BindingId, std::rc::Rc<[String]>>,
+    callee_defaults: HashMap<BindingId, std::rc::Rc<[bool]>>,
     method_params: Vec<(String, MethodParams)>,
 }
 
@@ -604,6 +647,9 @@ pub fn allocate_graph(
         binding_spans
             .callee_params
             .extend(allocation.binding_spans.callee_params);
+        binding_spans
+            .callee_defaults
+            .extend(allocation.binding_spans.callee_defaults);
         for (method, entries) in allocation.binding_spans.method_params.iter() {
             std::rc::Rc::make_mut(&mut binding_spans.method_params)
                 .entry(method.clone())
@@ -1192,6 +1238,17 @@ impl Walker<'_> {
                     DefinitionKind::NestedFn,
                     LexicalSeg::NestedFn(f.name.clone()),
                 );
+                // A local function binds keyword arguments and `..` by its declared parameters
+                // too (RFC-0223, RFC-0248).
+                if let Some(&id) = self.scopes.last().and_then(|s| s.names.get(&f.name)) {
+                    let binding = BindingId::Local(id);
+                    self.acc
+                        .callee_params
+                        .insert(binding, declared_param_names(f));
+                    self.acc
+                        .callee_defaults
+                        .insert(binding, declared_param_defaults(&f.params));
+                }
             }
         }
         for decl in &block.stmts {
@@ -1589,6 +1646,7 @@ impl Walker<'_> {
             Expr::RepeatArray(x, _, _)
             | Expr::UnaryOp(_, x, _)
             | Expr::NamedArg { value: x, .. }
+            | Expr::ParamAbsent { operand: x, .. }
             | Expr::FieldAccess { object: x, .. }
             | Expr::Cast { expr: x, .. }
             | Expr::Ascribe { expr: x, .. } => self.walk_expr(x),

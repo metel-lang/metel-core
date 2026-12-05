@@ -553,9 +553,17 @@ fn infer_expr_inner(
         Expr::Literal(lit, _) => Ok(infer_literal(lit, ctx)),
         // RFC-0248: a call that can use defaults consumes its final `..` while binding its arguments;
         // one that reaches here is a call whose callee declares no defaults it could apply.
+        Expr::ParamAbsent { operand, .. } => {
+            infer_expr(operand, ctx, fun_generalizations)?;
+            Ok(InferType::bool())
+        }
+        // RFC-0248: call binding consumes a final `..`; one reaching here was not bound against a
+        // declared function.
         Expr::UseDefaults(span) => Err(MetelError::type_error(
             TypeErrorCode::T0004,
-            "`..` applies declared defaults, but this call's callee declares none".to_string(),
+            "a final `..` applies the declared defaults of a named function; this callee declares \
+             none"
+                .to_string(),
             span,
         )),
         Expr::Ident(name, span) => {
@@ -860,7 +868,8 @@ fn infer_expr_inner(
             args,
             span,
             input_first,
-        } if super::super::keyword_binding::has_keyword(args)
+        } if (super::super::keyword_binding::has_keyword(args)
+            || omits_defaulted_parameters(callee, args, ctx))
             && keyword_callee_is_defined(callee, ctx) =>
         {
             // RFC-0223: bind the keywords against the callee's declared names, then type the call as
@@ -3801,14 +3810,24 @@ fn keyword_call_positional(
     ctx: &InferContext,
 ) -> Result<Vec<Expr>, MetelError> {
     let names = ctx.callee_params_at(callee.span());
+    let defaults = ctx.callee_defaults_at(callee.span());
     super::super::keyword_binding::positional_for_call(
         callee,
         args,
         span,
         names.as_deref(),
+        defaults.as_deref(),
         ctx.method_params(),
     )
     .map(|positional| positional.args)
+}
+
+/// Whether a positional call leaves out parameters of a callee that declares defaults, without the
+/// final `..` (RFC-0248). Such a call goes through binding, whose arity error then names the missing
+/// parameters and suggests `..`; binding never succeeds for it, so the call is not bound twice.
+fn omits_defaulted_parameters(callee: &Expr, args: &[Expr], ctx: &InferContext) -> bool {
+    ctx.callee_defaults_at(callee.span())
+        .is_some_and(|defaults| defaults.contains(&true) && args.len() < defaults.len())
 }
 
 // Keep RFC-0223 undefined-callee diagnostics independent of constructor syntax.
