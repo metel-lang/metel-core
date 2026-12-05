@@ -1141,6 +1141,10 @@ impl BodyFreezer<'_, '_> {
         let kind = match expression {
             Expr::Ident(name, span) => self.identifier(name, span)?,
             Expr::Literal(literal, _) => AbstractExprKind::Literal(literal.clone()),
+            // RFC-0248: an argument left to its default moves and borrows nothing at the call.
+            Expr::UnaryOp(UnaryOp::Omitted, _, _) => {
+                AbstractExprKind::Literal(crate::data::ast::Literal::Unit)
+            }
             Expr::Path(_, _, span) => self.selected_path(span)?,
             Expr::ResolvedPath {
                 symbol_id: Some(id),

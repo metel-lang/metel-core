@@ -679,6 +679,79 @@ fn with_default_prologue(
     Ok(body)
 }
 
+/// Add `method` to an aspect's methods, followed by its defaults companion when it declares defaults.
+fn push_with_companion(
+    methods: &mut Vec<AspectMethod>,
+    method: AspectMethod,
+) -> Result<(), MetelError> {
+    let companion = defaults_companion_method(&method)?;
+    methods.push(method);
+    methods.extend(companion);
+    Ok(())
+}
+
+/// RFC-0248: the hidden aspect method that applies `method`'s defaults, when it declares any (see
+/// [`crate::data::ast::DEFAULTS_COMPANION_SUFFIX`]). Its default body is the defaults prologue followed by
+/// the call of `method` with every parameter, so the defaults are resolved once, in the aspect's scope,
+/// and each implementation receives the completed argument list.
+///
+/// Its nodes need spans of their own, because identity keys bindings by span: each parameter's span is
+/// widened past the written parameter, so its binding and its prologue's spans differ from the written
+/// method's, and the call's nodes take short prefixes of the method's span.
+fn defaults_companion_method(method: &AspectMethod) -> Result<Option<AspectMethod>, MetelError> {
+    if !method.params.iter().any(|p| p.default.is_some()) {
+        return Ok(None);
+    }
+    let name = crate::data::ast::defaults_companion(&method.name);
+    let widened = |span: &Span, by: usize| Span {
+        end: span.end + by,
+        ..span.clone()
+    };
+    let params: Vec<Param> = method
+        .params
+        .iter()
+        .map(|p| Param {
+            span: widened(&p.span, 100),
+            ..p.clone()
+        })
+        .collect();
+    let args: Vec<Expr> = params
+        .iter()
+        .filter(|p| p.receiver.is_none())
+        .map(|p| Expr::Ident(p.name.clone(), widened(&p.span, 1)))
+        .collect();
+    let at = |k: usize| inner_span(&method.span, 0, k);
+    // A default body cannot yet call an aspect function that takes no receiver (`Self::f(..)`).
+    if !params.iter().any(|p| p.receiver.is_some()) {
+        return Err(MetelError::not_implemented(
+            "a default value on a parameter of an aspect function without a receiver \
+             (RFC-0248, metel-core#2352)",
+        ));
+    }
+    let call = Expr::MethodCall {
+        receiver: Box::new(Expr::Ident("self".to_string(), at(3))),
+        input_first: false,
+        method: method.name.clone(),
+        type_args: Vec::new(),
+        args,
+        span: at(2),
+    };
+    let body = Block {
+        stmts: Vec::new(),
+        tail: Some(Box::new(call)),
+        span: at(1),
+    };
+    let body = with_default_prologue(&method.name, &params, body)?;
+    Ok(Some(AspectMethod {
+        name,
+        generics: Vec::new(),
+        params,
+        return_type: method.return_type.clone(),
+        default_body: Some(body),
+        span: at(4),
+    }))
+}
+
 /// The part `[from, to)` of `span`, by offset into it, on the span's first line.
 fn inner_span(span: &Span, from: usize, to: usize) -> Span {
     Span {
@@ -1399,9 +1472,10 @@ fn parse_aspect_method(
     }
     let scope = row_binders::Scope::of_aspect_method(aspect_generics, &generics);
     row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
-    if params.iter().any(|p| p.default.is_some()) {
+    if !generics.is_empty() && params.iter().any(|p| p.default.is_some()) {
         return Err(MetelError::not_implemented(
-            "a default value on an aspect method's parameter (RFC-0248, metel-core#2352)",
+            "a default value on a parameter of an aspect method with generic parameters of its own \
+             (RFC-0248, metel-core#2352)",
         ));
     }
     Ok(AspectMethod {
@@ -4980,7 +5054,7 @@ fn parse_aspect_decl(
                 assoc_types.push(parse_assoc_type_decl(p, filename)?);
             }
             Rule::aspect_method => {
-                methods.push(parse_aspect_method(p, filename, &generics)?);
+                push_with_companion(&mut methods, parse_aspect_method(p, filename, &generics)?)?;
             }
             _ => {}
         }

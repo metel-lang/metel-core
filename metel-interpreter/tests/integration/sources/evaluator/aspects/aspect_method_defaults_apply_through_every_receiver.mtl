@@ -1,0 +1,51 @@
+// RFC-0248 (metel-core#2352): an aspect method's defaults come from the aspect declaration, whether the
+// call goes through a concrete receiver, a bound or an aspect object, and the implementation receives the
+// completed argument list. A default may read an earlier parameter.
+aspect Sized {
+    fun size(&self, scale: i64 := 2, offset: i64 := scale + 1) -> i64;
+
+    // A default method may declare defaults of its own, and pass `..` on.
+    fun doubled(&self, by: i64 := 3) -> i64 {
+        self.size(by, ..) * 2
+    }
+}
+
+struct Square {
+    side: i64,
+}
+
+extend Square: Sized {
+    fun size(&self, scale: i64, offset: i64) -> i64 {
+        self.side * scale + offset
+    }
+}
+
+struct Line {
+    len: i64,
+}
+
+extend Line: Sized {
+    fun size(&self, scale: i64, offset: i64) -> i64 {
+        self.len + scale * 100 + offset
+    }
+}
+
+fun measure<T: Sized>(x: T) -> i64 {
+    x.size(..)
+}
+
+fun main() {
+    let square := Square(side = 5);
+    // A concrete receiver.
+    assert(square.size(..) == 13);
+    assert(square.size(10, ..) == 61);
+    assert(square.size(offset = 0, ..) == 10);
+    assert(square.size(1, 1) == 6);
+    // A bound.
+    assert(measure(Line(len = 7)) == 210);
+    // A default method's own defaults.
+    assert(Square(side = 1).doubled(..) == 14);
+    // An aspect object.
+    let shape: dyn Sized := Line(len = 1);
+    assert(shape.size(..) == 204);
+}

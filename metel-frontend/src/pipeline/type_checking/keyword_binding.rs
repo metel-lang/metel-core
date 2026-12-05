@@ -252,6 +252,10 @@ pub(super) struct Positional {
     /// into a temporary in written order. `None` when the written order is unobservable: the call is
     /// already in declaration order, or at most one argument is not a literal.
     pub written_to_param: Option<Vec<usize>>,
+    /// RFC-0248: when the callee is an aspect method and the call leaves a parameter to its default,
+    /// the hidden method to call instead, which applies the aspect's defaults
+    /// ([`crate::data::ast::defaults_companion`]).
+    pub companion: Option<String>,
 }
 
 /// Rewrite the arguments of a call that names some of them into the positional argument list of the
@@ -317,7 +321,90 @@ pub(super) fn to_positional(
             })
             .collect(),
         written_to_param,
+        companion: None,
     })
+}
+
+/// `callee`, calling `companion` in place of the method its path names (RFC-0248 legality-5).
+pub(super) fn callee_calling(callee: &Expr, companion: Option<&str>) -> Expr {
+    match (callee, companion) {
+        (Expr::Path(segments, segment_spans, span), Some(companion)) => {
+            let mut segments = segments.clone();
+            if let Some(last) = segments.last_mut() {
+                *last = companion.to_string();
+            }
+            Expr::Path(segments, segment_spans.clone(), span.clone())
+        }
+        _ => callee.clone(),
+    }
+}
+
+/// Whether a method call without `..` or keywords leaves out parameters that declare defaults
+/// (RFC-0248): every method of that name has more parameters than the call passes, and the ones it
+/// leaves out of the first all declare a default. Such a call goes through binding, whose arity error
+/// suggests `..`; binding never succeeds for it, so it is not bound twice.
+pub(super) fn method_omits_defaults(
+    method: &str,
+    args: &[Expr],
+    methods: &std::collections::HashMap<String, Vec<MethodParams>>,
+) -> bool {
+    let candidates = methods.get(method).map_or(&[][..], Vec::as_slice);
+    !candidates.is_empty()
+        && candidates.iter().all(|c| {
+            let defaults = effective_defaults(c, candidates);
+            args.len() < c.names.len()
+                && defaults
+                    .get(args.len()..)
+                    .is_some_and(|rest| rest.iter().all(|d| *d))
+        })
+}
+
+/// Whether binding left some parameter to its default.
+fn uses_a_default(positional: &Positional) -> bool {
+    positional
+        .args
+        .iter()
+        .any(|arg| matches!(arg, Expr::UnaryOp(crate::data::ast::UnaryOp::Omitted, _, _)))
+}
+
+/// `positional` calling the defaults companion of `method` when its defaults are an aspect's and the call
+/// leaves a parameter to one (RFC-0248 legality-5).
+fn with_companion(mut positional: Positional, method: &str, aspect_defaults: bool) -> Positional {
+    if aspect_defaults && uses_a_default(&positional) {
+        positional.companion = Some(crate::data::ast::defaults_companion(method));
+    }
+    positional
+}
+
+/// The defaults a method candidate binds with: an aspect implementation's are its aspect's (RFC-0248
+/// legality-5), so an implementation, which declares none, agrees with the aspect it implements.
+fn effective_defaults<'a>(
+    candidate: &'a MethodParams,
+    candidates: &'a [MethodParams],
+) -> &'a [bool] {
+    if let MethodOwner::Impl {
+        aspect: Some(aspect),
+        ..
+    } = &candidate.owner
+        && let Some(declared) = candidates
+            .iter()
+            .find(|c| matches!(&c.owner, MethodOwner::Aspect(a) if a == aspect))
+    {
+        return &declared.defaults;
+    }
+    &candidate.defaults
+}
+
+/// Whether `candidate` is an aspect method or an implementation of one.
+fn is_aspect_method(candidate: &MethodParams) -> bool {
+    matches!(
+        candidate.owner,
+        MethodOwner::Aspect(_)
+            | MethodOwner::Impl {
+                aspect: Some(_),
+                ..
+            }
+    )
 }
 
 /// The method names a keyword call binds against, found by the method's name.
@@ -330,7 +417,7 @@ fn method_names<'a>(
     method: &str,
     candidates: &'a [MethodParams],
     head: Option<&str>,
-) -> Result<(&'a [String], &'a [bool]), MetelError> {
+) -> Result<(&'a [String], &'a [bool], bool), MetelError> {
     let narrowed: Vec<&MethodParams> = match head {
         Some(head) => candidates
             .iter()
@@ -349,11 +436,21 @@ fn method_names<'a>(
              (RFC-0223, metel-core#1858)"
         )));
     };
+    let defaults = effective_defaults(first, candidates);
     if pool
         .iter()
-        .all(|c| c.names == first.names && c.defaults == first.defaults)
+        .all(|c| c.names == first.names && effective_defaults(c, candidates) == defaults)
     {
-        Ok((&first.names, &first.defaults))
+        // RFC-0248: an aspect's defaults are applied by its companion, another method's by its own
+        // prologue; candidates that mix the two need binding by receiver type.
+        let aspect = pool.iter().any(|c| is_aspect_method(c));
+        if aspect && defaults.contains(&true) && pool.iter().any(|c| !is_aspect_method(c)) {
+            return Err(MetelError::not_implemented(format!(
+                "`..` on `{method}`, which names both an aspect method with defaults and another \
+                 method, until binding by receiver type (RFC-0248, metel-core#1858)"
+            )));
+        }
+        Ok((&first.names, defaults, aspect))
     } else {
         Err(MetelError::not_implemented(format!(
             "keyword arguments on `{method}`: methods of that name declare different parameter \
@@ -384,13 +481,14 @@ pub(super) fn positional_for_call(
         && let [.., owner, name] = segments.as_slice()
     {
         let candidates = methods.get(name).map_or(&[][..], Vec::as_slice);
-        let (names, defaults) = method_names(name, candidates, Some(owner))?;
-        return to_positional(
+        let (names, defaults, aspect) = method_names(name, candidates, Some(owner))?;
+        let positional = to_positional(
             &format!("{owner}::{name}"),
             &CalleeNames::Declared(names, defaults),
             args,
             span,
-        );
+        )?;
+        return Ok(with_companion(positional, name, aspect));
     }
     let Some(name) = callee_name(callee) else {
         return Err(MetelError::not_implemented(
@@ -454,8 +552,9 @@ pub(super) fn positional_for_method(
     receiver_head: Option<&str>,
 ) -> Result<Positional, MetelError> {
     let candidates = methods.get(method).map_or(&[][..], Vec::as_slice);
-    let (names, defaults) = method_names(method, candidates, receiver_head)?;
-    to_positional(method, &CalleeNames::Declared(names, defaults), args, span)
+    let (names, defaults, aspect) = method_names(method, candidates, receiver_head)?;
+    let positional = to_positional(method, &CalleeNames::Declared(names, defaults), args, span)?;
+    Ok(with_companion(positional, method, aspect))
 }
 
 fn unwrap_keyword(arg: &Expr) -> &Expr {
