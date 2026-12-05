@@ -1,0 +1,11 @@
+// A module that declares its own `fun assert` shadows the standard one (METEL-181).
+
+fun assert(x: i64) -> i64 {
+    x * 2
+}
+
+fun main() {
+    // The local `assert` takes an i64 and returns a value, which the standard one never could.
+    let doubled := assert(21);
+    println(doubled);
+}

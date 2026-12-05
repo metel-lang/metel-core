@@ -53,24 +53,17 @@ fn local_binding_shadows_top_level_declaration() {
 }
 
 #[test]
-fn overloaded_name_reference_does_not_resolve_to_a_stale_id() {
-    // ADR-0042 regression: an overloaded name has no single unambiguous
-    // declaration — `symbols[(module, "print")]` is a leftover artifact of the
-    // initial interning pass (whichever overload happened to be interned last),
-    // never a real identity anything registers a runtime value under. A bare
-    // reference to it (here, used as a first-class value, not a call — call
-    // sites go through the separate overload-selection path in
-    // `typechecker::overload` entirely) must not resolve to that stale id.
+fn two_functions_of_one_name_are_a_duplicate_declaration() {
+    // metel-core#2344: free functions are not overloaded, so a second `fun` of one name is
+    // rejected like any other duplicate, whatever its parameter types.
     let graph = single_module_graph(
         "fun print(x: i64) {}\n\
          fun print(x: String) {}\n\
-         fun main() { let f := print; }",
+         fun main() {}",
     );
-    let names = resolve(&graph).unwrap();
-    let stale_id = names.symbols[&(vec![], Namespace::Value, "print".to_string())];
+    let error = resolve(&graph).unwrap_err();
     assert!(
-        !names.references.values().any(|&id| id == stale_id),
-        "a reference to an overloaded name must not resolve to the interning \
-         pass's leftover single-declaration id"
+        error.to_string().contains("T0037") && error.to_string().contains("`print`"),
+        "{error}"
     );
 }

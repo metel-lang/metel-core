@@ -1001,13 +1001,7 @@ fn register_core_natives_from_embedded(runtime: &mut RuntimeRegistry) {
                 let Some(binding) = &fun.native else { continue };
                 let key = key_for(binding);
                 let value = Value::Callable(native_host_impl(key));
-                // Overloaded std::core definitions (the assert pair) register
-                // under their canonical overload SymbolId — the same id the
-                // typechecker stamps into call sites in every module.
-                match crate::pipeline::type_checking::core_native_symbol(fun) {
-                    Some(id) => runtime.register_symbol_value(id, value),
-                    None => runtime.register_std_core_value(fun.name.clone(), value),
-                }
+                runtime.register_std_core_value(fun.name.clone(), value);
             }
             crate::data::ast::Decl::Impl(ib) => {
                 let crate::data::ast::TypeExpr::Named(target_name, _, _) = &ib.target_type else {
@@ -1152,7 +1146,7 @@ pub(super) fn register_builtins(runtime: &mut RuntimeRegistry) {
         )
     );
 
-    // clock / assert (both overloads) / dbg are registered by
+    // clock / assert / assert_msg / dbg are registered by
     // register_core_natives_from_embedded above.
 }
 

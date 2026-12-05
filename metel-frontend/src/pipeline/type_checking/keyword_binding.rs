@@ -14,7 +14,6 @@
 use crate::data::ast::{Expr, Span};
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::{MethodOwner, MethodParams};
-use crate::pipeline::type_checking::type_engine::OverloadEntry;
 
 /// One declared parameter of the callee, in declaration order, excluding the receiver.
 #[derive(Debug, Clone, Copy)]
@@ -294,7 +293,7 @@ fn method_names<'a>(
 /// construction passes so they bind identically.
 ///
 /// `names` are the declared parameter names of the function the callee resolves to, when it resolves
-/// to one (an overloaded name is selected by [`select_overload`] instead); `methods` are every declared method of the callee's name, for a path callee `Type::name`
+/// to one; `methods` are every declared method of the callee's name, for a path callee `Type::name`
 /// (an associated function). Anything else, a constructor or a variant, is not yet
 /// bound (metel-core#1858).
 ///
@@ -319,7 +318,7 @@ pub(super) fn positional_for_call(
             span,
         );
     }
-    let Some(name) = super::overload::callee_name(callee) else {
+    let Some(name) = callee_name(callee) else {
         return Err(MetelError::not_implemented(
             "keyword arguments on a call whose callee is not a plain function name or a path \
              (RFC-0223, metel-core#1858)",
@@ -331,70 +330,13 @@ pub(super) fn positional_for_call(
     }
 }
 
-/// The overload candidate a keyword call selects (RFC-0223 legality-5), with how its arguments bind.
-///
-/// A candidate takes the call only if the call's keywords name some of its own parameters and the
-/// arguments fill every slot; the resulting per-slot argument types must then equal the candidate's
-/// parameter types. `arg_types` are the written arguments' types, in written order. `Ok(None)` means
-/// some candidate binds by name but none by type, so the caller reports the ordinary no-match error.
-///
-/// # Errors
-/// T0039 when no candidate binds the call by name, listing each candidate's parameters.
-pub(super) fn select_overload<'a>(
-    name: &str,
-    entries: &'a [OverloadEntry],
-    args: &[Expr],
-    arg_types: &[crate::data::types::Type],
-    span: &Span,
-) -> Result<Option<(&'a OverloadEntry, Binding)>, MetelError> {
-    let mut any_binds = false;
-    for entry in entries {
-        let params: Vec<ParamSlot<'_>> = entry
-            .param_names
-            .iter()
-            .map(|name| ParamSlot { name })
-            .collect();
-        let Ok(binding) = bind_arguments(name, &params, args, span) else {
-            continue;
-        };
-        any_binds = true;
-        let types_match = binding
-            .arg_for_param
-            .iter()
-            .zip(&entry.params)
-            .all(|(&written, param)| arg_types.get(written) == Some(param));
-        if types_match {
-            return Ok(Some((entry, binding)));
-        }
+/// If `callee` is a bare name reference (`Ident` or a normalized `ResolvedPath`), that name.
+pub(super) fn callee_name(callee: &Expr) -> Option<&str> {
+    match callee {
+        Expr::Ident(name, _) => Some(name.as_str()),
+        Expr::ResolvedPath { resolved, .. } => Some(resolved.as_str()),
+        _ => None,
     }
-    if any_binds {
-        return Ok(None);
-    }
-    let candidates: Vec<String> = entries
-        .iter()
-        .map(|entry| format!("({})", entry.param_names.join(", ")))
-        .collect();
-    Err(MetelError::type_error(
-        TypeErrorCode::T0039,
-        format!(
-            "no overload of `{name}` takes these keyword arguments; its candidates declare {}",
-            candidates.join(", ")
-        ),
-        span,
-    ))
-}
-
-/// The positional call a keyword call to the already selected overload `entry` is equivalent to.
-///
-/// # Errors
-/// The binder's errors, which cannot occur for a selection [`select_overload`] made.
-pub(super) fn positional_for_entry(
-    name: &str,
-    entry: &OverloadEntry,
-    args: &[Expr],
-    span: &Span,
-) -> Result<Positional, MetelError> {
-    to_positional(name, &CalleeNames::Declared(&entry.param_names), args, span)
 }
 
 /// Whether the methods named `method` declare different parameter names, so binding a keyword call

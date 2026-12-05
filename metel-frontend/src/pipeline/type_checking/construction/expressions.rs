@@ -727,7 +727,7 @@ fn construct_expr_inner(
         }
         Expr::BinOp(lhs, op, rhs, span) => construct_binop(lhs, op, rhs, span, ctx),
         // RFC-0223: a keyword argument has the type of its value; the call that holds it binds it to
-        // a parameter (an overloaded call constructs its arguments as written to select a candidate).
+        // a parameter.
         Expr::NamedArg { value, .. } => construct_expr(value, expected_ty, ctx),
         Expr::UnaryOp(op, operand, span) => {
             // For negation, propagate expected_ty to the operand so `-100` in
@@ -952,9 +952,7 @@ fn construct_expr_inner(
             span,
             input_first,
         } if super::super::keyword_binding::has_keyword(args)
-            && keyword_callee_is_defined(callee, ctx)
-            && !super::super::overload::callee_name(callee)
-                .is_some_and(|name| ctx.overloads.contains_key(name)) =>
+            && keyword_callee_is_defined(callee, ctx) =>
         {
             // RFC-0223: construct the ordinary positional call the keyword call is equivalent to.
             let names = ctx
@@ -2804,11 +2802,10 @@ fn keyword_argument_local(call_span: &Span, written: usize) -> crate::identity::
 // Keep RFC-0223 undefined-callee diagnostics independent of constructor syntax.
 fn keyword_callee_is_defined(callee: &Expr, ctx: &ConstructCtx) -> bool {
     match callee {
-        Expr::Ident(name, _) => {
+        Expr::Ident(..) => {
             ctx.binding_id_at(callee.span()).is_some()
                 || ctx.lookup_at(callee.span()).is_some()
                 || ctx.scheme_at(callee.span()).is_some()
-                || ctx.overloads.contains_key(name)
         }
         _ => true,
     }

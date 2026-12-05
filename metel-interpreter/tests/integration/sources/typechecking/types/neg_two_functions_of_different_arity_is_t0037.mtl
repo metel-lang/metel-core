@@ -1,0 +1,6 @@
+// metel-core#2344: free functions are not overloaded. A second `fun` of one name is a duplicate
+// declaration even when it takes a different number of parameters.
+fun f(w: i64, h: i64) -> i64 { w * h }
+fun f(s: i64) -> i64 { s * s }
+
+fun main() {}

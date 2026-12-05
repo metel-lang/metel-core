@@ -22,15 +22,10 @@ use std::fmt;
 /// | `Declared` | [`SymbolTable`] | a named top-level declaration, or an impl/aspect method key, in a user module |
 /// | `Std` | [`SymbolTable`] | the same, in an embedded standard-library module: the module's index in the embedded table and the declaration's rank in that module |
 /// | `BlockLocal` | [`BlockLocalAllocator`] | a struct or enum declared inside a block |
-/// | `Overload` | `type_checking::overload` | a free-function overload definition in a user module (METEL-180): the name's `Declared` symbol and the definition's position among that name's overloads |
-/// | `CoreOverload` | `type_checking::overload` | an overload definition in the embedded `std::core`: its index in that table's declaration order |
-///
-/// Neither overload kind comes from a counter, so an overload's id is a function of the program, not of
-/// what was compiled before it in the process (ADR-0065 step 2, `LIMIT-NAME-RESOLUTION-002`).
 ///
 /// There is deliberately no `Ord`: an order over kinds carries no meaning code should rely on.
 ///
-/// Code outside this crate cannot build a payload, or call the constructors that mint an overload id,
+/// Code outside this crate cannot build a payload, or call the constructor that mints a std id,
 /// from a number (these are the regression guards for ADR-0065 Decision 2):
 ///
 /// ```compile_fail,E0423
@@ -40,18 +35,7 @@ use std::fmt;
 ///
 /// ```compile_fail,E0624
 /// use metel_frontend::identity::symbols::SymbolId;
-/// let _ = SymbolId::core_overload(1);
-/// ```
-///
-/// ```compile_fail,E0624
-/// use metel_frontend::identity::symbols::SymbolId;
 /// let _ = SymbolId::std(1, 2);
-/// ```
-///
-/// ```compile_fail,E0624
-/// use metel_frontend::identity::symbols::{SymbolId, SymbolTable};
-/// let group = SymbolTable::new().intern(&[], Namespace::Value, "f");
-/// let _ = SymbolId::overload(group, 0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolId {
@@ -59,8 +43,6 @@ pub enum SymbolId {
     Declared(DeclaredIndex),
     Std(StdIndex),
     BlockLocal(BlockLocalIndex),
-    Overload(OverloadId),
-    CoreOverload(CoreOverloadIndex),
 }
 
 /// Declares a private-payload index type. It prints as the bare number, so `SymbolId::Declared(42)`
@@ -87,11 +69,6 @@ symbol_index!(
     /// The index of a [`SymbolId::BlockLocal`]; built only by [`BlockLocalAllocator`].
     BlockLocalIndex
 );
-symbol_index!(
-    /// The index of a [`SymbolId::CoreOverload`] in the embedded `std::core` overload table's
-    /// declaration order; built only by the crate-private [`SymbolId::core_overload`].
-    CoreOverloadIndex
-);
 
 /// The id of a declaration inside an embedded standard-library module. It depends only on the
 /// stdlib's own source, never on the program being compiled or on which other std modules it loads:
@@ -110,67 +87,12 @@ impl fmt::Debug for StdIndex {
     }
 }
 
-/// The symbol an overload group is named by: the name's id in the module that defines it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum OverloadGroup {
-    Declared(DeclaredIndex),
-    Std(StdIndex),
-}
-
-impl fmt::Debug for OverloadGroup {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            OverloadGroup::Declared(index) => fmt::Debug::fmt(index, f),
-            OverloadGroup::Std(index) => write!(f, "std{index:?}"),
-        }
-    }
-}
-
-/// The payload of a [`SymbolId::Overload`]: the `Declared` or `Std` symbol of the overloaded name in
-/// the module that defines it, and the definition's position among that name's overloads in source
-/// order. Built only by the crate-private [`SymbolId::overload`].
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct OverloadId {
-    group: OverloadGroup,
-    ordinal: u32,
-}
-
-impl fmt::Debug for OverloadId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}#{}", self.group, self.ordinal)
-    }
-}
-
 impl SymbolId {
-    /// The id of the `ordinal`-th overload definition, in source order, of the function named by
-    /// `group`, which must be the `Declared` or `Std` symbol of that name in the module that defines
-    /// it. `None` when `group` is neither.
-    ///
-    /// The result depends only on the arguments, so compiling the same program twice yields the same
-    /// ids, and two modules that overload the same name get different ones because their `group`s
-    /// differ.
-    #[must_use]
-    pub(crate) fn overload(group: SymbolId, ordinal: u32) -> Option<SymbolId> {
-        let group = match group {
-            SymbolId::Declared(group) => OverloadGroup::Declared(group),
-            SymbolId::Std(group) => OverloadGroup::Std(group),
-            _ => return None,
-        };
-        Some(SymbolId::Overload(OverloadId { group, ordinal }))
-    }
-
     /// The id of the `item`-th declaration, by sorted key, of the embedded std module at position
     /// `module` in the embedded table.
     #[must_use]
     pub(crate) const fn std(module: u16, item: u16) -> SymbolId {
         SymbolId::Std(StdIndex { module, item })
-    }
-
-    /// The id of the `index`-th overload definition in the embedded `std::core` table, counted in
-    /// that table's declaration order.
-    #[must_use]
-    pub(crate) const fn core_overload(index: u32) -> SymbolId {
-        SymbolId::CoreOverload(CoreOverloadIndex(index))
     }
 
     /// A `Declared` id for a test, so unit tests inside this crate can name an id without
@@ -506,16 +428,14 @@ mod architecture_evidence_tests {
     fn the_same_index_in_two_kinds_is_two_different_symbols() {
         let declared = SymbolId::Declared(DeclaredIndex(5));
         let block_local = SymbolId::BlockLocal(BlockLocalIndex(5));
-        let overload = SymbolId::overload(declared, 5).unwrap();
-        let core_overload = SymbolId::core_overload(5);
-        let kinds = [declared, block_local, overload, core_overload];
+        let kinds = [declared, block_local];
         for (i, a) in kinds.iter().enumerate() {
             for b in &kinds[i + 1..] {
                 assert_ne!(a, b);
             }
         }
         let all: std::collections::HashSet<_> = kinds.into();
-        assert_eq!(all.len(), 4, "and they hash apart as well");
+        assert_eq!(all.len(), 2, "and they hash apart as well");
     }
 
     #[test]
@@ -527,17 +447,6 @@ mod architecture_evidence_tests {
         assert_eq!(
             format!("{:?}", SymbolId::BlockLocal(BlockLocalIndex(7))),
             "BlockLocal(7)"
-        );
-        assert_eq!(
-            format!(
-                "{:?}",
-                SymbolId::overload(SymbolId::Declared(DeclaredIndex(42)), 3).unwrap()
-            ),
-            "Overload(42#3)"
-        );
-        assert_eq!(
-            format!("{:?}", SymbolId::core_overload(3)),
-            "CoreOverload(3)"
         );
         assert_eq!(format!("{SYM_TYPE_RESULT:?}"), "Builtin(Result)");
     }
@@ -700,55 +609,5 @@ mod architecture_evidence_tests {
         let last = alloc.fresh();
         assert_eq!(last, SymbolId::BlockLocal(BlockLocalIndex(u32::MAX - 1)));
         let _ = alloc.fresh();
-    }
-
-    #[test]
-    fn an_overload_id_is_a_pure_function_of_its_group_and_ordinal() {
-        let group = SymbolId::Declared(DeclaredIndex(7));
-        let other_group = SymbolId::Declared(DeclaredIndex(8));
-        let id = SymbolId::overload(group, 2).unwrap();
-        assert_eq!(
-            id,
-            SymbolId::overload(group, 2).unwrap(),
-            "same inputs, same id"
-        );
-        assert_ne!(
-            id,
-            SymbolId::overload(group, 3).unwrap(),
-            "another overload of one name"
-        );
-        assert_ne!(
-            id,
-            SymbolId::overload(other_group, 2).unwrap(),
-            "the same ordinal of another name"
-        );
-    }
-
-    #[test]
-    fn a_std_symbol_can_be_the_group_of_an_overload_and_is_not_a_declared_one() {
-        let std_group = SymbolId::std(1, 4);
-        let declared_group = SymbolId::Declared(DeclaredIndex(4));
-        let a = SymbolId::overload(std_group, 0).expect("a Std symbol names an overload group");
-        let b = SymbolId::overload(declared_group, 0).unwrap();
-        assert_ne!(a, b, "the same index in two kinds of group is two groups");
-        assert_ne!(std_group, declared_group);
-        assert_eq!(format!("{std_group:?}"), "Std(1.4)");
-        assert_eq!(format!("{a:?}"), "Overload(std1.4#0)");
-    }
-
-    #[test]
-    fn only_a_declared_symbol_can_be_the_group_of_an_overload() {
-        let declared = SymbolId::Declared(DeclaredIndex(1));
-        assert!(SymbolId::overload(declared, 0).is_some());
-        assert!(SymbolId::overload(SYM_TYPE_STRING, 0).is_none());
-        assert!(SymbolId::overload(SymbolId::BlockLocal(BlockLocalIndex(1)), 0).is_none());
-        assert!(SymbolId::overload(SymbolId::core_overload(1), 0).is_none());
-        assert!(SymbolId::overload(SymbolId::overload(declared, 0).unwrap(), 0).is_none());
-    }
-
-    #[test]
-    fn core_overload_ids_are_their_index_in_the_table() {
-        assert_eq!(SymbolId::core_overload(0), SymbolId::core_overload(0));
-        assert_ne!(SymbolId::core_overload(0), SymbolId::core_overload(1));
     }
 }

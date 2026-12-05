@@ -392,9 +392,8 @@ fn check_surface(runtime_md: &str, surface: &Surface, problems: &mut Vec<String>
     }
 
     for row in &doc_rows {
-        // A name can be overloaded (`assert`'s one- and two-argument
-        // forms) -- accept the row if it matches *any* candidate with that
-        // name, not just the first found.
+        // Accept the row if it matches *any* candidate with that name, not just
+        // the first found.
         let candidates: Vec<&RealFn> = surface.real.iter().filter(|f| f.name == row.name).collect();
         if candidates.is_empty() {
             continue; // already reported above

@@ -21,7 +21,7 @@
 //! it:
 //!
 //! - [`SymbolId`] (defined in [`crate::identity::symbols`]) keys on
-//!   `(canonical module path, declared name, overload ordinal)`.
+//!   `(canonical module path, declared name)`.
 //! - [`LocalId`] and [`RefId`] key on `(owner, `[`LexicalPath`]`)` — the chain
 //!   of structural positions from the owning body to the binding or use. They
 //!   are the stable hash of that key, so inserting an unrelated binding earlier
@@ -32,8 +32,8 @@
 //!   name)` — populated by #1051, declared here.
 //!
 //! None of this promises identity persistence across *structural* edits
-//! (renaming a binding, moving a declaration between modules, reordering an
-//! overload set), nor across processes. That is a later
+//! (renaming a binding, moving a declaration between modules), nor across
+//! processes. That is a later
 //! incremental-compilation decision; structural allocation is the part that is
 //! cheap now and expensive to retrofit, so it is settled here.
 
@@ -342,7 +342,7 @@ pub enum DefinitionKind {
     /// A function declared inside a body.
     NestedFn,
     /// A module-level declaration. Detailed global kinds (type, aspect, method,
-    /// constructor, overload) stay on [`SymbolId`]'s own tables; this is only
+    /// constructor) stay on [`SymbolId`]'s own tables; this is only
     /// what the value-binding view needs.
     Global,
 }

@@ -1,0 +1,5 @@
+// Two `fun`s of one name and one signature are a duplicate declaration.
+fun f(x: i32) -> i32 { x }
+fun f(y: i32) -> i32 { y }
+
+fun main() {}

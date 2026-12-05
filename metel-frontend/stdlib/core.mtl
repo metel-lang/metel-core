@@ -389,9 +389,8 @@ pub fun println<T: Display>(x: T) -> () {
 }
 
 native(@std.core.dbg)        pub fun dbg<T>(x: T) -> T;
-// assert is overloaded: with and without a panic message.
 native(@std.core.assert)     pub fun assert(cond: boolean);
-native(@std.core.assert_msg) pub fun assert(cond: boolean, msg: String);
+native(@std.core.assert_msg) pub fun assert_msg(cond: boolean, msg: String);
 native(@std.core.clock)      pub fun clock() -> i64;
 
 // `.yolo()`'s two panicking arms (issue #232). Both always panic — there is no
