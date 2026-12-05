@@ -707,12 +707,36 @@ fn defaults_companion_method(method: &AspectMethod) -> Result<Option<AspectMetho
         end: span.end + by,
         ..span.clone()
     };
+    // The companion declares the method's own generic parameters again; identity keys a written
+    // type name by its span, so every type the companion writes gets a span of its own too.
+    let retyped = |ty: &TypeExpr| {
+        let mut ty = ty.clone();
+        widen_type_spans(&mut ty, 100);
+        ty
+    };
     let params: Vec<Param> = method
         .params
         .iter()
         .map(|p| Param {
             span: widened(&p.span, 100),
+            type_ann: p.type_ann.as_ref().map(retyped),
             ..p.clone()
+        })
+        .collect();
+    let generics: Vec<GenericParam> = method
+        .generics
+        .iter()
+        .map(|g| {
+            let mut g = g.clone();
+            for bound in &mut g.bounds {
+                if let crate::data::ast::BoundHead::Aspect(head) = &mut bound.head {
+                    widen_type_spans(head, 100);
+                }
+                for (_, ty) in &mut bound.assoc_bindings {
+                    widen_type_spans(ty, 100);
+                }
+            }
+            g
         })
         .collect();
     let args: Vec<Expr> = params
@@ -721,20 +745,32 @@ fn defaults_companion_method(method: &AspectMethod) -> Result<Option<AspectMetho
         .map(|p| Expr::Ident(p.name.clone(), widened(&p.span, 1)))
         .collect();
     let at = |k: usize| inner_span(&method.span, 0, k);
-    // A default body cannot yet call an aspect function that takes no receiver (`Self::f(..)`).
-    if !params.iter().any(|p| p.receiver.is_some()) {
-        return Err(MetelError::not_implemented(
-            "a default value on a parameter of an aspect function without a receiver \
-             (RFC-0248, metel-core#2352)",
-        ));
-    }
-    let call = Expr::MethodCall {
-        receiver: Box::new(Expr::Ident("self".to_string(), at(3))),
-        input_first: false,
-        method: method.name.clone(),
-        type_args: Vec::new(),
-        args,
-        span: at(2),
+    let call = if params.iter().any(|p| p.receiver.is_some()) {
+        Expr::MethodCall {
+            receiver: Box::new(Expr::Ident("self".to_string(), at(3))),
+            input_first: false,
+            method: method.name.clone(),
+            type_args: Vec::new(),
+            args,
+            span: at(2),
+        }
+    } else {
+        // An aspect function without a receiver is called through the implementing type, which
+        // each implementation's copy of this body names (`crate::data::ast::with_impl_type`).
+        Expr::Call {
+            callee: Box::new(Expr::Path(
+                vec![
+                    crate::data::ast::IMPL_TYPE_SEGMENT.to_string(),
+                    method.name.clone(),
+                ],
+                vec![at(3), at(5)],
+                at(6),
+            )),
+            input_first: false,
+            type_args: Vec::new(),
+            args,
+            span: at(2),
+        }
     };
     let body = Block {
         stmts: Vec::new(),
@@ -744,12 +780,77 @@ fn defaults_companion_method(method: &AspectMethod) -> Result<Option<AspectMetho
     let body = with_default_prologue(&method.name, &params, body)?;
     Ok(Some(AspectMethod {
         name,
-        generics: Vec::new(),
+        generics,
         params,
-        return_type: method.return_type.clone(),
+        return_type: method.return_type.as_ref().map(retyped),
         default_body: Some(body),
         span: at(4),
     }))
+}
+
+/// Move the end of every span written in `ty` `by` bytes later (see [`defaults_companion_method`]).
+fn widen_type_spans(ty: &mut TypeExpr, by: usize) {
+    let widen = |span: &mut Span| span.end += by;
+    match ty {
+        TypeExpr::Named(_, args, name_span) => {
+            widen(&mut name_span.0);
+            for a in args.iter_mut() {
+                widen_type_spans(a, by);
+            }
+        }
+        TypeExpr::Record(fields) => {
+            for (_, t) in fields.iter_mut() {
+                widen_type_spans(t, by);
+            }
+        }
+        TypeExpr::OpenRecord(fields, tail) => {
+            for (_, t) in fields.iter_mut() {
+                widen_type_spans(t, by);
+            }
+            widen(&mut tail.span);
+        }
+        TypeExpr::Array(inner)
+        | TypeExpr::SizedArray(inner, _)
+        | TypeExpr::Reference(inner)
+        | TypeExpr::MutReference(inner)
+        | TypeExpr::RowArgLiteral(inner) => widen_type_spans(inner, by),
+        TypeExpr::Fun {
+            params,
+            return_type,
+            ..
+        } => {
+            for p in params.iter_mut() {
+                widen_type_spans(p, by);
+            }
+            if let Some(ret) = return_type {
+                widen_type_spans(ret, by);
+            }
+        }
+        TypeExpr::ImplAspect { bound, span, .. } | TypeExpr::DynAspect { bound, span } => {
+            widen(span);
+            widen_type_spans(bound, by);
+        }
+        TypeExpr::Projection { base, span, .. } => {
+            widen(span);
+            widen_type_spans(base, by);
+        }
+        TypeExpr::RecordProjection { args, span, .. } => {
+            widen(span);
+            for a in args.iter_mut() {
+                widen_type_spans(a, by);
+            }
+        }
+        TypeExpr::OpenRecordProjection {
+            args, tail, span, ..
+        } => {
+            widen(span);
+            widen(&mut tail.span);
+            for a in args.iter_mut() {
+                widen_type_spans(a, by);
+            }
+        }
+        TypeExpr::RowArg(tail) => widen(&mut tail.span),
+    }
 }
 
 /// The part `[from, to)` of `span`, by offset into it, on the span's first line.
@@ -1472,12 +1573,6 @@ fn parse_aspect_method(
     }
     let scope = row_binders::Scope::of_aspect_method(aspect_generics, &generics);
     row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
-    if !generics.is_empty() && params.iter().any(|p| p.default.is_some()) {
-        return Err(MetelError::not_implemented(
-            "a default value on a parameter of an aspect method with generic parameters of its own \
-             (RFC-0248, metel-core#2352)",
-        ));
-    }
     Ok(AspectMethod {
         name,
         generics,

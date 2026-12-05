@@ -1001,6 +1001,8 @@ pub(super) fn construct_default_aspect_method(
         .default_body
         .as_ref()
         .ok_or_else(|| MetelError::internal("missing aspect default body"))?;
+    let patched = crate::data::ast::with_impl_type(body, target_name);
+    let body = patched.as_ref().unwrap_or(body);
     ctx.push_scope();
     for (p, ty) in method.params.iter().zip(param_types.iter()) {
         ctx.bind(&p.name, &p.span, ty.clone());

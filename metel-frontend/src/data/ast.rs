@@ -722,6 +722,31 @@ pub struct VariantDef {
 /// no implementation can name or override it.
 pub const DEFAULTS_COMPANION_SUFFIX: &str = "..defaults";
 
+/// RFC-0248: the first segment of the call through which the defaults companion of an aspect function
+/// without a receiver calls that function: `Self..impl::f(..)`. It cannot be written, and each place
+/// that checks a default body for an implementation names the implementing type in it instead
+/// ([`with_impl_type`]).
+pub const IMPL_TYPE_SEGMENT: &str = "Self..impl";
+
+/// `body`, a default body, with a companion's call through [`IMPL_TYPE_SEGMENT`] naming `target`, the
+/// implementing type, instead; `None` when the body makes no such call. Only a companion makes one, as
+/// its tail.
+#[must_use]
+pub fn with_impl_type(body: &Block, target: &str) -> Option<Block> {
+    fn segments(body: &mut Block) -> Option<&mut Vec<String>> {
+        let Expr::Call { callee, .. } = body.tail.as_deref_mut()? else {
+            return None;
+        };
+        let Expr::Path(segments, _, _) = &mut **callee else {
+            return None;
+        };
+        (segments.first().map(String::as_str) == Some(IMPL_TYPE_SEGMENT)).then_some(segments)
+    }
+    let mut patched = body.clone();
+    *segments(&mut patched)?.first_mut()? = target.to_string();
+    Some(patched)
+}
+
 /// The name of the hidden aspect method that applies `method`'s defaults.
 #[must_use]
 pub fn defaults_companion(method: &str) -> String {

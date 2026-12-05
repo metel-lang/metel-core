@@ -333,6 +333,21 @@ type AspectDefaultsEntry = (
     Vec<crate::data::ast::AspectMethod>,
 );
 
+/// A default method's body as `target`'s copy of it: a defaults companion's call through the
+/// implementing type names `target` (RFC-0248, [`crate::data::ast::with_impl_type`]).
+fn default_body_for(
+    method: &crate::data::ast::AspectMethod,
+    target: &TypeExpr,
+) -> Option<crate::data::ast::Block> {
+    let body = method.default_body.as_ref()?;
+    match target {
+        TypeExpr::Named(target, _, _) => {
+            crate::data::ast::with_impl_type(body, target).or_else(|| Some(body.clone()))
+        }
+        _ => Some(body.clone()),
+    }
+}
+
 /// Write out the inherited default methods of one impl block (see
 /// `expand_generic_impl_defaults`).
 fn expand_impl_defaults(
@@ -392,7 +407,7 @@ fn expand_impl_defaults(
         ib.methods.iter().map(|m| m.name.clone()).collect();
     let mut offset = 0usize;
     for method in methods {
-        let Some(body) = method.default_body.clone() else {
+        let Some(body) = default_body_for(&method, &ib.target_type) else {
             continue;
         };
         if provided.contains(&method.name) {
