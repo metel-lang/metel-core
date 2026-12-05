@@ -978,8 +978,12 @@ fn construct_expr_inner(
             let positional = super::super::keyword_binding::positional_for_call(
                 callee, args, span, names, defaults, &methods,
             )?;
-            let call = construct_call(
+            let callee = super::super::keyword_binding::callee_calling(
                 callee,
+                positional.companion.as_deref(),
+            );
+            let call = construct_call(
+                &callee,
                 type_args,
                 &positional.args,
                 span,
@@ -1293,7 +1297,7 @@ fn construct_expr_inner(
                 &Expr::MethodCall {
                     input_first: *input_first,
                     receiver: receiver.clone(),
-                    method: method.clone(),
+                    method: positional.companion.unwrap_or_else(|| method.clone()),
                     type_args: type_args.clone(),
                     args: positional.args,
                     span: span.clone(),

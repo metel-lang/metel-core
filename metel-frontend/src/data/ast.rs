@@ -716,6 +716,18 @@ pub struct VariantDef {
     pub span: Span,
 }
 
+/// RFC-0248: the suffix of the hidden aspect method that applies an aspect method's defaults. A call
+/// that leaves a parameter of `m` to its default calls `m..defaults`, whose default body evaluates the
+/// missing defaults and calls `m` with the completed arguments. `..` cannot occur in a written name, so
+/// no implementation can name or override it.
+pub const DEFAULTS_COMPANION_SUFFIX: &str = "..defaults";
+
+/// The name of the hidden aspect method that applies `method`'s defaults.
+#[must_use]
+pub fn defaults_companion(method: &str) -> String {
+    format!("{method}{DEFAULTS_COMPANION_SUFFIX}")
+}
+
 /// An aspect method declaration. Completeness checking (a missing required method
 /// is `T0012`) and default-body dispatch use it; some fields are kept for
 /// diagnostics that don't read them yet.

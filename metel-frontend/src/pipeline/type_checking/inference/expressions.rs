@@ -878,9 +878,12 @@ fn infer_expr_inner(
             infer_expr(
                 &Expr::Call {
                     input_first: *input_first,
-                    callee: callee.clone(),
+                    callee: Box::new(super::super::keyword_binding::callee_calling(
+                        callee,
+                        positional.companion.as_deref(),
+                    )),
                     type_args: type_args.clone(),
-                    args: positional,
+                    args: positional.args,
                     span: span.clone(),
                 },
                 ctx,
@@ -1322,7 +1325,14 @@ fn infer_expr_inner(
             args,
             span,
             input_first,
-        } if !input_first && super::super::keyword_binding::has_keyword(args) => {
+        } if !input_first
+            && (super::super::keyword_binding::has_keyword(args)
+                || super::super::keyword_binding::method_omits_defaults(
+                    method,
+                    args,
+                    ctx.method_params(),
+                )) =>
+        {
             // RFC-0223: bind the keywords against the method's declared names, then type the call as
             // the ordinary positional method call it is equivalent to.
             // Methods of one name that declare different names are told apart by the receiver's type.
@@ -1347,15 +1357,14 @@ fn infer_expr_inner(
                 span,
                 ctx.method_params(),
                 head.as_deref(),
-            )?
-            .args;
+            )?;
             infer_expr(
                 &Expr::MethodCall {
                     input_first: *input_first,
                     receiver: receiver.clone(),
-                    method: method.clone(),
+                    method: positional.companion.unwrap_or_else(|| method.clone()),
                     type_args: type_args.clone(),
-                    args: positional,
+                    args: positional.args,
                     span: span.clone(),
                 },
                 ctx,
@@ -1401,27 +1410,35 @@ fn infer_expr_inner(
                 .registry()
                 .resolve_row_views(ctx.current_module_path(), &recv_ty);
 
-            let bound_args = if *input_first && super::super::keyword_binding::has_keyword(args) {
-                let recv_head = super::super::keyword_binding::receiver_head(
-                    match &peel_all_references(&recv_ty) {
-                        InferType::Named(name, ..) => Some(name.as_str()),
-                        _ => None,
-                    },
-                    &recv_ty.to_string(),
-                );
-                std::borrow::Cow::Owned(
-                    super::super::keyword_binding::positional_for_method(
+            let (bound_args, method) =
+                if *input_first && super::super::keyword_binding::has_keyword(args) {
+                    let recv_head = super::super::keyword_binding::receiver_head(
+                        match &peel_all_references(&recv_ty) {
+                            InferType::Named(name, ..) => Some(name.as_str()),
+                            _ => None,
+                        },
+                        &recv_ty.to_string(),
+                    );
+                    let positional = super::super::keyword_binding::positional_for_method(
                         method,
                         args,
                         span,
                         ctx.method_params(),
                         recv_head.as_deref(),
-                    )?
-                    .args,
-                )
-            } else {
-                std::borrow::Cow::Borrowed(args.as_slice())
-            };
+                    )?;
+                    (
+                        std::borrow::Cow::Owned(positional.args),
+                        positional
+                            .companion
+                            .map_or(std::borrow::Cow::Borrowed(method), std::borrow::Cow::Owned),
+                    )
+                } else {
+                    (
+                        std::borrow::Cow::Borrowed(args.as_slice()),
+                        std::borrow::Cow::Borrowed(method),
+                    )
+                };
+            let method: &String = &method;
             let args = bound_args.as_ref();
             let start = usize::from(input_ty.is_some());
             let mut arg_tys = Vec::with_capacity(args.len());
@@ -3808,7 +3825,7 @@ fn keyword_call_positional(
     args: &[Expr],
     span: &crate::data::ast::Span,
     ctx: &InferContext,
-) -> Result<Vec<Expr>, MetelError> {
+) -> Result<super::super::keyword_binding::Positional, MetelError> {
     let names = ctx.callee_params_at(callee.span());
     let defaults = ctx.callee_defaults_at(callee.span());
     super::super::keyword_binding::positional_for_call(
@@ -3819,7 +3836,6 @@ fn keyword_call_positional(
         defaults.as_deref(),
         ctx.method_params(),
     )
-    .map(|positional| positional.args)
 }
 
 /// Whether a positional call leaves out parameters of a callee that declares defaults, without the
