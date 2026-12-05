@@ -875,7 +875,6 @@ pub(super) fn check_fields_have_aspect(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
 /// T0037 for a block that declares two `fun`s of one name. Functions in a block are hoisted
 /// and mutually visible, so the second one cannot shadow the first; free functions are not
 /// overloaded either (metel-core#2344). The module level is checked by name resolution.
@@ -898,6 +897,7 @@ fn reject_duplicate_block_functions(decls: &[Decl]) -> Result<(), MetelError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
     for decl in decls {
         if let Decl::Fun(fun) = decl {
