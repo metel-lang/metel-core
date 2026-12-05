@@ -166,10 +166,6 @@ struct ConstructCtx<'a> {
     /// its concrete types implement (`X: Conv<i64>` with `X := L`: `L` implements `Conv<i64>`). A method call
     /// on such a type that two impls of one aspect could answer follows them (metel-core#1987).
     aspect_witnesses: Vec<AspectWitness>,
-    /// Free-function overload table for the current module (METEL-180). Used to
-    /// identify overloaded declarations and resolve overloaded call sites to
-    /// the selected definition's `SymbolId`.
-    overloads: &'a crate::pipeline::type_checking::type_engine::OverloadTable,
     /// Module path being constructed; used to assign `def_id` to
     /// top-level functions and to resolve constructed struct/enum types to their
     /// type `SymbolId` (METEL-185 / ADR-0041).
@@ -243,7 +239,6 @@ impl<'a> ConstructCtx<'a> {
         scheme_ids: &'a SchemeIds,
         registry: &'a TypeDefinitionRegistry,
         type_var_gen: TypeVarGenerator,
-        overloads: &'a crate::pipeline::type_checking::type_engine::OverloadTable,
         current_module: &'a [String],
         resolved_facts: &'a ResolvedInferenceFacts,
         identity: FrozenIdentity<'a>,
@@ -268,7 +263,6 @@ impl<'a> ConstructCtx<'a> {
             loop_depth: 0,
             generic_params: HashMap::new(),
             aspect_witnesses: Vec::new(),
-            overloads,
             current_module,
             resolved_facts,
             inherited_method_ordinals: HashMap::new(),
@@ -1361,9 +1355,6 @@ pub(super) fn construct_generic_body(
     )
     .ok();
 
-    // An overloaded function is never itself generic, but a generic body calls them
-    // (the standard `assert` is one). They are selected through the defining module's
-    // table, so reconstruction sees the same callees the ahead-of-time pass did.
     // Generic bodies are reconstructed at runtime; their inner direct calls are
     // re-resolved here without a reference table (callee_id stamping is skipped),
     // and without pass 1's write-through analysis (empty set — same limitation).
@@ -1390,7 +1381,6 @@ pub(super) fn construct_generic_body(
         // (`ctx.written_type_id`) instead of falling back to `runtime`'s
         // global, cross-module, bare-name-keyed type table -- the root cause
         // of metel-core#1120.
-        &type_ctx.overloads,
         &type_ctx.current_module,
         &resolved_facts,
         identity,
@@ -1445,7 +1435,6 @@ pub(super) fn construct_program(
     scheme_ids: &SchemeIds,
     registry: &TypeDefinitionRegistry,
     type_var_gen: TypeVarGenerator,
-    overloads: &crate::pipeline::type_checking::type_engine::OverloadTable,
     current_module: &[String],
     resolved_facts: &ResolvedInferenceFacts,
     identity: FrozenIdentity<'_>,
@@ -1455,7 +1444,6 @@ pub(super) fn construct_program(
         scheme_ids,
         registry,
         type_var_gen,
-        overloads,
         current_module,
         resolved_facts,
         identity,
@@ -1480,13 +1468,11 @@ pub(super) fn construct_program(
     let mut out = vec![];
     for decl in &program.decls {
         let mut typed = construct_decl(decl, &mut ctx)?;
-        // Assign each non-overloaded top-level function its stable identity so the
+        // Assign each top-level function its stable identity so the
         // evaluator can register and dispatch it by `SymbolId` (METEL-187). Only
         // genuine top-level declarations are post-processed here; methods and
         // nested/local functions keep `def_id: None`.
-        if let (TypedDecl::Fun(f), Decl::Fun(fd)) = (&mut typed, decl)
-            && f.symbol_id.is_none()
-        {
+        if let (TypedDecl::Fun(f), Decl::Fun(fd)) = (&mut typed, decl) {
             f.def_id = ctx.declared_symbol_at(&fd.span);
         }
         // Same identity assignment for top-level `let`/`mut` (ADR-0042): only

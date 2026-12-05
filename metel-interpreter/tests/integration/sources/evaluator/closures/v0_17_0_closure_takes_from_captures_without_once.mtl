@@ -12,8 +12,8 @@ fun main() {
         see(&p.name);
         p.count
     };
-    assert(reads() == 2i32, "copy field");
-    assert(reads() == 2i32, "again");
+    assert_msg(reads() == 2i32, "copy field");
+    assert_msg(reads() == 2i32, "again");
 
     let q := Pair(count = 1i32, name = "b".to_string());
     let moves := [q] once || { take(q.name); };
@@ -27,6 +27,6 @@ fun main() {
         let inner := [n] || -> i32 { n };
         inner()
     };
-    assert(nested() == 3i32, "a copied capture");
-    assert(nested() == 3i32, "again");
+    assert_msg(nested() == 3i32, "a copied capture");
+    assert_msg(nested() == 3i32, "again");
 }

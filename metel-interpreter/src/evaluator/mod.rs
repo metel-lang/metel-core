@@ -543,8 +543,7 @@ pub struct RuntimeRegistry {
     /// `pattern_aspect_methods`, two impls of one aspect with disjoint rows must stay
     /// separate candidates, picked by the receiver's own row.
     record_aspect_impls: Vec<RuntimeAspectImpl>,
-    /// Callables dispatched by stable `SymbolId` rather than by name — overloaded
-    /// free-function definitions (METEL-180) and ordinary top-level functions
+    /// Callables dispatched by stable `SymbolId` rather than by name: top-level functions
     /// (METEL-187), whose surface name cannot always identify a single definition.
     symbol_values: HashMap<SymbolId, Value>,
     /// Every top-level (module-level) `let`/`mut`'s `def_id` (ADR-0042), populated
@@ -2359,7 +2358,6 @@ pub fn evaluate_graph_with_options(
         // Build type context for construction-at-call-time of generic function bodies.
         let type_ctx = std::rc::Rc::new(TypeCtx {
             scheme_ids: module.scheme_ids.clone(),
-            overloads: Rc::clone(&module.overloads),
             registry: graph.type_registry.clone(),
             members: Rc::clone(&identity.members),
             binding_spans: Rc::clone(&identity.binding_spans),
@@ -2726,12 +2724,9 @@ fn run_passes(
             _ => {}
         }
     }
-    // Pass 1b. Every module-level `fn` is registered by identity (`symbol_id`
-    // for an overloaded definition, `def_id` for an ordinary one — mutually
-    // exclusive, and both `None` only for a method, a nested/local function,
-    // or the single-program path with no resolver, none of which reach this
-    // loop: `Decl::Fun` at module level is always the ordinary or overloaded
-    // case). Before metel-core#1054 this also bound the function by name
+    // Pass 1b. Every module-level `fn` is registered by identity (`def_id`,
+    // `None` only for a method, a nested/local function, or the single-program
+    // path with no resolver). Before metel-core#1054 this also bound the function by name
     // into `env`'s scopes (a placeholder pass ahead of this one, then
     // overwritten in place here) so a sibling function's `captured: env.
     // clone()` snapshot, taken before this function's own value existed,
@@ -2748,7 +2743,7 @@ fn run_passes(
                 // Native functions bind directly to their host implementation.
                 if let FunBody::Native(key) = &f.body {
                     let value = Value::Callable(crate::evaluator::builtins::native_host_impl(*key));
-                    if let Some(id) = f.symbol_id.or(f.def_id) {
+                    if let Some(id) = f.def_id {
                         runtime.register_symbol_value(id, value);
                     }
                     continue;
@@ -2779,7 +2774,7 @@ fn run_passes(
                     fun_type: None,
                     read_signature: None,
                 })));
-                if let Some(id) = f.symbol_id.or(f.def_id) {
+                if let Some(id) = f.def_id {
                     runtime.register_symbol_value(id, value);
                 }
             }
@@ -3976,7 +3971,7 @@ fn with_signature(value: Value, ty: &crate::data::types::Type) -> Value {
 /// (metel-core#1107). `callee`'s own `Path` node already carries the owning
 /// type's `SymbolId` on `type_id` (metel-core#1093); this is a *local* fast
 /// path, not a widening of `Call::callee_id` itself, which stays
-/// `SymbolId`-only (top-level fns/overloads) -- methods carry no top-level
+/// `SymbolId`-only (top-level fns) -- methods carry no top-level
 /// identity of their own (same design as #1101's array-impl methods).
 /// `None` for anything other than a 2+-segment `Path` with `type_id: Some`,
 /// or when the type has no such member (a `Path` built by
@@ -4014,16 +4009,6 @@ fn eval_call_expr(
     let func_val = if let Some(id) = callee_id {
         match runtime.get_symbol_value(id).cloned() {
             Some(value) => value,
-            None if matches!(
-                id,
-                crate::identity::symbols::SymbolId::Overload(_)
-                    | crate::identity::symbols::SymbolId::CoreOverload(_)
-            ) =>
-            {
-                return Err(MetelError::internal(format!(
-                    "no runtime value registered for overload symbol {id:?}"
-                )));
-            }
             None if runtime.is_let_mut_def_id(id) => match eval_to_value(callee, env, runtime)? {
                 ControlFlow::Continue(value) => value,
                 ControlFlow::Break(signal) => return Ok(signal),

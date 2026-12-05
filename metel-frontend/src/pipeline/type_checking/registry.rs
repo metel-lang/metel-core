@@ -388,11 +388,6 @@ fn populate_schemes_from_embedded_core(
                 if fun.native.is_none() {
                     continue;
                 }
-                // Overloaded std::core natives (the assert pair) are dispatched
-                // by SymbolId via the seeded overload table, never by name.
-                if super::overload::core_overload_table().contains_key(&fun.name) {
-                    continue;
-                }
                 map.insert(
                     fun.name.clone(),
                     embedded_native_fun_scheme(fun, type_var_gen),

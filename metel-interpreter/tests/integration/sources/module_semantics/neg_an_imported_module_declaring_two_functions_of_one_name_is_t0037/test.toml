@@ -1,0 +1,6 @@
+runner = "full_pipeline"
+prelude = "default"
+[expect]
+status = "typecheck_error"
+code = "T0037"
+contains = "duplicate declaration of value `tag`"

@@ -996,11 +996,6 @@ pub(super) fn infer_fun_decl(
             assoc_eq,
             open_row_params,
         } = native_fun_ty(fun, ctx)?;
-        // Overloaded native definitions (std::core's assert pair) are
-        // dispatched by SymbolId and never enter the name-keyed scheme env.
-        if ctx.is_overloaded(&fun.name) {
-            return Ok(());
-        }
         let env_fvs = ctx.env_free_vars();
         if !bounds.is_empty() {
             ctx.register_fun_bounds(fun.name.clone(), bounds.clone());
@@ -1365,12 +1360,7 @@ pub(super) fn infer_fun_decl(
 
     let fun_ty = InferType::fun(param_types, ret_ty);
 
-    // Overloaded functions have no single shared binding to constrain; each
-    // definition stands alone (its concrete signature lives in the overload
-    // table, keyed by SymbolId) and never enters the name-keyed scheme env.
-    let is_overloaded = ctx.is_overloaded(&fun.name);
-
-    if !is_overloaded && let Some(pre_reg) = ctx.lookup(&fun.name) {
+    if let Some(pre_reg) = ctx.lookup(&fun.name) {
         ctx.add_constraint(pre_reg, fun_ty.clone(), fun.span.clone());
     }
 
@@ -1485,13 +1475,6 @@ pub(super) fn infer_fun_decl(
             .compose(&partial_subst.to_substitution())
             .apply(&fun_ty)
     };
-
-    // Overloaded definitions are dispatched by SymbolId, never by name: the
-    // scheme env and the export surface know nothing about them. The body was
-    // still inferred and solved above, so type errors inside it are reported.
-    if is_overloaded {
-        return Ok(());
-    }
 
     let mut scheme = generalize(resolved_ty.clone(), &env_fvs);
     let names_by_var: HashMap<TypeVar, String> = orig_name_map

@@ -26,9 +26,7 @@ mod inference;
 mod keyword_binding;
 pub(crate) use inference::impl_aspect_param_name;
 mod object_safety;
-mod overload;
 mod projections;
-pub use overload::core_native_symbol;
 mod registry;
 mod signature_advice;
 
@@ -63,12 +61,6 @@ struct CheckImplReport {
     scheme_env: SchemeEnv,
     scheme_ids: SchemeIds,
     registry: TypeDefinitionRegistry,
-    /// This module's own overload table (its own overload groups, merged with
-    /// the `std::core` ones and any it imported), keyed the same way
-    /// `overload::build_overload_table` returns it. Exported (pub names only)
-    /// into `GlobalExports` so dependent modules can import overload groups
-    /// too, not just single-definition names (metel-core#1143).
-    overloads: crate::pipeline::type_checking::type_engine::OverloadTable,
     timings: TypecheckPhaseTimings,
 }
 
@@ -195,11 +187,6 @@ type ModulePath = Vec<String>;
 
 struct ModuleExports {
     pub_schemes: SchemeEnv,
-    /// This module's own overload groups whose name is public, keyed by name
-    /// (metel-core#1143). A dependent module's explicit or glob import of an
-    /// overloaded name is resolved from here, the same way `pub_schemes`
-    /// resolves a single-definition one.
-    pub_overloads: crate::pipeline::type_checking::type_engine::OverloadTable,
 }
 
 struct GlobalExports {
@@ -223,29 +210,6 @@ impl GlobalExports {
 
     fn all_pub_schemes(&self, module_path: &[String]) -> Option<&SchemeEnv> {
         Some(&self.modules.get(module_path)?.pub_schemes)
-    }
-
-    /// The overload candidates `module_path` exports under `name`, or `None`
-    /// if that module has no public overload group by that name (#1143).
-    fn overload_entries(
-        &self,
-        module_path: &[String],
-        name: &str,
-    ) -> Option<&[crate::pipeline::type_checking::type_engine::OverloadEntry]> {
-        self.modules
-            .get(module_path)?
-            .pub_overloads
-            .get(name)
-            .map(Vec::as_slice)
-    }
-
-    /// Every public overload group `module_path` exports, for glob-import
-    /// resolution (#1143).
-    fn all_pub_overloads(
-        &self,
-        module_path: &[String],
-    ) -> Option<&crate::pipeline::type_checking::type_engine::OverloadTable> {
-        Some(&self.modules.get(module_path)?.pub_overloads)
     }
 }
 
@@ -514,10 +478,6 @@ fn check_one_module(
         crate::pipeline::parsing::type_alias::take_inert_pub_alias_warnings(&loaded.module_path);
     let (imported_schemes, deferred_conflicts) =
         build_import_schemes(loaded, names, global_exports, graph)?;
-    // An overloaded name (METEL-180) has no single scheme in `imported_schemes` —
-    // it's dispatched by SymbolId through the overload table instead, so it needs
-    // its own import path, analogous to `build_import_schemes` (metel-core#1143).
-    let imported_overloads = build_import_overloads(loaded, names, global_exports);
     let report = type_engine::with_hidden_fields(
         type_registry.private_fields_hidden_from(&loaded.module_path),
         || {
@@ -525,7 +485,6 @@ fn check_one_module(
                 &loaded.program,
                 &imported_schemes,
                 deferred_conflicts,
-                &imported_overloads,
                 type_registry,
                 std_prelude,
                 &loaded.module_path,
@@ -543,19 +502,14 @@ fn check_one_module(
         .into_iter()
         .map(|(name, scheme)| (name, refresh_scheme_for_export(&scheme, export_gen)))
         .collect();
-    let pub_overloads = filter_pub_overloads(&report.overloads, loaded, names);
 
     Ok(CheckedModule {
         typed_module: TypedModule {
             module_path: loaded.module_path.clone(),
             decls: report.typed_decls,
             scheme_ids: report.scheme_ids,
-            overloads: std::rc::Rc::new(report.overloads.clone()),
         },
-        exports: ModuleExports {
-            pub_schemes,
-            pub_overloads,
-        },
+        exports: ModuleExports { pub_schemes },
         registry: report.registry,
         timings: report.timings,
         warnings,
@@ -586,8 +540,7 @@ pub struct ModuleDiagnosticsReport {
 /// sinks every other module's typecheck.
 ///
 /// "Independent" is drawn from `names.scopes` (the same explicit-import /
-/// glob / re-export fields `build_import_schemes` and `build_import_overloads`
-/// already read): before attempting a module, this checks whether any module
+/// glob / re-export fields `build_import_schemes` already reads): before attempting a module, this checks whether any module
 /// it imports from is already known to have failed and, if so, skips it too
 /// (propagating transitively for free, since `graph.modules()` is already in
 /// topological order) rather than calling [`check_one_module`] on it. This
@@ -663,7 +616,7 @@ pub fn check_graph_collecting_diagnostics(
 
 /// A module's cross-module dependencies: every source module its explicit
 /// imports, glob imports, or re-exports name (metel-core#1045). The same
-/// fields `build_import_schemes`/`build_import_overloads` themselves read to
+/// fields `build_import_schemes` itself reads to
 /// pull in another module's checked facts, so "does this module depend on
 /// that one" and "would checking this module actually need that one's
 /// results" are the same question by construction.
@@ -755,7 +708,7 @@ fn build_import_schemes(
             env.insert(local_name.clone(), scheme.clone());
         } else {
             // No function scheme — check if the name is public in either namespace (a public
-            // struct/enum/aspect, or a function without a scheme such as an overload set). A name
+            // struct/enum/aspect). A name
             // imported in both namespaces is importable as long as one of them is public.
             let is_pub_type =
                 names
@@ -815,68 +768,6 @@ fn build_import_schemes(
     }
 
     Ok((env, deferred_conflicts))
-}
-
-/// Build the set of imported overload groups for a module (metel-core#1143):
-/// an overloaded name (METEL-180) has no single scheme in `GlobalExports`'
-/// `pub_schemes` — it's excluded from hoisting entirely and dispatched by
-/// `SymbolId` through the overload table instead — so a plain
-/// `build_import_schemes` import of one always came back empty and the name
-/// read as simply undefined at any call site outside its declaring module.
-///
-/// Mirrors `build_import_schemes`'s glob/explicit precedence (explicit
-/// overrides glob, `Std` before `User`) but only for names that are
-/// themselves overloaded in the source module; a glob or explicit import of
-/// an ordinary single-definition name is unaffected and still flows through
-/// `build_import_schemes` as before.
-///
-/// Unlike schemes, an absent entry here is never itself an error: a name
-/// that isn't overloaded anywhere simply contributes nothing, and
-/// `build_import_schemes` (or the T0009/T0003 checks it already performs)
-/// remains the sole source of "does this name exist / is it public" errors.
-fn build_import_overloads(
-    loaded: &LoadedModule,
-    names: &ResolvedNames,
-    global_exports: &GlobalExports,
-) -> crate::pipeline::type_checking::type_engine::OverloadTable {
-    let mut result = crate::pipeline::type_checking::type_engine::OverloadTable::new();
-    let Some(scope) = names.scopes.get(&loaded.module_path) else {
-        return result;
-    };
-
-    // Globs first (lower priority) — Std before User so a `User` glob's
-    // overload group can override a same-named `Std` one, matching
-    // `build_import_schemes`. Conflicting same-tier overload groups are not
-    // detected here (a narrower gap than schemes' T0011 glob-conflict
-    // handling); out of scope for #1143, which is about imports failing
-    // outright, not about resolving which of two same-tier imports wins.
-    let ordered_globs = scope
-        .globs
-        .iter()
-        .filter(|(t, _)| *t == GlobTier::Std)
-        .chain(scope.globs.iter().filter(|(t, _)| *t == GlobTier::User));
-    for (_, glob_module) in ordered_globs {
-        let Some(entries) = global_exports.all_pub_overloads(glob_module) else {
-            continue;
-        };
-        for (name, group) in entries {
-            result.insert(name.clone(), group.clone());
-        }
-    }
-
-    // Explicit imports (higher priority — overwrite globs), keyed by local
-    // name so an aliased overloaded import (`import alpha::tag as t;`) is
-    // visible under its alias, matching `build_import_schemes`.
-    for ((namespace, local_name), binding) in &scope.explicit {
-        if *namespace == Namespace::Value
-            && let Some(entries) =
-                global_exports.overload_entries(&binding.source_module, &binding.source_name)
-        {
-            result.insert(local_name.clone(), entries.to_vec());
-        }
-    }
-
-    result
 }
 
 /// Find the span of the import declaration in `loaded` that references `source_name`
@@ -946,34 +837,6 @@ fn filter_pub_schemes(
     }
 
     result
-}
-
-/// Build the public overload export for a module: its own overload groups
-/// (METEL-180) whose name is public (metel-core#1143). `overloads` is this
-/// module's full merged table (own decls + `std::core` + whatever it itself
-/// imported), but filtering by `pub_names` naturally excludes the `std::core`
-/// and imported entries — a name merely *used* here was never added to
-/// `pub_surface`, only a name this module itself declares `pub` or
-/// re-exports was.
-///
-/// Re-exporting an overloaded name (`export other::overloaded_name;`) is not
-/// yet supported — unlike `filter_pub_schemes`, there is no re-export lookup
-/// here — the same kind of scope line `resolve`'s own re-export pass already
-/// draws for transitive re-export chains. Left for follow-up; #1143 is about
-/// a plain import failing outright, not this narrower re-export case.
-fn filter_pub_overloads(
-    overloads: &crate::pipeline::type_checking::type_engine::OverloadTable,
-    loaded: &LoadedModule,
-    names: &ResolvedNames,
-) -> crate::pipeline::type_checking::type_engine::OverloadTable {
-    let Some(pub_names) = names.pub_surface.get(&loaded.module_path) else {
-        return crate::pipeline::type_checking::type_engine::OverloadTable::new();
-    };
-    overloads
-        .iter()
-        .filter(|(name, _)| pub_names.contains(&(Namespace::Value, (*name).clone())))
-        .map(|(name, entries)| (name.clone(), entries.clone()))
-        .collect()
 }
 
 /// Run the type checker over an untyped AST, producing a fully typed AST.
@@ -1492,7 +1355,6 @@ fn check_impl_with_report(
     program: &Program,
     imported_schemes: &SchemeEnv,
     deferred_conflicts: HashMap<String, Vec<Vec<String>>>,
-    imported_overloads: &crate::pipeline::type_checking::type_engine::OverloadTable,
     base_registry: &TypeDefinitionRegistry,
     std_prelude: &CorePrelude,
     current_module_path: &[String],
@@ -1541,22 +1403,8 @@ fn check_impl_with_report(
     ctx.seed_glob_conflicts(deferred_conflicts);
     ctx.set_closure_rewrite_candidates(signature_advice::closure_rewrite_candidates(program));
 
-    // Pre-pass: register built-in value bindings, build the overload table, and
-    // hoist function names. The overload table must be installed before hoisting
-    // so hoisting can skip overloaded names (they are dispatched by SymbolId).
+    // Pre-pass: register built-in value bindings and hoist function names.
     registry::register_primitive_type_bindings(&mut ctx, std_prelude);
-    // The module graph always supplies the resolver's symbols; only the unused `check_impl` wrapper
-    // can pass none, in which case an overloaded name has no `Declared` symbol to be numbered from
-    // and the table builder reports that.
-    let no_symbols = HashMap::new();
-    let overloads = overload::build_overload_table(
-        &program.decls,
-        ctx.registry(),
-        current_module_path,
-        imported_overloads,
-        symbols.unwrap_or(&no_symbols),
-    )?;
-    ctx.set_overloads(overloads.clone());
     inference::hoist_fun_decls(&program.decls, &mut ctx);
     let registry_ns = elapsed_ns(started);
 
@@ -1593,7 +1441,7 @@ fn check_impl_with_report(
         fun_generalizations,
         imported_schemes,
         std_prelude,
-        &SchemeOrigins::new(program, current_module_path, symbols, scopes, identity),
+        &SchemeOrigins::new(current_module_path, symbols, scopes, identity),
     );
     let scheme_env_ns = elapsed_ns(started);
 
@@ -1610,7 +1458,6 @@ fn check_impl_with_report(
         &scheme_ids,
         ctx.registry(),
         type_var_gen,
-        &overloads,
         current_module_path,
         &resolved_facts,
         identity,
@@ -1630,7 +1477,6 @@ fn check_impl_with_report(
         scheme_env: user_scheme_env,
         scheme_ids,
         registry: final_registry,
-        overloads,
         timings: TypecheckPhaseTimings {
             registry_ns,
             inference_ns,
@@ -1802,8 +1648,7 @@ fn check_unresolved_variant_deferrals(
 /// Build a module's `SchemeEnv` from its own generalized function types, plus
 /// its imported schemes and the built-in prelude. Split out of
 /// `check_impl_with_report` to keep that function under clippy's line-count
-/// bar (metel-core#1143 pushed it just over by threading `imported_overloads`
-/// through).
+/// bar.
 fn build_module_scheme_env(
     fun_generalizations: Vec<FunGeneralization>,
     imported_schemes: &SchemeEnv,
@@ -1972,26 +1817,10 @@ fn scheme_param_ids(
         .collect()
 }
 
-fn overloaded_fun_names(program: &Program) -> HashSet<String> {
-    let mut seen = HashSet::new();
-    let mut overloaded = HashSet::new();
-    for decl in &program.decls {
-        if let Decl::Fun(fun) = decl
-            && !seen.insert(fun.name.as_str())
-        {
-            overloaded.insert(fun.name.clone());
-        }
-    }
-    overloaded
-}
-
 /// What a module's scheme names resolve through: its own declarations, its import scope, and
 /// the binder spans the identity pass recorded.
 struct SchemeOrigins<'a> {
     module: &'a [String],
-    /// Names this module declares more than once: an overload set, which has no single
-    /// declaration of its own to name (ADR-0042), so such a name denotes what it extends.
-    overloaded: HashSet<String>,
     symbols: Option<&'a crate::identity::symbols::SymbolMap>,
     scopes: Option<
         &'a HashMap<Vec<String>, crate::pipeline::name_resolution::name_resolver::ModuleScope>,
@@ -2001,7 +1830,6 @@ struct SchemeOrigins<'a> {
 
 impl<'a> SchemeOrigins<'a> {
     fn new(
-        program: &Program,
         module: &'a [String],
         symbols: Option<&'a crate::identity::symbols::SymbolMap>,
         scopes: Option<
@@ -2011,7 +1839,6 @@ impl<'a> SchemeOrigins<'a> {
     ) -> Self {
         Self {
             module,
-            overloaded: overloaded_fun_names(program),
             symbols,
             scopes,
             binding_spans: identity.binding_spans,
@@ -2022,10 +1849,7 @@ impl<'a> SchemeOrigins<'a> {
     /// explicit import, then a glob (user globs before the `std::core` auto-glob).
     fn value_symbol(&self, name: &str) -> Option<crate::identity::symbols::SymbolId> {
         let symbols = self.symbols?;
-        if !self.overloaded.contains(name)
-            && let Some(id) =
-                symbols.get(&(self.module.to_vec(), Namespace::Value, name.to_string()))
-        {
+        if let Some(id) = symbols.get(&(self.module.to_vec(), Namespace::Value, name.to_string())) {
             return Some(*id);
         }
         let scope = self.scopes?.get(self.module)?;

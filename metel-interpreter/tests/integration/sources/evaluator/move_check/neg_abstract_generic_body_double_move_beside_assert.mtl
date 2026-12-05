@@ -2,7 +2,7 @@
 // reported (#1433).
 fun twice<T>(value: T) {
     assert(true);
-    assert(true, "analysed");
+    assert_msg(true, "analysed");
     let first := value;
     let second := value;
 }

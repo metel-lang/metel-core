@@ -4057,7 +4057,7 @@ impl TypeDefinitionRegistry {
     }
 
     /// Mint a fresh `SymbolId` for a block-local struct/enum declaration. Its kind
-    /// (`SymbolId::BlockLocal`) keeps it distinct from a name-resolver or overload id.
+    /// (`SymbolId::BlockLocal`) keeps it distinct from a name-resolver id.
     fn fresh_local_type_id(&mut self) -> SymbolId {
         self.local_type_ids.fresh()
     }
@@ -8170,9 +8170,6 @@ pub struct InferContext {
     /// link, so `T -> U` followed by `U -> i64` correctly reports the latter.
     rigidity_origins: HashMap<TypeVar, Span>,
     solve_stats: SolveStats,
-    /// Free-function overload sets for the current module (METEL-180). Names with
-    /// a single definition never appear here. Built by `typechecker::overload`.
-    overloads: OverloadTable,
     /// RFC-0111 bare-variant deferrals: (span, variant name, the fresh var standing in
     /// for it). Pass 1 cannot resolve these — only pass 2 knows the expected type — so
     /// each is checked after the final solve. A deferral that never resolved means the
@@ -8193,27 +8190,6 @@ pub struct SolveStats {
     pub constraints_processed: u64,
     pub solve_ns: u64,
 }
-
-/// One concrete signature within a free-function overload set (METEL-180).
-/// Pure data over [`Type`]; the build/selection logic lives in
-/// `typechecker::overload`.
-#[derive(Debug, Clone)]
-pub struct OverloadEntry {
-    pub params: Vec<Type>,
-    /// The declared value-parameter names, in order: how a call that names some of its arguments
-    /// finds the candidates it can bind to (RFC-0223 legality-5).
-    pub param_names: std::sync::Arc<[String]>,
-    pub ret: Type,
-    /// Stable identity for this definition. Typed call sites carry the selected
-    /// candidate's id (`TypedExpr::Call::callee_id`) and the evaluator
-    /// dispatches through its symbol registry — no name mangling.
-    pub symbol_id: crate::identity::symbols::SymbolId,
-}
-
-/// Maps a function name to its overload candidates. Only names with more than
-/// one free `fun` declaration appear; single-definition functions follow the
-/// ordinary name-keyed pipeline unchanged.
-pub type OverloadTable = std::collections::HashMap<String, Vec<OverloadEntry>>;
 
 impl InferContext {
     /// Create a new inference context with a pre-built registry, a generator
@@ -8299,7 +8275,6 @@ impl InferContext {
             rigidity_tracked_vars: Vec::new(),
             rigidity_origins: HashMap::new(),
             solve_stats: SolveStats::default(),
-            overloads: OverloadTable::new(),
             variant_deferrals: Vec::new(),
             flow: crate::ownership::flow_state::FlowState::default(),
         };
@@ -8340,7 +8315,7 @@ impl InferContext {
     /// The error for a name that failed to resolve as a value although this module imported it in
     /// the value namespace: the source module has a function (or `let`) of that name that it does
     /// not export, so the name is private there, not absent (metel-core#1575). `None` when the
-    /// module imported no such value, or the name is an overload set, which dispatches elsewhere.
+    /// module imported no such value.
     ///
     /// The import itself is not rejected, because the same `import` may legitimately bring in a
     /// public type of that name (`struct Foo` beside a private `fun Foo`); the error waits for a
@@ -8351,9 +8326,6 @@ impl InferContext {
         name: &str,
         span: &Span,
     ) -> Option<crate::data::error::MetelError> {
-        if self.is_overloaded(name) {
-            return None;
-        }
         let binding = self
             .registry
             .scopes
@@ -9647,23 +9619,6 @@ impl InferContext {
                 })
     }
 
-    /// Install the module's free-function overload table (METEL-180).
-    pub fn set_overloads(&mut self, overloads: OverloadTable) {
-        self.overloads = overloads;
-    }
-
-    /// Whether `name` has more than one free-function definition in this module.
-    #[must_use]
-    pub fn is_overloaded(&self, name: &str) -> bool {
-        self.overloads.contains_key(name)
-    }
-
-    /// The overload candidates for `name`, or `None` if it is not overloaded.
-    #[must_use]
-    pub fn overload_candidates(&self, name: &str) -> Option<&[OverloadEntry]> {
-        self.overloads.get(name).map(std::vec::Vec::as_slice)
-    }
-
     /// Bind a name to a polymorphic type scheme in the current scope.
     ///
     /// # Panics
@@ -9686,15 +9641,6 @@ impl InferContext {
             .unwrap()
             .entry(name.into())
             .or_insert(scheme);
-    }
-
-    /// Whether any scope binds `name` (poly or mono), without instantiating.
-    /// Used by overload resolution to decide if a failed exact-match can fall
-    /// back to a non-overload binding (e.g. the `std::core` generic `print`).
-    #[must_use]
-    pub fn has_binding(&self, name: &str) -> bool {
-        self.poly_env.iter().any(|sc| sc.contains_key(name))
-            || self.mono_env.iter().any(|sc| sc.contains_key(name))
     }
 
     /// Record that `name`, bound in the current scope, is a hoisted local `fun`: an item, not a
@@ -10767,11 +10713,6 @@ pub struct TypeCtx {
     /// belong to, which is how a reconstructed body's references (resolved to a binding by the
     /// identity pass) find them.
     pub scheme_ids: HashMap<crate::identity::BindingId, TypeScheme>,
-    /// The overload table of the module where the closure was defined (its own
-    /// overloaded functions and its imports, including the prelude's `assert`). A
-    /// reconstructed generic body resolves overloaded callees through it, so a name is
-    /// looked up from the definition site and never from the caller's scope.
-    pub overloads: Rc<OverloadTable>,
     /// Accumulated type-definition registry (structs, enums, aspects, methods) visible
     /// from the module where the closure was defined.
     pub registry: TypeDefinitionRegistry,

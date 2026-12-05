@@ -16,7 +16,7 @@ use crate::data::ast::{AssignOp, AssignTarget, Decl, Expr, FunDecl, Pattern, Spa
 use crate::identity::FrozenIdentity;
 use crate::ownership::place::Projection;
 use crate::pipeline::type_checking::type_engine::{
-    InferType, OverloadTable, TypeDefinitionRegistry, TypeScheme, TypeVar, VisibleTypeKind,
+    InferType, TypeDefinitionRegistry, TypeScheme, TypeVar, VisibleTypeKind,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -48,8 +48,6 @@ struct BodyFreezer<'a, 'return_type> {
     widened: &'a HashMap<crate::identity::BindingId, AbstractType>,
     loop_results: RefCell<Vec<AbstractType>>,
     registry: &'a TypeDefinitionRegistry,
-    /// The defining module's overload table, to identify which overload a call selects.
-    overloads: &'a OverloadTable,
     nominal_ownership: &'a RefCell<Vec<crate::data::abstract_body::AbstractNominalOwnership>>,
 }
 
@@ -61,22 +59,13 @@ pub(in crate::pipeline::type_checking) fn prepare_abstract_body(
     facts: &ResolvedInferenceFacts,
     identity: FrozenIdentity<'_>,
     registry: &TypeDefinitionRegistry,
-    overloads: &OverloadTable,
 ) -> AbstractBodyPreparation {
     if signature.facts.is_none() {
         return AbstractBodyPreparation::Pending {
             reason: "definition fact environment is not fully retained".to_string(),
         };
     }
-    match freeze_body(
-        signature,
-        scheme,
-        declaration,
-        facts,
-        identity,
-        registry,
-        overloads,
-    ) {
+    match freeze_body(signature, scheme, declaration, facts, identity, registry) {
         Ok(body) => AbstractBodyPreparation::Typed(body),
         Err(reason) => AbstractBodyPreparation::Pending { reason },
     }
@@ -96,7 +85,6 @@ struct BodyInputs<'a> {
     facts: &'a ResolvedInferenceFacts,
     identity: FrozenIdentity<'a>,
     registry: &'a TypeDefinitionRegistry,
-    overloads: &'a OverloadTable,
 }
 
 fn freeze_body(
@@ -106,7 +94,6 @@ fn freeze_body(
     facts: &ResolvedInferenceFacts,
     identity: FrozenIdentity<'_>,
     registry: &TypeDefinitionRegistry,
-    overloads: &OverloadTable,
 ) -> Result<AbstractBody, String> {
     let inputs = BodyInputs {
         signature,
@@ -115,7 +102,6 @@ fn freeze_body(
         facts,
         identity,
         registry,
-        overloads,
     };
     let mut widened = HashMap::new();
     for _ in 0..REASSIGNMENT_ATTEMPTS {
@@ -145,7 +131,6 @@ fn freeze_body_with(
         facts,
         identity,
         registry,
-        overloads,
     } = inputs;
     let source_order: Vec<_> = declaration
         .generics
@@ -192,7 +177,6 @@ fn freeze_body_with(
         widened,
         loop_results: RefCell::new(Vec::new()),
         registry,
-        overloads,
         nominal_ownership: &nominal_ownership,
     };
     if parameters.len() != declaration.params.len() {
@@ -1256,42 +1240,9 @@ impl BodyFreezer<'_, '_> {
         args: &'e [Expr],
         span: &Span,
     ) -> Result<BoundArguments<'e>, String> {
-        use super::super::super::keyword_binding::{
-            has_keyword, positional_for_call, positional_for_entry,
-        };
+        use super::super::super::keyword_binding::{has_keyword, positional_for_call};
         if !has_keyword(args) {
             return Ok((Cow::Borrowed(args), None));
-        }
-        if let Some(name) = super::super::super::overload::callee_name(callee)
-            && let Some(entries) = self.overloads.get(name)
-        {
-            // The retained contract holds the selected candidate's parameter types, which identify
-            // the candidate whose names the keywords bound against.
-            let contract = self
-                .facts
-                .definition_call_types()
-                .get(span)
-                .ok_or("call selection contract is not retained")?;
-            let AbstractType::Function { parameters, .. } = self
-                .types
-                .freeze(contract)
-                .map_err(|error| error.to_string())?
-            else {
-                return Err("call has no retained callable contract".to_string());
-            };
-            let types: Vec<_> = parameters
-                .iter()
-                .map(|parameter| match parameter {
-                    AbstractType::Concrete(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect::<Option<_>>()
-                .ok_or("overloaded call has a non-concrete retained contract")?;
-            let entry = crate::pipeline::type_checking::overload::select(entries, &types)
-                .ok_or("overloaded call selection is not retained")?;
-            return positional_for_entry(name, entry, args, span)
-                .map(|positional| (Cow::Owned(positional.args), positional.written_to_param))
-                .map_err(|error| error.to_string());
         }
         let names = self
             .identity
@@ -2343,7 +2294,6 @@ impl BodyFreezer<'_, '_> {
             widened: self.widened,
             loop_results: RefCell::new(Vec::new()),
             registry: self.registry,
-            overloads: self.overloads,
             nominal_ownership: self.nominal_ownership,
         };
         let mut body = nested.block(body)?;
@@ -2540,29 +2490,6 @@ impl BodyFreezer<'_, '_> {
         })
     }
 
-    /// A call to an overloaded name has no single lexical binding; the overload it selects
-    /// is fixed by the retained parameter types, exactly as construction selects it.
-    fn overloaded_callee(
-        &self,
-        callee: &Expr,
-        parameters: &[AbstractType],
-    ) -> Result<crate::identity::BindingId, String> {
-        let candidates = crate::pipeline::type_checking::overload::callee_name(callee)
-            .and_then(|name| self.overloads.get(name))
-            .ok_or("call target has no frozen identity")?;
-        let types: Vec<crate::data::types::Type> = parameters
-            .iter()
-            .map(|parameter| match parameter {
-                AbstractType::Concrete(ty) => Some(ty.clone()),
-                _ => None,
-            })
-            .collect::<Option<_>>()
-            .ok_or("overloaded call has a non-concrete retained contract")?;
-        crate::pipeline::type_checking::overload::select(candidates, &types)
-            .map(|entry| crate::identity::BindingId::Global(entry.symbol_id))
-            .ok_or_else(|| "overloaded call selection is not retained".to_string())
-    }
-
     /// A call and, when a closure passed through a generic parameter comes back, its type with the contract it
     /// had (metel-core#2000).
     fn call_expression(
@@ -2639,10 +2566,11 @@ impl BodyFreezer<'_, '_> {
             if !matches!(callee, Expr::Ident(..) | Expr::ResolvedPath { .. }) {
                 return Err("call target selection is not fully retained".to_string());
             }
-            let binding = match self.identity.binding_spans.get(callee.span()) {
-                Some(binding) => binding,
-                None => self.overloaded_callee(callee, parameters)?,
-            };
+            let binding = self
+                .identity
+                .binding_spans
+                .get(callee.span())
+                .ok_or("call target has no frozen identity")?;
             // The contract was instantiated from the scheme of the innermost binding of the
             // callee's name, which is the binding the identity walk resolved here (a local
             // monomorphic binding shadows an outer generic in that lookup), so its ownership axes

@@ -1,0 +1,5 @@
+// metel-core#2344: functions declared in a block are not overloaded either.
+fun main() {
+    fun f(x: i64) -> i64 { x }
+    fun f(x: String) -> i64 { 2 }
+}

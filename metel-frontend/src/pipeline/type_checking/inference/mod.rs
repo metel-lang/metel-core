@@ -876,16 +876,31 @@ pub(super) fn check_fields_have_aspect(
 }
 
 #[allow(clippy::too_many_lines)]
+/// T0037 for a block that declares two `fun`s of one name. Functions in a block are hoisted
+/// and mutually visible, so the second one cannot shadow the first; free functions are not
+/// overloaded either (metel-core#2344). The module level is checked by name resolution.
+fn reject_duplicate_block_functions(decls: &[Decl]) -> Result<(), MetelError> {
+    let mut seen: HashMap<&str, &crate::data::ast::Span> = HashMap::new();
+    for decl in decls {
+        if let Decl::Fun(fun) = decl
+            && let Some(first) = seen.insert(fun.name.as_str(), &fun.span)
+        {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0037,
+                format!(
+                    "duplicate declaration of value `{}`: already declared at {}:{}:{}",
+                    fun.name, first.filename, first.line, first.col
+                ),
+                &fun.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
     for decl in decls {
         if let Decl::Fun(fun) = decl {
-            // Overloaded names are not bound to a single shared type — each
-            // definition is checked independently and dispatched by SymbolId
-            // (METEL-180). Binding here would unify their distinct signatures.
-            // This applies to native overloads too (std::core's assert pair).
-            if ctx.is_overloaded(&fun.name) {
-                continue;
-            }
             // RFC-0195: a hoisted local `fun` is an item, not a local value of the enclosing
             // function, so a nested function may still name it.
             ctx.mark_local_fun_item(&fun.name);
@@ -2438,6 +2453,7 @@ fn infer_block(
             ctx.register_local_aspect_impl(ib);
         }
     }
+    reject_duplicate_block_functions(&block.stmts)?;
     hoist_fun_decls(&block.stmts, ctx);
     let mut last_stmt_ty = InferType::unit();
     for stmt in &block.stmts {

@@ -170,29 +170,6 @@ pub fn resolve(graph: &ModuleGraph) -> Result<Rc<ResolvedNames>, MetelError> {
         })
         .collect();
 
-    // Names declared via more than one `fn` in the same module — overload sets. Purely
-    // syntactic (arity/type-based selection happens later, in the typechecker); this
-    // is only used to keep the reference resolver from treating an overloaded name as
-    // an ordinary single-declaration reference (ADR-0042).
-    let overloaded_names: HashMap<Vec<String>, HashSet<String>> = graph
-        .modules
-        .iter()
-        .map(|m| {
-            let mut counts: HashMap<&str, u32> = HashMap::new();
-            for decl in &m.program.decls {
-                if let Decl::Fun(d) = decl {
-                    *counts.entry(d.name.as_str()).or_insert(0) += 1;
-                }
-            }
-            let overloaded = counts
-                .into_iter()
-                .filter(|(_, count)| *count > 1)
-                .map(|(name, _)| name.to_string())
-                .collect();
-            (m.module_path.clone(), overloaded)
-        })
-        .collect();
-
     // Assign SymbolIds to all top-level declarations in their home modules.
     // This ensures every declaration has a stable id even if it is never imported.
     // The intern call is idempotent, so import-site ids (assigned below) will match.
@@ -247,7 +224,6 @@ pub fn resolve(graph: &ModuleGraph) -> Result<Rc<ResolvedNames>, MetelError> {
             pub_surface: &pub_surface,
             declared_names: &declared_names,
             symbols: sym.map(),
-            overloaded_names: &overloaded_names,
         },
     );
 
@@ -581,8 +557,8 @@ pub(crate) fn reserved_type_name_error(name: &str, span: &Span) -> MetelError {
 /// twice in one module, in either namespace. Before metel-core#1560 the second declaration
 /// silently shared the first one's `SymbolId` and one of the two was invisible to everything
 /// keyed by it; before metel-core#2198 a type and a value could still share a name, since the
-/// check ran only within one namespace. Two `fun`s of one name are an overload set, whose
-/// duplicates (same parameter types) are `T0011`'s, so they are not reported here.
+/// check ran only within one namespace. Two `fun`s of one name are a duplicate too: free
+/// functions are not overloaded (metel-core#2344).
 fn check_duplicate_declarations(graph: &ModuleGraph) -> Result<(), MetelError> {
     for loaded in &graph.modules {
         check_reserved_type_names(loaded)?;
@@ -595,14 +571,10 @@ fn check_duplicate_declarations(graph: &ModuleGraph) -> Result<(), MetelError> {
             if name == "_" {
                 continue;
             }
-            let Some((first_decl, first_namespace, first)) =
-                seen.insert(name, (decl, namespace, span))
+            let Some((_, first_namespace, first)) = seen.insert(name, (decl, namespace, span))
             else {
                 continue;
             };
-            if matches!((first_decl, decl), (Decl::Fun(_), Decl::Fun(_))) {
-                continue;
-            }
             let what = match namespace {
                 Namespace::Type => "type",
                 Namespace::Value => "value",

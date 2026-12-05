@@ -1,13 +1,12 @@
 use super::{
     AssignOp, AssignTarget, Expr, ForInit, FunGeneralization, GenericBound, HashMap, InferContext,
-    InferType, MetelError, Param, SignatureEnv, Stmt, Substitution, Type, TypeErrorCode, TypeExpr,
+    InferType, MetelError, Param, SignatureEnv, Stmt, Substitution, TypeErrorCode, TypeExpr,
     TypeVar, ann_to_infer, builtin_pattern_method_type, chain_provides_mut_access,
     check_field_visibility, constrain_at_declared_boundary, infer_binop, infer_block,
     infer_enum_variant_literal, infer_field_assign_type, infer_literal, infer_match,
     infer_propagate_error, infer_struct_literal, infer_to_type_for_from, infer_type_name,
-    infer_type_to_type, infer_unaryop, is_shared_reference_chain, named_type_name,
-    peel_all_references, record_projection_base_expr, resolve_row_bound_field,
-    signature_type_expr_to_infer, type_to_infer,
+    infer_unaryop, is_shared_reference_chain, named_type_name, peel_all_references,
+    record_projection_base_expr, resolve_row_bound_field, signature_type_expr_to_infer,
 };
 use crate::pipeline::type_checking::type_engine::{
     ArrayMethodSchemeVariant, DefinitionMethodFact, GenericMethodEntailment, RowConditionCheck,
@@ -575,14 +574,7 @@ fn infer_expr_inner(
                 return Ok(var);
             }
             Err(ctx.private_import_error(name, span).unwrap_or_else(|| {
-                // An overloaded name is defined: its definitions are selected at a call, so a bare
-                // reference has no single definition to be a value (metel-core#1230).
-                let message = if ctx.is_overloaded(name) {
-                    format!(
-                        "`{name}` is overloaded, so it cannot be used as a function value; \
-                         call it, or use a function that has a single definition"
-                    )
-                } else if let Some(fields) = ctx.get_struct_fields(name) {
+                let message = if let Some(fields) = ctx.get_struct_fields(name) {
                     struct_name_as_value(name, fields.is_empty())
                 } else {
                     format!("undefined name `{name}`")
@@ -616,8 +608,7 @@ fn infer_expr_inner(
             infer_unaryop(op, operand, span, ctx, fun_generalizations)
         }
         // RFC-0223: a keyword argument has the type of its value. Binding it to a parameter is the
-        // call's business (`keyword_binding`); an overloaded call infers its arguments as written
-        // before it can select a candidate.
+        // call's business (`keyword_binding`).
         Expr::NamedArg { value, .. } => infer_expr(value, ctx, fun_generalizations),
         Expr::RecordLiteral { fields, spread, .. } => {
             let mut inferred_fields = Vec::with_capacity(fields.len());
@@ -830,7 +821,7 @@ fn infer_expr_inner(
         } if let Some(construction) = inferred_construction(callee, ctx) => {
             // RFC-0100 (metel-core#2199/#2201): a call that constructs a struct or a variant is
             // inferred as the brace literal it is equivalent to (`construction_call`) -- checked
-            // ahead of the keyword-call and overload arms below, which assume any callee they see
+            // ahead of the keyword-call arm below, which assumes any callee it sees
             // is a function value.
             let synthetic = construction.literal(callee, args, span)?;
             let result = infer_expr(&synthetic, ctx, fun_generalizations)?;
@@ -863,9 +854,7 @@ fn infer_expr_inner(
             span,
             input_first,
         } if super::super::keyword_binding::has_keyword(args)
-            && keyword_callee_is_defined(callee, ctx)
-            && !super::super::overload::callee_name(callee)
-                .is_some_and(|name| ctx.is_overloaded(name)) =>
+            && keyword_callee_is_defined(callee, ctx) =>
         {
             // RFC-0223: bind the keywords against the callee's declared names, then type the call as
             // the ordinary positional call it is equivalent to.
@@ -899,113 +888,8 @@ fn infer_expr_inner(
                     ctx.note_monomorphic_closure_argument(arg.span(), name);
                 }
             }
-            // Overloaded free-function call (METEL-180): infer argument types,
-            // select the exact-match candidate, and yield its return type. The
-            // selected definition's SymbolId is stamped in the construction pass.
-            if let Some(name) = super::super::overload::callee_name(callee)
-                && ctx.is_overloaded(name)
-            {
-                let arg_infer: Vec<InferType> = args
-                    .iter()
-                    .map(|a| infer_expr(a, ctx, fun_generalizations))
-                    .collect::<Result<_, _>>()?;
-                // Default unresolved literal vars (a bare `42` is i64, a bare
-                // float literal is f64) so literals participate in selection
-                // the same way they type everywhere else.
-                let solved = ctx.solve()?;
-                let solved = ctx.default_literal_vars(&solved);
-                // When no candidate matches (or args can't resolve), a call
-                // can fall back to a non-overload binding of the same name
-                // from an outer source (the prelude / imports — e.g. the
-                // generic std::core `print` when a module overloads `print`
-                // for specific types). Local overload sets EXTEND such a
-                // binding rather than replace it.
-                let fallback = |ctx: &mut InferContext,
-                                arg_infer: &[InferType]|
-                 -> Result<InferType, MetelError> {
-                    let callee_ty = ctx
-                        .lookup(name)
-                        .expect("has_binding checked before fallback");
-                    let ret_var = ctx.fresh_var();
-                    let contract = InferType::fun(arg_infer.to_vec(), ret_var.clone());
-                    // The contract of a call is a definition-time fact, whichever
-                    // binding ends up serving it (ADR-0063).
-                    ctx.record_definition_call_type(span.clone(), contract.clone());
-                    ctx.add_constraint(callee_ty, contract, span.clone());
-                    Ok(ret_var)
-                };
-                let arg_types: Result<Vec<Type>, ()> = arg_infer
-                    .iter()
-                    .map(|t| infer_type_to_type(&solved.apply(t), span).map_err(|_| ()))
-                    .collect();
-                let arg_types = match arg_types {
-                    Ok(tys) => tys,
-                    Err(()) if ctx.has_binding(name) => {
-                        return fallback(ctx, &arg_infer);
-                    }
-                    Err(()) => {
-                        return Err(MetelError::type_error(
-                            TypeErrorCode::T0002,
-                            format!(
-                                "cannot resolve argument types for overloaded call to `{name}`; \
-                                     add type annotations"
-                            ),
-                            span,
-                        ));
-                    }
-                };
-                let entries = ctx.overload_candidates(name).unwrap();
-                // RFC-0223 legality-5: a keyword call selects the candidate whose own parameters its
-                // keywords name, and its arguments reach the parameters in that candidate's order.
-                let mut binding_order: Option<Vec<usize>> = None;
-                let selected = if super::super::keyword_binding::has_keyword(args) {
-                    super::super::keyword_binding::select_overload(
-                        name, entries, args, &arg_types, span,
-                    )?
-                    .map(|(entry, binding)| {
-                        binding_order = Some(binding.arg_for_param);
-                        entry
-                    })
-                } else {
-                    super::super::overload::select(entries, &arg_types)
-                };
-                let entry = if let Some(entry) = selected {
-                    entry.clone()
-                } else {
-                    if ctx.has_binding(name) {
-                        return fallback(ctx, &arg_infer);
-                    }
-                    let entries = ctx.overload_candidates(name).unwrap();
-                    return Err(super::super::overload::no_match_error(
-                        name, &arg_types, entries, span,
-                    ));
-                };
-                // Commit the selection: constrain each argument to the chosen
-                // candidate's parameter type so defaulted literal vars resolve
-                // to what selection assumed.
-                let arg_infer: Vec<InferType> = match binding_order {
-                    Some(order) => order.iter().map(|&w| arg_infer[w].clone()).collect(),
-                    None => arg_infer,
-                };
-                for (arg_ty, param) in arg_infer.iter().zip(&entry.params) {
-                    ctx.add_expected_constraint(arg_ty.clone(), type_to_infer(param), span.clone());
-                }
-                let ret_var = ctx.fresh_var();
-                ctx.add_constraint(ret_var.clone(), type_to_infer(&entry.ret), span.clone());
-                // The selected candidate's parameter and return types are the call's
-                // retained contract; the selection itself is stamped at construction.
-                ctx.record_definition_call_type(
-                    span.clone(),
-                    InferType::fun(
-                        entry.params.iter().map(type_to_infer).collect(),
-                        type_to_infer(&entry.ret),
-                    ),
-                );
-                return Ok(ret_var);
-            }
-
             // Check for opaque-returning function and do dedicated instantiation
-            if let Some(callee_name) = super::super::overload::callee_name(callee)
+            if let Some(callee_name) = super::super::keyword_binding::callee_name(callee)
                 && let Some(scheme) = ctx.poly_scheme(callee_name)
                 && !scheme.opaque_returns.is_empty()
             {
@@ -1060,7 +944,7 @@ fn infer_expr_inner(
             // callee's own scheme while the caller's declared bounds are in
             // scope.  Concrete arguments retain construction's ordinary
             // call-site diagnostic.
-            if let Some(callee_name) = super::super::overload::callee_name(callee)
+            if let Some(callee_name) = super::super::keyword_binding::callee_name(callee)
                 && let Some(scheme) = ctx.poly_scheme(callee_name)
                 && !scheme.quantified_vars.is_empty()
             {
@@ -3927,7 +3811,6 @@ fn keyword_callee_is_defined(callee: &Expr, ctx: &mut InferContext) -> bool {
             ctx.callee_params_at(callee.span()).is_some()
                 || ctx.lookup(name).is_some()
                 || ctx.poly_scheme(name).is_some()
-                || ctx.is_overloaded(name)
         }
         _ => true,
     }

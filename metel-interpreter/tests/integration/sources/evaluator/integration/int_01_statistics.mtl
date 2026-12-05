@@ -241,16 +241,16 @@ fun main() {
     let fnd := binary_search(srt_view, 4.0);
     match (fnd) {
         Option::Some { value } => assert(value == 4),
-        None => assert(false, "expected Some"),
+        None => assert_msg(false, "expected Some"),
     };
     let srt_for_miss := sort_floats([3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0]);
     let srt_for_miss_ref := &srt_for_miss;
     let miss := binary_search(srt_for_miss_ref.as_slice(), 7.0);
-    match (miss) { Option::Some { value } => assert(false, "expected None"), None => (), };
+    match (miss) { Option::Some { value } => assert_msg(false, "expected None"), None => (), };
     // Searching an empty array returns None.
     let empty_f: [f64] := [];
     let empty_srch := binary_search(empty_f, 1.0);
-    match (empty_srch) { Option::Some { value } => assert(false, "expected None"), None => (), };
+    match (empty_srch) { Option::Some { value } => assert_msg(false, "expected None"), None => (), };
 
     // 3. Descriptive statistics — match with blocks (RFC-0018).
     let d5: [f64] := [1.0, 2.0, 3.0, 4.0, 5.0];
@@ -268,7 +268,7 @@ fun main() {
             let sd := value.std_dev();
             assert(sd > 1.41 && sd < 1.42);
         },
-        Result::Err { error } => assert(false, "expected Ok"),
+        Result::Err { error } => assert_msg(false, "expected Ok"),
     };
 
     // 4. Error case: empty input returns Err (RFC-0019 constructs Err with
@@ -276,7 +276,7 @@ fun main() {
     let empty: [f64] := [];
     let rerr := compute_stats(empty);
     match (rerr) {
-        Result::Ok  { value } => assert(false, "expected Err"),
+        Result::Ok  { value } => assert_msg(false, "expected Err"),
         Result::Err { error } => assert(error.len() > 0),
     };
 
@@ -285,17 +285,17 @@ fun main() {
     let med5 := median(d5_for_median);
     match (med5) {
         Option::Some { value } => assert(value == 3.0),
-        None => assert(false, "expected Some"),
+        None => assert_msg(false, "expected Some"),
     };
     let d4: [f64] := [4.0, 1.0, 3.0, 2.0];
     let med4 := median(d4);
     match (med4) {
         Option::Some { value } => assert(value == 2.5),
-        None => assert(false, "expected Some"),
+        None => assert_msg(false, "expected Some"),
     };
     let empty_for_median: [f64] := [];
     let med_e := median(empty_for_median);
-    match (med_e) { Option::Some { value } => assert(false, "expected None"), None => (), };
+    match (med_e) { Option::Some { value } => assert_msg(false, "expected None"), None => (), };
 
     // 6. Error propagation with ?
     let d5_for_z: [f64] := [1.0, 2.0, 3.0, 4.0, 5.0];
@@ -305,13 +305,13 @@ fun main() {
         Result::Ok { value } => {
             assert(value > 1.4 && value < 1.5);
         },
-        Result::Err { error } => assert(false, "expected Ok"),
+        Result::Err { error } => assert_msg(false, "expected Ok"),
     };
     // ? on empty array propagates Err.
     let empty_for_z: [f64] := [];
     let zerr := z_score(empty_for_z, 0.0);
     match (zerr) {
-        Result::Ok  { value } => assert(false, "expected Err"),
+        Result::Ok  { value } => assert_msg(false, "expected Err"),
         Result::Err { error } => (),
     };
 
@@ -360,7 +360,7 @@ fun main() {
             assert(value.max == 64.0);
             assert(value.mean == 25.5);
         },
-        Result::Err { error } => assert(false, "expected Ok"),
+        Result::Err { error } => assert_msg(false, "expected Ok"),
     };
 
     // 10. Tuple: capture (min, max) of the sorted array as a pair.
@@ -406,6 +406,6 @@ fun main() {
             assert(value.variance == 0.0);
             assert(value.range() == 0.0);
         },
-        Result::Err { error } => assert(false, "expected Ok"),
+        Result::Err { error } => assert_msg(false, "expected Ok"),
     };
 }

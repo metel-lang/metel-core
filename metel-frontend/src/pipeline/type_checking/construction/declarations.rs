@@ -1,11 +1,11 @@
 use super::patterns::{construct_pattern_bindings, is_catch_all_pattern, lower_typed_pattern};
 use super::{
     AspectMethod, AssocResolveCtx, ConstructCtx, Decl, Expr, FunBody, FunDecl, ImplBlock,
-    InferType, MetelError, Substitution, Type, TypeErrorCode, TypeExpr, TypeScheme,
-    TypedAspectDecl, TypedDecl, TypedEnumDecl, TypedExpr, TypedFunDecl, TypedImplBlock,
-    TypedLetDecl, TypedMutDecl, TypedStructDecl, construct_block, construct_expr, construct_stmt,
-    fun_body_diverges, infer_type_to_type, maybe_dyn_coerce, maybe_fn_move_coerce,
-    maybe_singleton_coerce, resolved_to_type, type_expr_to_infer_in_assoc_ctx,
+    InferType, MetelError, Substitution, Type, TypeErrorCode, TypeExpr, TypedAspectDecl, TypedDecl,
+    TypedEnumDecl, TypedExpr, TypedFunDecl, TypedImplBlock, TypedLetDecl, TypedMutDecl,
+    TypedStructDecl, construct_block, construct_expr, construct_stmt, fun_body_diverges,
+    infer_type_to_type, maybe_dyn_coerce, maybe_fn_move_coerce, maybe_singleton_coerce,
+    resolved_to_type, type_expr_to_infer_in_assoc_ctx,
 };
 use crate::data::typed_ast::DerivedCloneOrder;
 
@@ -27,7 +27,6 @@ fn method_fun_decl(
         abstract_body: None,
         nested_definitions: Vec::new(),
         local_id: None,
-        symbol_id: None,
         def_id: None,
         span: method.span.clone(),
     }
@@ -81,7 +80,6 @@ fn closure_definition(
             ctx.resolved_facts,
             ctx.identity,
             ctx.registry,
-            ctx.overloads,
         )
     });
     let nested_definitions = if abstract_body.is_some() {
@@ -100,7 +98,6 @@ fn closure_definition(
         abstract_body,
         nested_definitions,
         local_id: ctx.local_binding_at(&ld.span),
-        symbol_id: None,
         def_id: None,
         span: fun.span,
     })))
@@ -329,10 +326,6 @@ pub(super) fn construct_fun_decl(
                 )
             },
         )?;
-        // Overloaded native definitions (std::core's assert pair) carry their
-        // overload SymbolId like any overloaded decl.
-        let symbol_id =
-            super::super::overload::entry_for_decl(ctx.overloads, fun).map(|e| e.symbol_id);
         return Ok(TypedDecl::Fun(TypedFunDecl {
             name: fun.name.clone(),
             generics: fun.generics.clone(),
@@ -344,46 +337,15 @@ pub(super) fn construct_fun_decl(
             abstract_body: None,
             nested_definitions: Vec::new(),
             local_id: ctx.local_binding_at(&fun.span),
-            symbol_id,
             def_id: None,
             span: fun.span.clone(),
         }));
     }
 
-    // Overloaded definitions (METEL-180) never enter the name-keyed scheme env;
-    // their concrete signature comes straight from the overload entry, and the
-    // typed decl carries the entry's SymbolId for the evaluator's registry.
-    let overload_entry = super::super::overload::entry_for_decl(ctx.overloads, fun).cloned();
-    let scheme = match &overload_entry {
-        Some(entry) => TypeScheme {
-            quantified_vars: vec![],
-            param_names: vec![],
-            param_ids: vec![],
-            bounds: vec![],
-            neg_bounds: vec![],
-            record_kinds: vec![],
-            assoc_projections: vec![],
-            body_projections: vec![],
-            assoc_eq_constraints: vec![],
-            aspect_arguments: vec![],
-            opaque_returns: vec![],
-            open_row_params: vec![],
-            row_remainders: vec![],
-            row_view_consumes: vec![],
-            ty: InferType::fun(
-                entry
-                    .params
-                    .iter()
-                    .map(|t| InferType::Concrete(t.clone()))
-                    .collect(),
-                InferType::Concrete(entry.ret.clone()),
-            ),
-        },
-        None => ctx
-            .scheme_at(&fun.span)
-            .ok_or_else(|| MetelError::internal(format!("missing type for fn `{}`", fun.name)))?
-            .clone(),
-    };
+    let scheme = ctx
+        .scheme_at(&fun.span)
+        .ok_or_else(|| MetelError::internal(format!("missing type for fn `{}`", fun.name)))?
+        .clone();
 
     let body = if scheme.quantified_vars.is_empty() {
         let (param_types, ret_ty) = match ctx.subst.apply(&scheme.ty) {
@@ -519,7 +481,6 @@ pub(super) fn construct_fun_decl(
             ctx.resolved_facts,
             ctx.identity,
             ctx.registry,
-            ctx.overloads,
         )
     });
     let nested_definitions = if abstract_body.is_some() {
@@ -538,7 +499,6 @@ pub(super) fn construct_fun_decl(
         abstract_body,
         nested_definitions,
         local_id: ctx.local_binding_at(&fun.span),
-        symbol_id: overload_entry.map(|e| e.symbol_id),
         def_id: None,
         span: fun.span.clone(),
     }))
@@ -780,7 +740,6 @@ fn retain_abstract_method(
         facts,
         identity,
         ctx.registry,
-        ctx.overloads,
     ));
     typed.abstract_signature = Some(signature);
     typed.nested_definitions = prepare_nested_definitions(&definition.body, ctx);
@@ -1063,7 +1022,6 @@ pub(super) fn construct_default_aspect_method(
         abstract_body: None,
         nested_definitions: Vec::new(),
         local_id: None,
-        symbol_id: None,
         def_id: None,
         span: method.span.clone(),
     })
@@ -1235,7 +1193,6 @@ fn nested_definition(nested: &FunDecl, ctx: &ConstructCtx) -> TypedFunDecl {
                     ctx.resolved_facts,
                     ctx.identity,
                     ctx.registry,
-                    ctx.overloads,
                 )
             });
     TypedFunDecl {
@@ -1249,7 +1206,6 @@ fn nested_definition(nested: &FunDecl, ctx: &ConstructCtx) -> TypedFunDecl {
         abstract_body,
         nested_definitions: Vec::new(),
         local_id: ctx.local_binding_at(&nested.span),
-        symbol_id: None,
         def_id: None,
         span: nested.span.clone(),
     }

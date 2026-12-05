@@ -19,21 +19,21 @@ fun generic<T>(tag: T, a: once fun(i32): String) -> String {
 fun main() {
     let a := make();
     let written := [a] once |x: i32| -> String { a(x) };
-    assert(written(1i32) == "x", "written once");
+    assert_msg(written(1i32) == "x", "written once");
 
     let b := make();
-    assert(take_once([b] |x| { b(x) }) == "x", "once from the parameter type");
+    assert_msg(take_once([b] |x| { b(x) }) == "x", "once from the parameter type");
 
-    assert(generic(1i32, make()) == "x", "once in a generic body");
+    assert_msg(generic(1i32, make()) == "x", "once in a generic body");
 
     var kept := wrap_var(counter());
-    assert(kept(1i32) == 1i32, "first call");
-    assert(kept(2i32) == 3i32, "state persists");
+    assert_msg(kept(1i32) == 1i32, "first call");
+    assert_msg(kept(2i32) == 3i32, "state persists");
 
     let local := |x: i32| -> String {
         let fresh := make();
         fresh(x)
     };
-    assert(local(1i32) == "x", "a local is not a capture");
-    assert(local(2i32) == "x", "so the closure stays reusable");
+    assert_msg(local(1i32) == "x", "a local is not a capture");
+    assert_msg(local(2i32) == "x", "so the closure stays reusable");
 }
