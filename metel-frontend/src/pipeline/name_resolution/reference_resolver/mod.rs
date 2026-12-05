@@ -331,6 +331,7 @@ impl Walker<'_, '_> {
             Expr::Path(..)
             | Expr::ResolvedPath { .. }
             | Expr::Literal(_, _)
+            | Expr::UseDefaults(_)
             | Expr::RecordProjection { .. }
             | Expr::Continue(_) => {}
             Expr::Array(elems, _) => {

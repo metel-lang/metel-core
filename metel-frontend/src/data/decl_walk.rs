@@ -165,6 +165,7 @@ fn in_expr<'a>(expression: &'a Expr, found: &mut impl Visitor<'a>) {
     found.expression(expression);
     match expression {
         Expr::Literal(..)
+        | Expr::UseDefaults(..)
         | Expr::Ident(..)
         | Expr::Path(..)
         | Expr::ResolvedPath { .. }

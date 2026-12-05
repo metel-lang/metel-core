@@ -1565,6 +1565,7 @@ impl Walker<'_> {
             Expr::Path(..)
             | Expr::ResolvedPath { .. }
             | Expr::Literal(_, _)
+            | Expr::UseDefaults(_)
             | Expr::Continue(_) => {}
             // `P.{ f }`'s base (metel-core#1054): a single-segment path is a
             // lexical local (`self`, a `let`-bound value) and gets recorded as

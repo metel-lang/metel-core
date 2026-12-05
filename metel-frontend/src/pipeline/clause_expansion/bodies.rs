@@ -101,6 +101,7 @@ impl BodyWalk<'_> {
     fn expr(&self, expr: &mut Expr) -> Result<(), MetelError> {
         match expr {
             Expr::Literal(..)
+            | Expr::UseDefaults(..)
             | Expr::Ident(..)
             | Expr::Path(..)
             | Expr::ResolvedPath { .. }

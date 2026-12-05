@@ -696,6 +696,7 @@ fn derived_methods(
             receiver: Some(ReceiverKind::Ref),
             name: "self".into(),
             type_ann: None,
+            default: None,
             span: span.clone(),
         }],
         return_type: Some(return_type),

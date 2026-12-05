@@ -155,7 +155,9 @@ assoc_type_decl = { "type" ~ ident ~ (":" ~ bound_list)? ~ ";" }
 // ── Parameters ────────────────────────────────────────────────────────────────
 
 param_list = { param ~ ("," ~ param)* ~ ","? }
-param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ type_expr)?) }
+param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ type_expr ~ param_default?)?) }
+// RFC-0248: a parameter's default, `width: i64 := 8` (`:=`: the parameter introduces a name, RFC-0183).
+param_default = { ":=" ~ expr }
 
 // RFC-0121: a `fun_decl`'s own param list additionally accepts an open-row-tailed
 // record type (`{ x: f64, ..R }`), distinct from `param_list`/`param` above (shared
@@ -165,7 +167,7 @@ param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ type_expr)?) 
 // native function, since neither has a body a row-kinded parameter's structural
 // check could run against the same way a free function's call sites do.
 fun_decl_param_list = { fun_decl_param ~ ("," ~ fun_decl_param)* ~ ","? }
-fun_decl_param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ (open_record_type | open_record_projection_type | type_expr))?) }
+fun_decl_param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ (open_record_type | open_record_projection_type | type_expr) ~ param_default?)?) }
 
 generic_params   = { "<" ~ generic_param ~ ("," ~ generic_param)* ~ ">" }
 // RFC-0186: a record-valued parameter is `record R`. `row_kw` is still read so the removed
@@ -299,7 +301,10 @@ postfix          = {
 
 // RFC-0223: keyword arguments at every call. `keyword_arg` is tried before `expr` (keyword-first is
 // mandatory once `=` is an assignment expression, and harmless today: assignment is spelled `:=`).
-arg_list    = { call_arg ~ ("," ~ call_arg)* ~ ","? }
+arg_list    = { ((call_arg ~ ("," ~ call_arg)* ~ ("," ~ use_defaults)?) | use_defaults) ~ ","? }
+// RFC-0248: a final bare `..` binds every parameter the call left unbound to its default. It ends the
+// argument list, so `f(.., x)` and `f(..x)` are syntax errors.
+use_defaults = { ".." ~ &(("," ~ ")") | ")") }
 call_arg    = { keyword_arg | expr }
 keyword_arg = { ident ~ "=" ~ !"=" ~ expr }
 

@@ -23,6 +23,7 @@ pub(super) fn lower_impl_aspect(fun: &FunDecl) -> FunDecl {
                         counter,
                         &mut extra_generics,
                     )),
+                    default: p.default.clone(),
                     span: p.span.clone(),
                 }
             } else {
@@ -905,6 +906,7 @@ fn lower_projections_in_expr(expr: &Expr, generics: &std::collections::HashSet<S
         | Expr::Ident(_, _)
         | Expr::Path(..)
         | Expr::ResolvedPath { .. }
+        | Expr::UseDefaults(_)
         | Expr::Continue(_) => expr.clone(),
         Expr::StructLiteral {
             path,

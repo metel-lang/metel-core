@@ -1191,6 +1191,7 @@ impl Cx<'_> {
     ) -> Result<(), MetelError> {
         match expr {
             Expr::Literal(_, _)
+            | Expr::UseDefaults(_)
             | Expr::Ident(_, _)
             | Expr::Path(..)
             | Expr::ResolvedPath { .. }
