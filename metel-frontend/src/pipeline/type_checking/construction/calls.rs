@@ -7,7 +7,7 @@ use super::{
     type_to_infer, unify,
 };
 use crate::identity::{BindingSpans, TypeParamId};
-use crate::pipeline::type_checking::type_engine::InstanceSupply;
+use crate::pipeline::type_checking::type_engine::{InstanceSolution, InstanceSupply};
 
 fn is_through_shared_reference(expr: &TypedExpr) -> bool {
     match expr {
@@ -1297,39 +1297,32 @@ fn settle_aspect_arguments(
         )?;
         return Ok(true);
     }
-    let instances = known_instances(registry, current_module, concrete, aspect);
-    let mut matching = instances.iter().filter_map(|instance| {
-        if instance.len() != pattern.len() {
-            return None;
-        }
-        let mut step = Substitution::new();
-        for (wanted, given) in pattern.iter().zip(instance) {
-            let given = type_to_infer(given);
-            let next = unify(&step.apply(wanted), &given).ok()?;
-            step = step.compose(&next);
-            if step.apply(wanted) != given {
-                return None;
-            }
-        }
-        Some(step)
-    });
-    match (matching.next(), matching.next()) {
-        (Some(step), None) => {
+    // The type's impls decide it, conditional and generic ones through what their conditions fix
+    // (`L<F>: CallOnce<A, R>` takes `A` and `R` from `F: Call<A, R>`).
+    let Some(aspect_id) = registry.resolve_type_id(current_module, aspect) else {
+        return Ok(false);
+    };
+    match registry.solve_instance(&type_to_infer(concrete), aspect_id, &pattern) {
+        InstanceSolution::Solved(step) => {
             *solved = solved.compose(&step);
             Ok(true)
         }
-        (Some(_), Some(_)) => Ok(false),
-        (None, _) if instances.is_empty() => Ok(false),
-        (None, _) => {
-            let found: Vec<_> = instances
-                .iter()
-                .map(|instance| written_instance(aspect, instance))
-                .collect();
+        InstanceSolution::Undecided => Ok(false),
+        InstanceSolution::Refused => {
+            let instances = known_instances(registry, current_module, concrete, aspect);
+            let implemented = if instances.is_empty() {
+                String::new()
+            } else {
+                let found: Vec<_> = instances
+                    .iter()
+                    .map(|instance| written_instance(aspect, instance))
+                    .collect();
+                format!("; it implements {}", found.join(", "))
+            };
             Err(MetelError::type_error(
                 TypeErrorCode::T0012,
                 format!(
-                    "`{concrete}` does not implement `{aspect}` at the arguments the bounds of `{fun_name}` need; it implements {}",
-                    found.join(", ")
+                    "`{concrete}` does not implement `{aspect}` at the arguments the bounds of `{fun_name}` need{implemented}"
                 ),
                 span,
             ))
