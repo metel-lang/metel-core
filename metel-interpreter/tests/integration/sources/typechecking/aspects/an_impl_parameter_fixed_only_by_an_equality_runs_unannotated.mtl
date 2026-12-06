@@ -1,0 +1,21 @@
+// metel-core#2288: `C` is named by no part of the target, only by the equality, so the call is not
+// checked against it. Fixing `C` from `F`'s `Out` (and so an annotated result) is not implemented yet.
+aspect Step { type Out; fun s(&self) -> Out; }
+
+struct Show {}
+
+extend Show: Step {
+    type Out := String;
+    fun s(&self) -> String { "1" }
+}
+
+struct W<F> { f: F }
+
+extend<C, F> W<F>: Step where F: Step<Out = C> {
+    type Out := C;
+    fun s(&self) -> C { self.f.s() }
+}
+
+fun main() {
+    let r := W(f = Show()).s();
+}

@@ -1146,7 +1146,48 @@ fn impl_method_assoc_eq(
     {
         by_var.entry(tv).or_default().extend(equalities);
     }
+    // An impl parameter the target does not name (`C` in `extend<C, F> W<F> where F: Step<Out = C>`) has no
+    // variable in this scheme, so it would read as a nominal named `C`; such an equality is not checked here
+    // (metel-core#2288's second program, where the equality is what fixes `C`).
+    let unbound: HashSet<&str> = ib
+        .generics
+        .iter()
+        .map(|generic| generic.name.as_str())
+        .filter(|name| !impl_generics.contains_key(*name) && !method_generics.contains_key(*name))
+        .collect();
+    if !unbound.is_empty() {
+        for equalities in by_var.values_mut() {
+            equalities.retain(|(_, _, ty)| !names_any(ty, &unbound));
+        }
+    }
     by_var
+}
+
+/// Whether `ty` names one of `names` as a nominal type.
+fn names_any(ty: &InferType, names: &HashSet<&str>) -> bool {
+    match ty {
+        InferType::Named(name, args, _) => {
+            names.contains(name.as_str()) || args.iter().any(|arg| names_any(arg, names))
+        }
+        InferType::RowView(inner)
+        | InferType::Reference(inner)
+        | InferType::MutReference(inner)
+        | InferType::Array(inner)
+        | InferType::SizedArray(inner, _) => names_any(inner, names),
+        InferType::Dyn { type_args, .. } => type_args.iter().any(|arg| names_any(arg, names)),
+        InferType::Record(fields) => fields.iter().any(|(_, ty)| names_any(ty, names)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(|arg| names_any(arg, names))
+                || fields.iter().any(|(_, ty)| names_any(ty, names))
+        }
+        InferType::RowExtend { fields, tail } => {
+            fields.iter().any(|(_, ty)| names_any(ty, names)) || names_any(tail, names)
+        }
+        InferType::Fun(params, ret, ..) => {
+            params.iter().any(|param| names_any(param, names)) || names_any(ret, names)
+        }
+        InferType::Var(_) | InferType::Concrete(_) | InferType::Never => false,
+    }
 }
 
 /// Register the annotated signatures of NATIVE methods in an impl block on a
