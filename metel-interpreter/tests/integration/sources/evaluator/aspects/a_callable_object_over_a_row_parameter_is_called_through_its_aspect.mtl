@@ -1,0 +1,53 @@
+struct Adder { n: i64 }
+
+extend Adder: CallOnce<.{ .0: i64 }, i64> {
+    fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 + 1000 }
+}
+
+extend Adder: CallMut<.{ .0: i64 }, i64> {
+    fun call_mut(&var self, args: .{ .0: i64 }) -> i64 {
+        self.n = self.n + args.0;
+        self.n
+    }
+}
+
+extend Adder: Call<.{ .0: i64 }, i64> {
+    fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun add(x: i64, y: i64) -> i64 { x + y }
+
+// One definition serves every row: the row is bound by the value's function type or its impl.
+fun call_twice<..Args, Ret>(f: &var dyn CallMut<Args, Ret>, a: .{ Args }, b: .{ Args }) -> .{ .0: Ret, .1: Ret } {
+    .{ .0 = f.call_mut(a), .1 = f.call_mut(b) }
+}
+
+fun call_shared<..Args, Ret>(f: &dyn Call<Args, Ret>, args: .{ Args }) -> Ret {
+    f.call(args)
+}
+
+fun main() {
+    // A named function, at one and at two parameters.
+    assert(call_shared(&inc, .{ .0 = 1 }) == 2);
+    assert(call_shared(&add, .{ .0 = 1, .1 = 2 }) == 3);
+
+    // A closure keeps its state across the calls through the object.
+    var total := 0;
+    var running: var fun(i64): i64 := [&var total] var |x: i64| -> i64 {
+        total += x;
+        total
+    };
+    let sums := call_twice(&var running, .{ .0 = 1 }, .{ .0 = 2 });
+    assert(sums.0 == 1);
+    assert(sums.1 == 3);
+
+    // A user type takes its row from its impl, and is called through the method of the object's aspect.
+    let fixed := Adder(n = 5);
+    assert(call_shared(&fixed, .{ .0 = 1 }) == 6);
+    var counter := Adder(n = 0);
+    let counts := call_twice(&var counter, .{ .0 = 10 }, .{ .0 = 20 });
+    assert(counts.0 == 10);
+    assert(counts.1 == 30);
+}

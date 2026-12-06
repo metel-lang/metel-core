@@ -2123,6 +2123,43 @@ fn infer_expr_inner(
                     ctx.registry(),
                     &declaring_module,
                 );
+                // The dispatch contract the frozen body of a generic definition reads (`--move-check`): the
+                // object, then the method's parameters at the object's arguments.
+                let parameter_types: Option<Vec<InferType>> = declared_params
+                    .iter()
+                    .map(|param| {
+                        param.type_ann.as_ref().map(|ann| {
+                            let mut ty = signature_type_expr_to_infer(ann, &env);
+                            super::super::registry::resolve_declaring_nominals(
+                                &mut ty,
+                                ctx.registry(),
+                                &declaring_module,
+                            );
+                            ty
+                        })
+                    })
+                    .collect();
+                if let (Some(parameter_types), Some(method_aspect)) =
+                    (parameter_types, method_aspect)
+                {
+                    ctx.record_definition_method_fact(
+                        span.clone(),
+                        DefinitionMethodFact {
+                            contract: InferType::fun(
+                                std::iter::once(peeled_recv_for_dyn.clone())
+                                    .chain(parameter_types)
+                                    .collect(),
+                                ret_ty.clone(),
+                            ),
+                            receiver: receiver_kind
+                                .unwrap_or(crate::data::ast::ReceiverKind::Value),
+                            origin: crate::data::abstract_body::AbstractMethodOrigin::Aspect(
+                                method_aspect,
+                            ),
+                            unsolved: None,
+                        },
+                    );
+                }
                 let ret_var = ctx.fresh_var();
                 ctx.add_constraint(ret_var.clone(), ret_ty, span.clone());
                 return Ok(ret_var);

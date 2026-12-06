@@ -293,3 +293,102 @@ impl TypeDefinitionRegistry {
         (level >= required).then(|| Ok(Substitution::new()))
     }
 }
+
+/// RFC-0232 rule 3: a function type met against a callable object (`dyn CallMut<Args, Ret>`), in either
+/// order: the pairs to unify (the function's parameters as a row against the object's row, and the results),
+/// and how the function's strongest aspect compares with the object's. `None` for any other pair.
+pub(super) fn function_against_object(
+    a: &InferType,
+    b: &InferType,
+) -> Option<(std::cmp::Ordering, [(InferType, InferType); 2])> {
+    let ((InferType::Fun(params, ret, multiplicity, _, mutation), object)
+    | (object, InferType::Fun(params, ret, multiplicity, _, mutation))) = (a, b)
+    else {
+        return None;
+    };
+    let InferType::Dyn {
+        aspect_id: Some(aspect),
+        type_args,
+        ..
+    } = object
+    else {
+        return None;
+    };
+    let level = aspect_level(*aspect)?;
+    let [row, result] = type_args.as_slice() else {
+        return None;
+    };
+    let params = params
+        .iter()
+        .enumerate()
+        .map(|(position, param)| (position.to_string(), param.clone()))
+        .collect();
+    Some((
+        strongest_level(*multiplicity, *mutation).cmp(&level),
+        [
+            (InferType::Record(params), row.clone()),
+            (ret.as_ref().clone(), result.clone()),
+        ],
+    ))
+}
+
+/// Whether `ty` is a callable object, `dyn Call`, `dyn CallMut` or `dyn CallOnce` (one over a written row
+/// is the written function type instead, so this is one over a row parameter).
+pub(super) fn is_callable_object(ty: &InferType) -> bool {
+    matches!(ty, InferType::Dyn { aspect_id: Some(aspect), .. } if aspect_level(*aspect).is_some())
+}
+
+impl TypeDefinitionRegistry {
+    /// RFC-0008: a value of a nominal type erased to an aspect object whose arguments are not all known yet,
+    /// such as `dyn CallMut<Args, Ret>` over a row parameter (RFC-0232 rule 3), takes them from the type's
+    /// one unconditional impl of that aspect. `None` when the arguments are already known, when the impl
+    /// is not unique, or when `found` is no such value, so the ordinary boundary decides.
+    pub(in crate::pipeline::type_checking) fn dyn_arguments_from_impl(
+        &self,
+        module: &[String],
+        found: &InferType,
+        expected: &InferType,
+    ) -> Option<Result<Substitution, MetelError>> {
+        let (source, target) = match (found, expected) {
+            (
+                InferType::Reference(source) | InferType::MutReference(source),
+                InferType::Reference(target),
+            )
+            | (InferType::MutReference(source), InferType::MutReference(target)) => {
+                (source.as_ref(), target.as_ref())
+            }
+            (source, target) => (source, target),
+        };
+        let InferType::Dyn {
+            aspect, type_args, ..
+        } = target
+        else {
+            return None;
+        };
+        let InferType::Named(name, _, identity) = source else {
+            return None;
+        };
+        if type_args.iter().all(|arg| super::free_vars(arg).is_empty()) {
+            return None;
+        }
+        let lists = self.unconditional_aspect_impl_arguments(
+            module,
+            &Type::Named(name.clone(), Vec::new(), identity.clone()),
+            aspect,
+        )?;
+        let [arguments] = lists.as_slice() else {
+            return None;
+        };
+        if arguments.len() != type_args.len() {
+            return None;
+        }
+        let mut subst = Substitution::new();
+        for (argument, slot) in arguments.iter().zip(type_args) {
+            match super::unify(&subst.apply(&type_to_infer(argument)), &subst.apply(slot)) {
+                Ok(solved) => subst.compose_in_place(&solved),
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        Some(Ok(subst))
+    }
+}
