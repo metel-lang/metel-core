@@ -818,6 +818,25 @@ impl Checker<'_> {
         } else {
             self.borrow_abstract_receiver(&call.receiver, env, state)?;
         }
+        if let crate::data::abstract_body::AbstractMethodOrigin::Aspect(aspect) = call.origin
+            && crate::identity::symbols::is_callable_aspect(aspect)
+            && let [argument] = call.arguments.as_slice()
+            && let AbstractExprKind::RecordLiteral {
+                fields,
+                spread: None,
+            } = &argument.value.kind
+        {
+            // RFC-0161 (metel-core#2136): the row of a callable aspect's method stands for the
+            // arguments of the call `e(args)`; an `&var` one is reborrowed, as for a parameter.
+            for (_, value) in fields {
+                if matches!(value.ty, AbstractType::MutReference(_)) {
+                    self.observe_abstract_expr(value, env, state)?;
+                } else {
+                    self.consume_abstract_expr(value, env, state, MoveCause::Other)?;
+                }
+            }
+            return Ok(());
+        }
         self.consume_remaining_abstract_arguments(&call.arguments, &call.order, env, state)
     }
 

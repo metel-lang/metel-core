@@ -200,6 +200,17 @@ fn construct_construction(
     }
 }
 
+/// RFC-0161 (metel-core#2136): the method a call calls on a callee of type `ty`, when `ty`, or the type
+/// it borrows, is not a function type but implements a callable aspect.
+fn callable_method_of(ty: &Type, ctx: &ConstructCtx) -> Option<&'static str> {
+    let inner = match ty {
+        Type::Reference(inner) | Type::MutReference(inner) => inner.as_ref(),
+        other => other,
+    };
+    ctx.registry
+        .callable_method(ctx.current_module, &type_to_infer(inner))
+}
+
 /// Build a typed Call expression.
 ///
 /// For polymorphic callees (Idents in `scheme_ids` whose type still contains free
@@ -234,6 +245,15 @@ pub(super) fn construct_call(
             expected_ty,
             ctx,
         );
+    }
+    // RFC-0161 (metel-core#2136): a local whose type implements the callable aspects is called through
+    // the strongest one it implements. Any other callee is checked once it is constructed, below.
+    if let Expr::Ident(_, ident_span) = callee
+        && let Some(ty) = ctx.lookup_at(ident_span)
+        && let Some(method) = callable_method_of(ty, ctx)
+    {
+        let call = super::super::callable_call::as_method_call(callee, args, span, method);
+        return construct_expr(&call, expected_ty, ctx);
     }
     // For monomorphic callee identifiers already in scope, extract param types as hints so
     // inherently ambiguous args (bare `[]`, `None`) can resolve without requiring ascription.
@@ -593,6 +613,10 @@ pub(super) fn construct_call(
         _ => {
             let typed = construct_expr(callee, None, ctx)?;
             let ty = typed.ty().clone();
+            if let Some(method) = callable_method_of(&ty, ctx) {
+                let call = super::super::callable_call::as_method_call(callee, args, span, method);
+                return construct_expr(&call, expected_ty, ctx);
+            }
             (typed, ty)
         }
     };

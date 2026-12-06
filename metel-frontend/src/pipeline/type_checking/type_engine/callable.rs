@@ -1,6 +1,9 @@
 //! The callable aspects the written function types implement (RFC-0161 section 3).
 
-use super::{GenericBound, InferType, SymbolId, TypeDefinitionRegistry, type_to_infer};
+use super::{
+    AspectAssumptions, GenericBound, InferContext, InferType, SymbolId, TypeDefinitionRegistry,
+    type_to_infer,
+};
 use crate::data::types::{CallMultiplicity, CallMutation, Type};
 use crate::identity::symbols::Builtin;
 use crate::identity::symbols::is_callable_aspect;
@@ -22,6 +25,24 @@ fn aspect_level(aspect: SymbolId) -> Option<CallLevel> {
     .into_iter()
     .find_map(|(builtin, level)| (builtin.id() == aspect).then_some(level))
 }
+
+impl CallLevel {
+    /// The method of this level's aspect, which a call `e(args)` through it calls.
+    fn method(self) -> &'static str {
+        match self {
+            Self::Once => "call_once",
+            Self::Mut => "call_mut",
+            Self::Shared => "call",
+        }
+    }
+}
+
+/// The callable aspects, strongest first, with the name each is declared under in `std::core`.
+const LEVELS: [(Builtin, CallLevel, &str); 3] = [
+    (Builtin::Call, CallLevel::Shared, "Call"),
+    (Builtin::CallMut, CallLevel::Mut, "CallMut"),
+    (Builtin::CallOnce, CallLevel::Once, "CallOnce"),
+];
 
 /// The strongest aspect a function type's qualifiers leave it.
 fn strongest_level(multiplicity: CallMultiplicity, mutation: CallMutation) -> CallLevel {
@@ -98,5 +119,63 @@ impl TypeDefinitionRegistry {
     ) -> bool {
         self.resolve_type_id(current_module, aspect)
             .is_some_and(|id| function_instance(source, id).is_some())
+    }
+}
+
+impl TypeDefinitionRegistry {
+    /// RFC-0161 (metel-core#2136): the method a call `e(args)` calls on a value of `ty`, a type that is
+    /// neither a function type nor undetermined: that of the strongest callable aspect `ty` implements.
+    /// `None` when it implements none, or when the names of the aspects in scope are not the builtins.
+    #[must_use]
+    pub fn callable_method(
+        &self,
+        current_module: &[String],
+        ty: &InferType,
+    ) -> Option<&'static str> {
+        if matches!(ty, InferType::Fun(..) | InferType::Var(_)) {
+            return None;
+        }
+        LEVELS
+            .iter()
+            .find(|(builtin, _, name)| {
+                self.resolve_type_id(current_module, name) == Some(builtin.id())
+                    && self.infer_type_satisfies_aspect(
+                        current_module,
+                        ty,
+                        name,
+                        &AspectAssumptions::new(),
+                    )
+            })
+            .map(|(_, level, _)| level.method())
+    }
+}
+
+impl InferContext {
+    /// RFC-0161 (metel-core#2136): the method a call `e(args)` calls on a value of `ty`. For a type
+    /// parameter, the strongest callable aspect among its bounds and the aspects they require; for a
+    /// concrete type, see [`TypeDefinitionRegistry::callable_method`]. `None` for a function type, which
+    /// is called directly.
+    #[must_use]
+    pub fn callable_method(&self, ty: &InferType) -> Option<&'static str> {
+        let module = self.current_module_path().to_vec();
+        let InferType::Var(var) = ty else {
+            return self.registry().callable_method(&module, ty);
+        };
+        let registry = self.registry();
+        self.bounds_for_type_var(*var)?
+            .iter()
+            .filter_map(GenericBound::aspect_name)
+            .flat_map(|aspect| {
+                let mut named = vec![aspect.to_string()];
+                named.extend(registry.aspect_super_closure(&module, aspect));
+                named
+            })
+            .filter_map(|aspect| {
+                let head = aspect.split('<').next().unwrap_or(&aspect).trim();
+                registry.resolve_type_id(&module, head)
+            })
+            .filter_map(aspect_level)
+            .max()
+            .map(CallLevel::method)
     }
 }

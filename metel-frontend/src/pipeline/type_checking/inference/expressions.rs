@@ -1024,6 +1024,13 @@ fn infer_expr_inner(
                 InferType::Reference(inner) | InferType::MutReference(inner) => inner.as_ref(),
                 other => other,
             };
+            // RFC-0161 (metel-core#2136): a value whose type implements the callable aspects is called
+            // through the strongest one known for it.
+            if let Some(method) = ctx.callable_method(peeled) {
+                ctx.record_definition_callable_call(span.clone(), method);
+                let call = super::super::callable_call::as_method_call(callee, args, span, method);
+                return infer_expr(&call, ctx, fun_generalizations);
+            }
             if matches!(
                 peeled,
                 InferType::Fun(.., crate::data::types::CallMutation::Mutating)
