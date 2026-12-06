@@ -907,21 +907,8 @@ fn share_where_expected(
         (InferType::Array(e) | InferType::SizedArray(e, _), InferType::SizedArray(f, n)) => {
             InferType::SizedArray(boxed(e, f), *n)
         }
-        (
-            InferType::Fun(_, _, call, use_multiplicity, mutation),
-            InferType::Fun(params, ret, found_call, found_use, found_mutation),
-        ) if fun_qualifiers_widen(
-            (*found_call, *found_use, *found_mutation),
-            (*call, *use_multiplicity, *mutation),
-        ) =>
-        {
-            InferType::Fun(
-                params.clone(),
-                ret.clone(),
-                *call,
-                *use_multiplicity,
-                *mutation,
-            )
+        (InferType::Fun(..), InferType::Fun(..)) => {
+            widen_callables(expected, found, true, registry, current_module)
         }
         (InferType::Record(e), InferType::Record(f)) => InferType::Record(
             f.iter()
@@ -935,6 +922,112 @@ fn share_where_expected(
                 .collect(),
         ),
         _ => found.clone(),
+    }
+}
+
+/// `found`, with each function type in it read at the qualifiers `expected` gives it where that is a widening
+/// (RFC-0232 rule 6 and legality-8). `covariant` says which way a widening runs here: a value position takes a
+/// stronger function than it promises, and a parameter, which runs the other way, a weaker one. A result,
+/// an element of a record or an array, a shared referent and a type argument the type holds by value keep
+/// the direction; a parameter flips it; anything else, such as the referent of an `&var`, is kept as found.
+/// Only the qualifiers change: a function value is called the same way at either (metel-core#2159).
+fn widen_callables(
+    expected: &InferType,
+    found: &InferType,
+    covariant: bool,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> InferType {
+    let same =
+        |e: &InferType, f: &InferType| widen_callables(e, f, covariant, registry, current_module);
+    match (expected, found) {
+        (
+            InferType::Fun(e_params, e_ret, call, use_multiplicity, mutation),
+            InferType::Fun(params, ret, found_call, found_use, found_mutation),
+        ) if e_params.len() == params.len() => {
+            let expected_qualifiers = (*call, *use_multiplicity, *mutation);
+            let found_qualifiers = (*found_call, *found_use, *found_mutation);
+            let widens = if covariant {
+                fun_qualifiers_widen(found_qualifiers, expected_qualifiers)
+            } else {
+                fun_qualifiers_widen(expected_qualifiers, found_qualifiers)
+            };
+            let (call, use_multiplicity, mutation) = if widens {
+                expected_qualifiers
+            } else {
+                found_qualifiers
+            };
+            InferType::Fun(
+                params
+                    .iter()
+                    .zip(e_params)
+                    .map(|(f, e)| widen_callables(e, f, !covariant, registry, current_module))
+                    .collect(),
+                Box::new(same(e_ret, ret)),
+                call,
+                use_multiplicity,
+                mutation,
+            )
+        }
+        (InferType::Record(e), InferType::Record(f)) => InferType::Record(
+            f.iter()
+                .map(|(label, f)| {
+                    let widened = e
+                        .iter()
+                        .find(|(other, _)| other == label)
+                        .map_or_else(|| f.clone(), |(_, e)| same(e, f));
+                    (label.clone(), widened)
+                })
+                .collect(),
+        ),
+        (InferType::Array(e) | InferType::SizedArray(e, _), InferType::Array(f)) => {
+            InferType::Array(Box::new(same(e, f)))
+        }
+        (InferType::Array(e) | InferType::SizedArray(e, _), InferType::SizedArray(f, n)) => {
+            InferType::SizedArray(Box::new(same(e, f)), *n)
+        }
+        (InferType::Reference(e), InferType::Reference(f)) => {
+            InferType::Reference(Box::new(same(e, f)))
+        }
+        (InferType::Named(_, e, _), InferType::Named(name, f, id)) => InferType::Named(
+            name.clone(),
+            f.iter()
+                .enumerate()
+                .map(|(i, f)| match e.get(i) {
+                    Some(e) if registry.type_argument_is_covariant(current_module, name, id, i) => {
+                        same(e, f)
+                    }
+                    _ => f.clone(),
+                })
+                .collect(),
+            id.clone(),
+        ),
+        _ => found.clone(),
+    }
+}
+
+/// Whether two types that unified give every function type in them the same qualifiers, below the top: a
+/// function type in a record, an array or a shared referent is widened only where the direction is known
+/// (`widen_callables`), never by `unify`, whose callers do not all keep the order (metel-core#2159).
+fn element_qualifiers_match(a: &InferType, b: &InferType) -> bool {
+    match (a, b) {
+        (InferType::Fun(..), InferType::Fun(..)) => nested_fun_axes_match_at(a, b, 1),
+        (InferType::Record(a), InferType::Record(b)) => a
+            .iter()
+            .zip(b)
+            .all(|((_, a), (_, b))| element_qualifiers_match(a, b)),
+        (
+            InferType::Array(a) | InferType::SizedArray(a, _),
+            InferType::Array(b) | InferType::SizedArray(b, _),
+        )
+        | (
+            InferType::Reference(a) | InferType::MutReference(a),
+            InferType::Reference(b) | InferType::MutReference(b),
+        ) => element_qualifiers_match(a, b),
+        (InferType::Named(_, a, _), InferType::Named(_, b, _)) => {
+            a.iter().zip(b).all(|(a, b)| element_qualifiers_match(a, b))
+        }
+        _ => true,
     }
 }
 
@@ -1400,13 +1493,15 @@ fn unify_with_rows(
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
             let mut subst = Substitution::new();
+            // Below the top, qualifiers match exactly: `widen_callables` widens a parameter or result where
+            // the direction is known (metel-core#2159).
             for (p1, p2) in params1.iter().zip(params2.iter()) {
-                if !nested_fun_axes_match(p1, p2) {
+                if !nested_fun_axes_match_at(p1, p2, 1) {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
                 unify_seq(&mut subst, p1, p2, is_anonymous_row)?;
             }
-            if !nested_fun_axes_match(ret1, ret2) {
+            if !nested_fun_axes_match_at(ret1, ret2, 1) {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
             unify_seq(&mut subst, ret1, ret2, is_anonymous_row)?;
@@ -1422,6 +1517,9 @@ fn unify_with_rows(
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
                 unify_seq(&mut subst, ty1, ty2, is_anonymous_row)?;
+                if !element_qualifiers_match(&subst.apply(ty1), &subst.apply(ty2)) {
+                    return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+                }
             }
             Ok(subst)
         }
@@ -1508,6 +1606,9 @@ fn unify_with_rows(
         | (InferType::Reference(t1) | InferType::MutReference(t1), InferType::Reference(t2)) => {
             let mut subst = Substitution::new();
             unify_seq(&mut subst, t1, t2, is_anonymous_row)?;
+            if !element_qualifiers_match(&subst.apply(t1), &subst.apply(t2)) {
+                return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+            }
             Ok(subst)
         }
         (InferType::Named(n1, args1, id1), InferType::Named(n2, args2, id2)) => {
