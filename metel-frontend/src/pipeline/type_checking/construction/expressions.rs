@@ -2692,6 +2692,7 @@ fn construct_expr_inner(
 /// record reached through a record-target impl (RFC-0121 §3). Candidates are the
 /// record-target impls' schemes; each one's receiver var carries the impl's row
 /// condition, so `resolve_generic_method_call` keeps those the receiver satisfies.
+// clippy-allow: the method-call arm's own inputs, passed on unchanged as to `resolve_generic_method_call`
 #[allow(clippy::too_many_arguments)]
 fn construct_record_method_call(
     typed_receiver: TypedExpr,
