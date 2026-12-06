@@ -8128,6 +8128,8 @@ pub struct InferContext {
     definition_call_origins: HashMap<Span, InferType>,
     definition_paths: HashMap<Span, DefinitionPathFact>,
     definition_array_lengths: HashSet<Span>,
+    /// Calls `e(args)` checked as the method call of a callable aspect, by span (metel-core#2136).
+    definition_callable_calls: HashMap<Span, &'static str>,
     definition_nominal_fields: HashMap<Span, crate::identity::FieldId>,
     definition_method_facts: HashMap<Span, DefinitionMethodFact>,
     definition_capture_types: HashMap<Span, InferType>,
@@ -8251,6 +8253,7 @@ impl InferContext {
             definition_call_origins: HashMap::new(),
             definition_paths: HashMap::new(),
             definition_array_lengths: HashSet::new(),
+            definition_callable_calls: HashMap::new(),
             definition_nominal_fields: HashMap::new(),
             definition_method_facts: HashMap::new(),
             definition_capture_types: HashMap::new(),
@@ -10372,6 +10375,15 @@ impl InferContext {
 
     pub(crate) fn definition_array_lengths(&self) -> &HashSet<Span> {
         &self.definition_array_lengths
+    }
+
+    /// Record that the call at `span` calls `method` of a callable aspect (metel-core#2136).
+    pub(crate) fn record_definition_callable_call(&mut self, span: Span, method: &'static str) {
+        self.definition_callable_calls.insert(span, method);
+    }
+
+    pub(crate) fn definition_callable_calls(&self) -> &HashMap<Span, &'static str> {
+        &self.definition_callable_calls
     }
 
     pub(crate) fn record_definition_static_path(&mut self, span: &Span, owner: &str, member: &str) {

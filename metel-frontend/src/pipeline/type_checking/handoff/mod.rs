@@ -53,6 +53,7 @@ pub(super) struct ResolvedInferenceFacts {
     substitution: std::sync::Arc<Substitution>,
     definition_paths: HashMap<Span, super::type_engine::DefinitionPathFact>,
     definition_array_lengths: std::collections::HashSet<Span>,
+    definition_callable_calls: HashMap<Span, &'static str>,
     definition_nominal_fields: HashMap<Span, crate::identity::FieldId>,
     definition_method_facts: HashMap<Span, DefinitionMethodFact>,
     definition_capture_types: HashMap<Span, InferType>,
@@ -85,6 +86,7 @@ impl ResolvedInferenceFacts {
             substitution: std::sync::Arc::new(Substitution::default()),
             definition_paths: HashMap::new(),
             definition_array_lengths: std::collections::HashSet::new(),
+            definition_callable_calls: HashMap::new(),
             definition_nominal_fields: HashMap::new(),
             definition_method_facts: HashMap::new(),
             definition_capture_types: HashMap::new(),
@@ -208,6 +210,7 @@ impl ResolvedInferenceFacts {
             substitution: std::sync::Arc::new(subst.clone()),
             definition_paths: Self::resolve_paths(ctx, subst),
             definition_array_lengths: ctx.definition_array_lengths().clone(),
+            definition_callable_calls: ctx.definition_callable_calls().clone(),
         })
     }
 
@@ -323,6 +326,12 @@ impl ResolvedInferenceFacts {
         span: &Span,
     ) -> Option<&super::type_engine::DefinitionPathFact> {
         self.definition_paths.get(span)
+    }
+
+    /// The callable aspect method the call at `span` calls, if it is not a function call
+    /// (metel-core#2136).
+    pub(super) fn definition_callable_call(&self, span: &Span) -> Option<&'static str> {
+        self.definition_callable_calls.get(span).copied()
     }
 
     pub(super) fn definition_array_length(&self, span: &Span) -> bool {
