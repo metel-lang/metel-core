@@ -110,6 +110,12 @@ argument's `&var` to `&` only where `type_argument_is_covariant` finds that ever
 holds that parameter by value, and widen a function type argument's qualifiers (`copy`, many, reading) under the
 same condition (metel-core#2339). Siblings (branches, arms, array elements) that mix the two kinds are joined at
 `&T` first (`shared_reference_join`), and an annotation that writes `&T` is what the binding has.
+A callable object over a row parameter (`dyn CallMut<Args, Ret>`) stays an aspect object. `unify` meets a
+function type against it by binding `Args` to the function's parameters and `Ret` to its result, and accepts a
+function that is at least as strong, or exactly as strong behind `&var`. The function value is not packed: a
+callable aspect's method is called on it directly. A value of a nominal type erased to an aspect object whose
+arguments are still unknown takes them from the type's one unconditional impl of that aspect
+(`dyn_arguments_from_impl`, metel-core#2364).
 
 ### Substitution and Constraints
 

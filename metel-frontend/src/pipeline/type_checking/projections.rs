@@ -1201,16 +1201,27 @@ impl Cx<'_> {
             positions.sort_unstable();
             positions.len() == fields.len() && positions.iter().copied().eq(0..fields.len())
         };
+        // A row parameter (`dyn CallMut<Args, Ret>`, rule 3) is the function type of whatever row it is
+        // instantiated with; a written row names positions.
         match args.first() {
-            Some(TypeExpr::Record(fields)) if positional(fields) => Ok(()),
-            _ => Err(MetelError::type_error(
+            Some(TypeExpr::Record(fields)) if !positional(fields) => Err(MetelError::type_error(
                 TypeErrorCode::T0025,
                 format!(
-                    "`dyn {aspect}` needs its argument row written out, as in `dyn {aspect}<.{{ .0: T }}, R>`: \
-                     a callable object over a row parameter is not supported yet"
+                    "`dyn {aspect}` takes its arguments by position: write its row as `.{{ .0: T, .1: U }}`"
                 ),
                 span,
             )),
+            Some(TypeExpr::Record(_)) => Ok(()),
+            // Over a row parameter the object stays an aspect object, which is never `Copy` (RFC-0008).
+            _ if !markers.is_empty() => Err(MetelError::type_error(
+                TypeErrorCode::T0025,
+                format!(
+                    "`dyn {aspect}` over a row parameter cannot add `+ Copy`: write its row out, as in \
+                     `dyn {aspect}<.{{ .0: T }}, R> + Copy`"
+                ),
+                span,
+            )),
+            _ => Ok(()),
         }
     }
 
