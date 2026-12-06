@@ -26,7 +26,7 @@ mod callable;
 pub use callable::{function_object, object_function_type};
 mod erasure;
 mod variance;
-pub(in crate::pipeline::type_checking) use erasure::InstanceSupply;
+pub(in crate::pipeline::type_checking) use erasure::{InstanceSolution, InstanceSupply};
 mod ownership_rules;
 
 use erasure::ErasedImpl;
