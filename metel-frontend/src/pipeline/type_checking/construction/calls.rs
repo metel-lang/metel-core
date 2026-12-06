@@ -990,6 +990,14 @@ pub(super) fn try_generic_method_scheme(
         ctx.registry,
         ctx.current_module,
     );
+    bind_from_aspect_arguments(
+        scheme,
+        &mut var_to_type,
+        &mut subst,
+        span,
+        ctx.registry,
+        ctx.current_module,
+    );
     check_scheme_bounds(
         method,
         scheme,
@@ -1531,6 +1539,58 @@ fn bind_from_assoc_eq(
             ) {
                 subst.bind(*variable, type_to_infer(actual));
                 var_to_type.insert(*variable, actual.clone());
+            }
+        }
+    }
+}
+
+/// Fix a variable that only the aspect arguments of a bound name from the instance the bounded type's
+/// implementations give: `extend<A, R, F: Call<.{ .0: A }, R>> Logged<F>` with `F` known takes `A` and `R` from
+/// `F`'s `Call` instance (metel-core#2327, metel-core#2376). A variable no single instance fixes stays open, for
+/// the checks after this to report.
+fn bind_from_aspect_arguments(
+    scheme: &TypeScheme,
+    var_to_type: &mut HashMap<TypeVar, Type>,
+    subst: &mut Substitution,
+    span: &Span,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) {
+    // A variable one bound fixes can be the bounded type of another: settle until nothing changes.
+    for _ in 0..=scheme.quantified_vars.len() {
+        let mut changed = false;
+        for (tv, bounds) in scheme.quantified_vars.iter().zip(&scheme.aspect_arguments) {
+            let Some(concrete) = var_to_type.get(tv).cloned() else {
+                continue;
+            };
+            for (aspect, expected) in bounds {
+                let pattern: Vec<InferType> = expected
+                    .iter()
+                    .map(|argument| subst.apply(argument))
+                    .collect();
+                if pattern
+                    .iter()
+                    .all(|argument| type_engine::free_vars(argument).is_empty())
+                {
+                    continue;
+                }
+                let Some(aspect_id) = registry.resolve_type_id(current_module, aspect) else {
+                    continue;
+                };
+                if let InstanceSolution::Solved(step) =
+                    registry.solve_instance(&type_to_infer(&concrete), aspect_id, &pattern)
+                {
+                    *subst = subst.compose(&step);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+        for &tv in &scheme.quantified_vars {
+            if let Ok(t) = infer_type_to_type(&subst.apply(&InferType::Var(tv)), span) {
+                var_to_type.insert(tv, t);
             }
         }
     }
