@@ -909,7 +909,54 @@ impl<'a> Checker<'a> {
             }
         }
         self.consume_method_receiver(receiver, method, dispatch, current_module, state);
+        if self.is_callable_aspect_method(receiver.ty(), method, dispatch, current_module)
+            && let [
+                TypedExpr::RecordLiteral {
+                    fields,
+                    spread: None,
+                    ty: Type::Record(row),
+                    ..
+                },
+            ] = args
+        {
+            // RFC-0161 (metel-core#2136): the row of a callable aspect's method stands for the
+            // arguments of the call `e(args)`, so each is checked against its position in the row as
+            // an argument is against its parameter: an `&var` one is reborrowed, not moved.
+            for (label, value) in fields {
+                let position = row.iter().find(|(name, _)| name == label).map(|(_, ty)| ty);
+                self.observe_call_arg(value, position, current_module, state);
+            }
+            return;
+        }
         self.observe_remaining_call_args(args, order, parameters, current_module, state);
+    }
+
+    /// Whether `method` on a receiver of `receiver_ty` is the method of a callable aspect
+    /// (RFC-0161): dispatched through one, or named after one the receiver's type implements.
+    fn is_callable_aspect_method(
+        &self,
+        receiver_ty: &Type,
+        method: &str,
+        dispatch: &MethodDispatch,
+        current_module: &[String],
+    ) -> bool {
+        if let MethodDispatch::Aspect { aspect_id } = dispatch {
+            return crate::identity::symbols::is_callable_aspect(*aspect_id);
+        }
+        let aspect = match method {
+            "call" => "Call",
+            "call_mut" => "CallMut",
+            "call_once" => "CallOnce",
+            _ => return false,
+        };
+        self.registry
+            .resolve_type_id(current_module, aspect)
+            .is_some_and(crate::identity::symbols::is_callable_aspect)
+            && self.registry.type_satisfies_aspect(
+                current_module,
+                peel_type_references(receiver_ty),
+                aspect,
+            )
     }
 
     fn observe_remaining_call_args(

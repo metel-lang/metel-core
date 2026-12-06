@@ -1,0 +1,10 @@
+// metel-core#2136: each argument of `e(args)` is checked against its position in the row.
+struct Adder { n: i64 }
+extend Adder: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+extend Adder: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+extend Adder: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+
+fun main() {
+    let a := Adder(n = 1);
+    let r := a("one");
+}

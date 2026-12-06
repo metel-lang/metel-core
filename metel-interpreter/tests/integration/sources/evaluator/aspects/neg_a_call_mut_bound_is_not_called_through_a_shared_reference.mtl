@@ -1,0 +1,16 @@
+// metel-core#2136: through `CallMut`, `e(args)` borrows `e` exclusively, so a shared reference does not do.
+struct Counter { n: i64 }
+extend Counter: CallOnce<(), i64> { fun call_once(self, args: ()) -> i64 { self.n } }
+extend Counter: CallMut<(), i64> {
+    fun call_mut(&var self, args: ()) -> i64 {
+        self.n = self.n + 1;
+        self.n
+    }
+}
+
+fun peek<F: CallMut<(), i64>>(f: &F) -> i64 { f() }
+
+fun main() {
+    var c := Counter(n = 0);
+    let n := peek(&c);
+}

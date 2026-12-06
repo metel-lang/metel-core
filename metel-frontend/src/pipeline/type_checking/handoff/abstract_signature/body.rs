@@ -1209,6 +1209,9 @@ impl BodyFreezer<'_, '_> {
                 input_first,
                 ..
             } => {
+                if let Some(method) = self.facts.definition_callable_call(span) {
+                    return self.callable_call(callee, method, args, span, ty);
+                }
                 return self.call_or_construction(callee, args, span, ty, *input_first);
             }
             Expr::FieldAccess {
@@ -1861,6 +1864,20 @@ impl BodyFreezer<'_, '_> {
         }
         let (kind, retained) = self.call_expression(callee, args, span, &ty, input_first)?;
         self.finish_expression(retained.unwrap_or(ty), kind, span)
+    }
+
+    /// A call `e(args)` that inference checked as the method call of a callable aspect
+    /// (metel-core#2136), frozen as that method call.
+    fn callable_call(
+        &self,
+        callee: &Expr,
+        method: &str,
+        args: &[Expr],
+        span: &Span,
+        ty: AbstractType,
+    ) -> Result<AbstractExpr, String> {
+        let row = crate::pipeline::type_checking::callable_call::row(callee, args, span);
+        self.method_or_length(callee, method, std::slice::from_ref(&row), span, ty, false)
     }
 
     fn method_or_length(
