@@ -804,7 +804,7 @@ pub(in crate::pipeline::type_checking) fn collect_aspect_type_arguments<'a>(
     collect_polarized_aspect_arguments(generics, clauses, generic_map, Polarity::Positive)
 }
 
-fn collect_polarized_aspect_arguments<'a>(
+pub(super) fn collect_polarized_aspect_arguments<'a>(
     generics: impl Iterator<Item = &'a crate::data::ast::GenericParam>,
     clauses: impl Iterator<Item = &'a crate::data::ast::WhereClause>,
     generic_map: &HashMap<String, TypeVar>,

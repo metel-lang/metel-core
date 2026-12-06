@@ -48,6 +48,8 @@ pub(super) fn infer_record_definition(
     let saved_fields = ctx.swap_row_field_vars();
     let checkpoint = ctx.rigidity_tracking_checkpoint();
     ctx.track_rigidity_parameters(definition.names.values().copied());
+    let saved_aspect_arguments =
+        enter_definition_aspect_arguments(method, &definition, &enclosing, ctx);
     let parameters = parameter_types(method, &definition.names, ctx);
     let result = method
         .return_type
@@ -73,6 +75,7 @@ pub(super) fn infer_record_definition(
     ctx.pop_return_type(saved_return);
     ctx.flow_exit_body(saved_flow);
     ctx.pop_scope();
+    ctx.restore_aspect_type_arguments(saved_aspect_arguments);
     let projections = ctx.take_recorded_assoc_projections();
     ctx.restore_assoc_projections(saved_memo, saved_projections);
     ctx.swap_row_decompositions(saved_rows);
@@ -114,6 +117,49 @@ pub(super) fn infer_record_definition(
     let scheme = super::declarations::retain_body_projections(scheme, &projections, &substitution);
     ctx.record_definition_template(method.span.clone(), scheme, definition.declaration.generics);
     Ok(())
+}
+
+/// The definition's aspect arguments, the impl's own aspect on `Self` included (`extend<..R> .{ R }: Op<String>`
+/// has `Self: Op<String>`), as `infer_impl_method` keeps them: without them the abstract signature is not
+/// retained (metel-core#1994, metel-core#2314).
+fn enter_definition_aspect_arguments(
+    method: &FunDecl,
+    definition: &Definition,
+    enclosing: &ImplBlock,
+    ctx: &mut InferContext,
+) -> crate::pipeline::type_checking::type_engine::AspectTypeArguments {
+    let mut aspect_arguments = super::declarations::collect_aspect_type_arguments(
+        definition.declaration.generics.iter(),
+        definition.declaration.where_clause.iter(),
+        &definition.names,
+    );
+    if let Some(aspect) = &enclosing.aspect_name
+        && !enclosing.aspect_type_args.is_empty()
+    {
+        aspect_arguments.insert(
+            (definition.names["Self"], aspect.clone()),
+            vec![
+                enclosing
+                    .aspect_type_args
+                    .iter()
+                    .map(|argument| {
+                        super::type_expr_to_infer_with_generics(argument, &definition.names)
+                    })
+                    .collect(),
+            ],
+        );
+    }
+    let saved = ctx.enter_aspect_type_arguments(aspect_arguments);
+    ctx.record_definition_aspect_arguments(
+        method.span.clone(),
+        super::declarations::collect_polarized_aspect_arguments(
+            definition.declaration.generics.iter(),
+            definition.declaration.where_clause.iter(),
+            &definition.names,
+            crate::data::ast::Polarity::Negative,
+        ),
+    );
+    saved
 }
 
 fn record_definition(
