@@ -859,9 +859,10 @@ fn accept_shared_parameters(found: &InferType, expected: &InferType) -> InferTyp
     }
 }
 
-/// `found`, with each `&var` that sits where `expected` has `&` rewritten to `&`. Not below a function type
-/// or an `&var`, where a reference keeps its kind, and in a type argument only where the type holds that
-/// parameter by value (metel-core#2337). `unify` does none of this under a nominal type itself.
+/// `found`, with each `&var` that sits where `expected` has `&` rewritten to `&`, and each function type
+/// whose qualifiers widen to those `expected` has there given them (RFC-0232 rule 6). Not below a function
+/// type or an `&var`, where a reference keeps its kind, and in a type argument only where the type holds
+/// that parameter by value (metel-core#2337, #2339). `unify` does none of this under a nominal type itself.
 fn share_where_expected(
     expected: &InferType,
     found: &InferType,
@@ -906,6 +907,22 @@ fn share_where_expected(
         (InferType::Array(e) | InferType::SizedArray(e, _), InferType::SizedArray(f, n)) => {
             InferType::SizedArray(boxed(e, f), *n)
         }
+        (
+            InferType::Fun(_, _, call, use_multiplicity, mutation),
+            InferType::Fun(params, ret, found_call, found_use, found_mutation),
+        ) if fun_qualifiers_widen(
+            (*found_call, *found_use, *found_mutation),
+            (*call, *use_multiplicity, *mutation),
+        ) =>
+        {
+            InferType::Fun(
+                params.clone(),
+                ret.clone(),
+                *call,
+                *use_multiplicity,
+                *mutation,
+            )
+        }
         (InferType::Record(e), InferType::Record(f)) => InferType::Record(
             f.iter()
                 .map(|(label, f)| {
@@ -921,8 +938,20 @@ fn share_where_expected(
     }
 }
 
-/// Whether two types that unified take the same kind of reference everywhere. A type argument is not
-/// weakened by unification, whichever side it is on.
+/// Whether a function type with the `found` qualifiers may be read as one with the `expected` ones: by
+/// dropping `Copy`, a many call to a once one, a reading one to a mutating one (RFC-0232 rule 6).
+fn fun_qualifiers_widen(
+    (found_call, found_use, found_mutation): (CallMultiplicity, UseMultiplicity, CallMutation),
+    (call, use_multiplicity, mutation): (CallMultiplicity, UseMultiplicity, CallMutation),
+) -> bool {
+    (found_call == call || found_call == CallMultiplicity::Many)
+        && (found_use == use_multiplicity || found_use == UseMultiplicity::Copy)
+        && (found_mutation == mutation || found_mutation == CallMutation::Reading)
+}
+
+/// Whether two types that unified take the same kind of reference, and function types the same qualifiers,
+/// everywhere. A type argument is not weakened by unification, whichever side it is on (metel-core#2337,
+/// #2339): `share_where_expected` does that where the type holds the argument by value.
 fn reference_kinds_match(a: &InferType, b: &InferType) -> bool {
     match (a, b) {
         (InferType::Reference(_), InferType::MutReference(_))
@@ -933,11 +962,17 @@ fn reference_kinds_match(a: &InferType, b: &InferType) -> bool {
             InferType::Array(a) | InferType::SizedArray(a, _),
             InferType::Array(b) | InferType::SizedArray(b, _),
         ) => reference_kinds_match(a, b),
-        (InferType::Fun(a_params, a_ret, ..), InferType::Fun(b_params, b_ret, ..)) => {
-            a_params
-                .iter()
-                .zip(b_params)
-                .all(|(a, b)| reference_kinds_match(a, b))
+        (
+            InferType::Fun(a_params, a_ret, a_call, a_use, a_mutation),
+            InferType::Fun(b_params, b_ret, b_call, b_use, b_mutation),
+        ) => {
+            a_call == b_call
+                && a_use == b_use
+                && a_mutation == b_mutation
+                && a_params
+                    .iter()
+                    .zip(b_params)
+                    .all(|(a, b)| reference_kinds_match(a, b))
                 && reference_kinds_match(a_ret, b_ret)
         }
         (InferType::Record(a), InferType::Record(b)) => a

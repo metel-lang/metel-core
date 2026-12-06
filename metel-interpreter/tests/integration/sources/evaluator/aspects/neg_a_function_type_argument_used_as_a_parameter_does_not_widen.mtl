@@ -1,0 +1,16 @@
+// metel-core#2339: `H` takes `T` as a function parameter, so `H<fun(): ()>` is not an `H<once var fun(): ()>`:
+// its function would be handed a `once` value and call it twice.
+struct H<T> { f: fun(T): () }
+
+fun twice(g: fun(): ()) {
+    g();
+    g()
+}
+
+fun give(h: H<once var fun(): ()>, k: once var fun(): ()) { (h.f)(k) }
+
+fun main() {
+    var count := 0;
+    let k: once var fun(): () := [&var count] once var || { count += 1; };
+    give(H(f = twice), k);
+}
