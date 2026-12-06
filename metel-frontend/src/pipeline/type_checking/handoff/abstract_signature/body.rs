@@ -1141,15 +1141,8 @@ impl BodyFreezer<'_, '_> {
         let kind = match expression {
             Expr::Ident(name, span) => self.identifier(name, span)?,
             Expr::Literal(literal, _) => AbstractExprKind::Literal(literal.clone()),
-            // RFC-0248: a defaults prologue's test of whether a parameter received an argument; its
-            // operand borrows the parameter for the test only.
-            Expr::ParamAbsent { operand, .. } => AbstractExprKind::Unary {
-                operator: UnaryOp::Absent,
-                operand: Box::new(self.expression(operand)?),
-            },
-            // RFC-0248: an argument left to its default moves and borrows nothing at the call.
-            Expr::UnaryOp(UnaryOp::Omitted, _, _) => {
-                AbstractExprKind::Literal(crate::data::ast::Literal::Unit)
+            Expr::ParamAbsent { .. } | Expr::UnaryOp(UnaryOp::Omitted, _, _) => {
+                self.default_parameter_form(expression)?
             }
             Expr::Path(_, _, span) => self.selected_path(span)?,
             Expr::ResolvedPath {
@@ -1870,6 +1863,19 @@ impl BodyFreezer<'_, '_> {
         }
         let (kind, retained) = self.call_expression(callee, args, span, &ty, input_first)?;
         self.finish_expression(retained.unwrap_or(ty), kind, span)
+    }
+
+    /// RFC-0248's two forms: a defaults prologue's test of whether a parameter received an argument,
+    /// whose operand borrows the parameter for the test only, and an argument left to its default,
+    /// which moves and borrows nothing at the call.
+    fn default_parameter_form(&self, expression: &Expr) -> Result<AbstractExprKind, String> {
+        Ok(match expression {
+            Expr::ParamAbsent { operand, .. } => AbstractExprKind::Unary {
+                operator: UnaryOp::Absent,
+                operand: Box::new(self.expression(operand)?),
+            },
+            _ => AbstractExprKind::Literal(crate::data::ast::Literal::Unit),
+        })
     }
 
     /// A call `e(args)` that inference checked as the method call of a callable aspect
