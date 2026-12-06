@@ -524,3 +524,208 @@ impl TypeDefinitionRegistry {
         }
     }
 }
+
+/// What the declared impls determine about `source: Aspect<pattern>` when the pattern still holds the
+/// variables of a call (metel-core#2327).
+#[derive(Debug, Clone)]
+pub(in crate::pipeline::type_checking) enum InstanceSolution {
+    /// Exactly one impl gives the instance; the substitution binds the pattern's variables it fixes.
+    Solved(Substitution),
+    /// The type has impls of the aspect, and none of them gives an instance of this shape.
+    Refused,
+    /// Nothing decides it here: no impl for the type, several that could apply, or a condition left open.
+    Undecided,
+}
+
+impl TypeDefinitionRegistry {
+    /// Solve `source: aspect<pattern>` through the declared impls, conditional and generic ones included:
+    /// match an impl's target and arguments, then solve the aspect arguments its conditions name, so a
+    /// `L<F>: CallOnce<A, R>` that requires `F: Call<A, R>` takes `A` and `R` from `F`'s instance. The
+    /// pattern's own variables are bound only to types without the query's renamed variables.
+    pub(in crate::pipeline::type_checking) fn solve_instance(
+        &self,
+        source: &InferType,
+        aspect_id: SymbolId,
+        pattern: &[InferType],
+    ) -> InstanceSolution {
+        let mut fresh = TypeVarGenerator::in_range(super::type_var_space::INSTANCE);
+        match self.solve_instance_at(source, aspect_id, pattern, &mut fresh, 0) {
+            InstanceSolution::Solved(found) => {
+                let mut fixed = Substitution::new();
+                for var in pattern.iter().flat_map(super::free_vars) {
+                    let value = found.apply(&InferType::Var(var));
+                    if value != InferType::Var(var)
+                        && !super::free_vars(&value)
+                            .iter()
+                            .any(|free| super::type_var_space::INSTANCE.contains(free.0))
+                    {
+                        fixed.bind(var, value);
+                    }
+                }
+                InstanceSolution::Solved(fixed)
+            }
+            other => other,
+        }
+    }
+
+    fn solve_instance_at(
+        &self,
+        source: &InferType,
+        aspect_id: SymbolId,
+        pattern: &[InferType],
+        fresh: &mut TypeVarGenerator,
+        depth: usize,
+    ) -> InstanceSolution {
+        if depth > CONDITION_DEPTH || contains_type_var(source) {
+            return InstanceSolution::Undecided;
+        }
+        if matches!(source, InferType::Fun(..)) && is_callable_aspect(aspect_id) {
+            return match function_instance(source, aspect_id) {
+                Some(instance) => solve_against(&instance, pattern, Substitution::new()),
+                None => InstanceSolution::Refused,
+            };
+        }
+        if let InferType::Dyn {
+            aspect_id: Some(object_aspect),
+            type_args,
+            ..
+        } = source
+        {
+            return if *object_aspect == aspect_id {
+                solve_against(type_args, pattern, Substitution::new())
+            } else {
+                InstanceSolution::Undecided
+            };
+        }
+        let mut solutions = Vec::new();
+        let mut matched = false;
+        let mut undecided = false;
+        for candidate in self.erased_impls.get(&aspect_id).into_iter().flatten() {
+            let mut renaming = Substitution::new();
+            for var in &candidate.variables {
+                renaming.bind(*var, InferType::Var(fresh.fresh()));
+            }
+            let target = renaming.apply(&candidate.target);
+            let Some(matched_target) = unify(&target, source)
+                .ok()
+                .filter(|substitution| matches_exactly(substitution, &target, source))
+            else {
+                continue;
+            };
+            if matches!(candidate.target, InferType::Var(_))
+                && self.blanket_misses_function(&candidate.module, source, &candidate.positive)
+            {
+                continue;
+            }
+            matched = true;
+            let arguments: Vec<_> = candidate
+                .arguments
+                .iter()
+                .map(|argument| renaming.apply(argument))
+                .collect();
+            let InstanceSolution::Solved(mut substitution) =
+                solve_against(&arguments, pattern, matched_target)
+            else {
+                continue;
+            };
+            match self.solve_conditions(candidate, &renaming, &mut substitution, fresh, depth) {
+                InstanceSolution::Solved(_) => solutions.push(substitution),
+                InstanceSolution::Refused => {}
+                InstanceSolution::Undecided => undecided = true,
+            }
+        }
+        if !matched {
+            return InstanceSolution::Undecided;
+        }
+        match (solutions.len(), undecided) {
+            (1, false) => InstanceSolution::Solved(solutions.remove(0)),
+            (0, false) => InstanceSolution::Refused,
+            _ => InstanceSolution::Undecided,
+        }
+    }
+
+    /// Solve the conditions of a matched impl under `substitution`, extending it with what they fix:
+    /// first the aspect arguments its `where` clause names, then its plain bounds once its parameters are
+    /// known. The returned substitution is unused; `Solved` means every condition holds.
+    fn solve_conditions(
+        &self,
+        candidate: &ErasedImpl,
+        renaming: &Substitution,
+        substitution: &mut Substitution,
+        fresh: &mut TypeVarGenerator,
+        depth: usize,
+    ) -> InstanceSolution {
+        let mut undecided = false;
+        for ((var, aspect), lists) in &candidate.conditions {
+            for expected in lists.iter().filter(|expected| !expected.is_empty()) {
+                let Some(condition_aspect) = self.resolve_type_id(&candidate.module, aspect) else {
+                    undecided = true;
+                    continue;
+                };
+                let bounded = substitution.apply(&renaming.apply(&InferType::Var(*var)));
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|ty| substitution.apply(&renaming.apply(ty)))
+                    .collect();
+                match self.solve_instance_at(
+                    &bounded,
+                    condition_aspect,
+                    &expected,
+                    fresh,
+                    depth + 1,
+                ) {
+                    InstanceSolution::Solved(step) => *substitution = substitution.compose(&step),
+                    InstanceSolution::Refused => return InstanceSolution::Refused,
+                    InstanceSolution::Undecided => undecided = true,
+                }
+            }
+        }
+        let resolved: Vec<_> = candidate
+            .variables
+            .iter()
+            .map(|var| substitution.apply(&renaming.apply(&InferType::Var(*var))))
+            .collect();
+        if !resolved.iter().any(contains_type_var)
+            && !self.check_conditional_entry(
+                &candidate.module,
+                &resolved,
+                &candidate.positive,
+                &candidate.negative,
+                &AspectAssumptions::new(),
+            )
+        {
+            return InstanceSolution::Refused;
+        }
+        if undecided || resolved.iter().any(contains_type_var) {
+            InstanceSolution::Undecided
+        } else {
+            InstanceSolution::Solved(Substitution::new())
+        }
+    }
+}
+
+/// Unify an instance's arguments with a pattern, exactly (no conversion), on top of `substitution`.
+fn solve_against(
+    given: &[InferType],
+    pattern: &[InferType],
+    mut substitution: Substitution,
+) -> InstanceSolution {
+    if given.len() != pattern.len() {
+        return InstanceSolution::Refused;
+    }
+    for (given, wanted) in given.iter().zip(pattern) {
+        let Ok(step) = unify(&substitution.apply(given), &substitution.apply(wanted)) else {
+            return InstanceSolution::Refused;
+        };
+        substitution = substitution.compose(&step);
+    }
+    let exact = given.iter().zip(pattern).all(|(given, wanted)| {
+        let (given, wanted) = (substitution.apply(given), substitution.apply(wanted));
+        given == wanted && nested_fun_axes_match_at(&given, &wanted, 1)
+    });
+    if exact {
+        InstanceSolution::Solved(substitution)
+    } else {
+        InstanceSolution::Refused
+    }
+}

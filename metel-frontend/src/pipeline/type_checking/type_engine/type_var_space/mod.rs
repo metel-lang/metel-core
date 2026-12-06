@@ -59,9 +59,16 @@ pub const EXPORT: TypeVarRange = TypeVarRange {
     start: 3 * SPAN,
     end: 4 * SPAN,
 };
+/// The renamed variables of the impls one instance query matches (`solve_instance`, metel-core#2327). Every
+/// query starts again at the bottom; its variables never leave it.
+pub const INSTANCE: TypeVarRange = TypeVarRange {
+    name: "instance",
+    start: 4 * SPAN,
+    end: 5 * SPAN,
+};
 
 /// Every range, in order of start.
-pub const ALL: [TypeVarRange; 4] = [LOCAL, PRELUDE, CONSTRUCTION, EXPORT];
+pub const ALL: [TypeVarRange; 5] = [LOCAL, PRELUDE, CONSTRUCTION, EXPORT, INSTANCE];
 
 /// Whether `ranges` are non-empty, in order, and pairwise disjoint.
 const fn ranges_are_ordered_and_disjoint(ranges: &[TypeVarRange]) -> bool {
