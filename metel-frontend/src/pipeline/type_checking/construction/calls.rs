@@ -881,6 +881,8 @@ fn check_width_subtyping(
 /// (wrong arg count, bounds not satisfied, ...) -- the caller tries the next
 /// candidate rather than surfacing this as the final error.
 #[allow(clippy::too_many_arguments)]
+// clippy-allow: one instantiation of a method scheme: receiver, explicit and expected types, arguments, then
+// the bound and equality checks, in the order each needs the last
 #[allow(clippy::too_many_lines)]
 pub(super) fn try_generic_method_scheme(
     scheme: &TypeScheme,
