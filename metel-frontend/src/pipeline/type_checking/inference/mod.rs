@@ -1719,6 +1719,16 @@ pub(super) fn collect_fun_assoc_eq_constraints(
     fun: &FunDecl,
     generic_map: &HashMap<String, TypeVar>,
 ) -> HashMap<TypeVar, Vec<(String, String, InferType)>> {
+    collect_assoc_eq_constraints(&fun.generics, fun.where_clause.as_ref(), generic_map)
+}
+
+/// The associated-type equalities (`F: Step<Out = i64>`) that a declaration's generics and `where` clause
+/// write, by the constrained parameter: a function's, or an impl's (metel-core#2288).
+pub(super) fn collect_assoc_eq_constraints(
+    generics: &[crate::data::ast::GenericParam],
+    where_clause: Option<&crate::data::ast::WhereClause>,
+    generic_map: &HashMap<String, TypeVar>,
+) -> HashMap<TypeVar, Vec<(String, String, InferType)>> {
     let mut map: HashMap<TypeVar, Vec<(String, String, InferType)>> = HashMap::new();
     let mut collect_from_bounds = |tv: TypeVar, bounds: &[Bound]| {
         for b in bounds {
@@ -1738,12 +1748,12 @@ pub(super) fn collect_fun_assoc_eq_constraints(
             }
         }
     };
-    for gp in &fun.generics {
+    for gp in generics {
         if let Some(&tv) = generic_map.get(&gp.name) {
             collect_from_bounds(tv, &gp.bounds);
         }
     }
-    if let Some(wc) = &fun.where_clause {
+    if let Some(wc) = where_clause {
         for constraint in &wc.constraints {
             if let Some(&tv) = generic_map.get(constraint.name.as_str()) {
                 collect_from_bounds(tv, &constraint.bounds);

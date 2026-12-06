@@ -2285,6 +2285,15 @@ pub(super) fn infer_impl_method(
     method_own_tvars.extend(anonymous_row_vars.iter().copied());
 
     let method_assoc_eq = collect_fun_assoc_eq_constraints(method, &generic_map);
+    // metel-core#2288: the impl's own equalities hold in the body and are checked at every call.
+    let mut method_assoc_eq_with_impl =
+        super::collect_assoc_eq_constraints(&ib.generics, ib.where_clause.as_ref(), &impl_generics);
+    for (tv, equalities) in &method_assoc_eq {
+        method_assoc_eq_with_impl
+            .entry(*tv)
+            .or_default()
+            .extend(equalities.iter().cloned());
+    }
     for equation in method
         .where_clause
         .iter()
@@ -2484,7 +2493,7 @@ pub(super) fn infer_impl_method(
         let saved_negative_bounds = ctx.swap_negative_type_param_bounds(negative_bounds);
         let saved_row_exclusions = ctx.swap_row_exclusions(method_row_exclusions);
         let saved_row_decompositions = ctx.swap_row_decompositions(row_decompositions);
-        install_assoc_eq_facts(ctx, &method_assoc_eq, &method.span);
+        install_assoc_eq_facts(ctx, &method_assoc_eq_with_impl, &method.span);
         let saved_row_field_vars = ctx.swap_row_field_vars();
         let saved_ret = ctx.push_return_type(ret_ty.clone());
         let body_ty = infer_block(&method.body, ctx, fun_generalizations)?;
@@ -2748,9 +2757,23 @@ pub(super) fn infer_impl_method(
                 _ => *tv,
             })
             .collect();
+        let mut assoc_eq_by_var: HashMap<TypeVar, Vec<(String, String, InferType)>> =
+            HashMap::new();
+        for (tv, equalities) in &method_assoc_eq_with_impl {
+            let InferType::Var(resolved_tv) = partial_subst.apply(&InferType::Var(*tv)) else {
+                continue;
+            };
+            assoc_eq_by_var
+                .entry(resolved_tv)
+                .or_default()
+                .extend(equalities.iter().map(|(aspect, assoc, ty)| {
+                    (aspect.clone(), assoc.clone(), partial_subst.apply(ty))
+                }));
+        }
         scheme = scheme
             .with_bounds(&by_var)
             .with_neg_bounds(&by_neg_var)
+            .with_assoc_eq_constraints(&assoc_eq_by_var)
             .with_record_kinds(&record_kinds_by_var)
             .with_open_row_params(&open_row_vars)
             .with_aspect_arguments(&solved_aspect_arguments(&declared_arguments, |ty| {
@@ -2794,6 +2817,7 @@ pub(super) fn infer_impl_method(
         scheme = scheme
             .with_bounds(&by_var)
             .with_neg_bounds(&by_neg_var)
+            .with_assoc_eq_constraints(&assoc_eq_by_var)
             .with_record_kinds(&record_kinds_by_var);
         let scheme = if body_assoc_log.is_empty() {
             scheme

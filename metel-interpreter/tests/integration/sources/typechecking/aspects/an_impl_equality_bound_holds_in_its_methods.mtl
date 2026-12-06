@@ -1,0 +1,34 @@
+aspect Step { type Out; fun s(&self) -> Out; }
+
+aspect Twice { fun twice(&self) -> i64; }
+
+extend i64: Twice {
+    fun twice(&self) -> i64 { 8 }
+}
+
+struct Count {}
+
+extend Count: Step {
+    type Out := i64;
+    fun s(&self) -> i64 { 4 }
+}
+
+struct W<F> { f: F }
+
+extend<F> W<F>: Step where F: Step<Out = i64> {
+    type Out := i64;
+    fun s(&self) -> i64 { self.f.s() + 1 }
+}
+
+// The equality holds in the body: `self.f.s()` is an `i64`, whose methods are found.
+extend<F> W<F> where F: Step<Out = i64> {
+    fun t(&self) -> i64 { self.f.s().twice() }
+}
+
+fun through<G: Step<Out = i64>>(w: &W<G>) -> i64 { w.t() }
+
+fun main() {
+    assert(W(f = Count()).s() == 5);
+    assert(W(f = Count()).t() == 8);
+    assert(through(&W(f = Count())) == 8);
+}
