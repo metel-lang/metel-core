@@ -1,0 +1,18 @@
+aspect Step { type Out; fun s(&self) -> Out; }
+
+struct Show {}
+
+extend Show: Step {
+    type Out := String;
+    fun s(&self) -> String { "1" }
+}
+
+struct W<F> { f: F }
+
+extend<F> W<F> where F: Step<Out = i64> {
+    fun t(&self) -> i64 { self.f.s() + 10 }
+}
+
+fun main() {
+    let r := W(f = Show()).t(); // ERROR[T0012]
+}

@@ -1127,6 +1127,28 @@ fn register_aspect_decl(
     registry.register_aspect_decl(ad.name.clone(), entry);
 }
 
+/// The associated-type equalities a method of a generic impl is called under: the impl's own
+/// (`extend<F> W<F> where F: Step<Out = i64>`) and the method's, by type variable, so a direct call checks
+/// them as a call of a generic function does (metel-core#2288).
+fn impl_method_assoc_eq(
+    ib: &crate::data::ast::ImplBlock,
+    method: &crate::data::ast::FunDecl,
+    impl_generics: &HashMap<String, TypeVar>,
+    method_generics: &HashMap<String, TypeVar>,
+) -> HashMap<TypeVar, Vec<(String, String, InferType)>> {
+    let mut by_var = super::inference::collect_assoc_eq_constraints(
+        &ib.generics,
+        ib.where_clause.as_ref(),
+        impl_generics,
+    );
+    for (tv, equalities) in
+        super::inference::collect_fun_assoc_eq_constraints(method, method_generics)
+    {
+        by_var.entry(tv).or_default().extend(equalities);
+    }
+    by_var
+}
+
 /// Register the annotated signatures of NATIVE methods in an impl block on a
 /// generic struct (e.g. `impl List<T>` in `std::core`) as polymorphic schemes
 /// over the struct's registered type params. Metel-bodied methods are handled
@@ -1465,6 +1487,7 @@ fn register_generic_impl_method_schemes(
             type_var_gen,
         ))
         .with_neg_bounds(&method_by_neg_var)
+        .with_assoc_eq_constraints(&impl_method_assoc_eq(ib, method, &type_gen_map, &gen_map))
         .with_record_kinds(&method_record_kinds)
         .with_open_row_params(&narrowing_rows)
         .with_row_remainders(&method_row_remainders);
