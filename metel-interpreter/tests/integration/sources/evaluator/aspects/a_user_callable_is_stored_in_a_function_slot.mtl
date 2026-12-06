@@ -1,0 +1,39 @@
+// A user callable whose three methods are told apart by their results.
+struct Adder { n: i64 }
+
+extend Adder: CallOnce<.{ .0: i64 }, i64> {
+    fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 + 1000 }
+}
+
+extend Adder: CallMut<.{ .0: i64 }, i64> {
+    fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 + 100 }
+}
+
+extend Adder: Call<.{ .0: i64 }, i64> {
+    fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun apply(f: fun(i64): i64) -> i64 { f(1) }
+
+fun apply_borrowed(f: &fun(i64): i64) -> i64 { f(1) + f(2) }
+
+fun make() -> fun(i64): i64 { Adder(n = 5) }
+
+struct Holder { f: fun(i64): i64 }
+
+fun main() {
+    assert(apply(Adder(n = 5)) == 6);
+    let bound: fun(i64): i64 := Adder(n = 7);
+    assert(bound(1) == 8);
+    let owner := Adder(n = 5);
+    assert(apply_borrowed(&owner) == 13);
+    assert(owner.n == 5);
+    let mixed: [fun(i64): i64] := [inc, Adder(n = 5)];
+    assert(mixed[0](1) == 2);
+    assert(mixed[1](1) == 6);
+    assert(make()(1) == 6);
+    let holder := Holder(f = Adder(n = 2));
+    assert((holder.f)(1) == 3);
+}

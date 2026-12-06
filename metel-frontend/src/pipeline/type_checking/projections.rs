@@ -693,7 +693,7 @@ impl Cx<'_> {
             // a real, visible aspect; object safety is then checked independently,
             // since a `dyn` bound additionally requires RFC-0008 §3's three rules,
             // which an `impl Aspect`/generic bound never needed.
-            TypeExpr::DynAspect { bound, .. } => {
+            TypeExpr::DynAspect { bound, markers, .. } => {
                 self.aspect_type(
                     bound,
                     span,
@@ -702,10 +702,22 @@ impl Cx<'_> {
                     self_target,
                     local_types,
                 )?;
-                let TypeExpr::Named(aspect_name, _, _) = bound.as_ref() else {
+                let TypeExpr::Named(aspect_name, aspect_args, _) = bound.as_ref() else {
                     unreachable!("dyn_type grammar only ever produces a named_type bound")
                 };
                 let aspect_id = self.registry.resolve_type_id(self.current_module, aspect_name);
+                if aspect_id.is_some_and(crate::identity::symbols::is_callable_aspect) {
+                    return self.callable_object_type(aspect_name, aspect_args, markers, span);
+                }
+                if !markers.is_empty() {
+                    return Err(MetelError::type_error(
+                        TypeErrorCode::T0025,
+                        format!(
+                            "`dyn {aspect_name}` cannot add an aspect with `+`: only a callable object may add `+ Copy`"
+                        ),
+                        span,
+                    ));
+                }
                 let name = self.registry.canonicalize_type_name(self.current_module, aspect_name);
                 for (name, _, entry) in self.registry.erased_aspect_interface(
                     self.current_module, name.as_deref().unwrap_or(aspect_name), aspect_id,
@@ -1153,6 +1165,53 @@ impl Cx<'_> {
             )?;
         }
         Ok(())
+    }
+
+    /// RFC-0232 rules 1, 7 and 9: a callable object is object-safe although `call_once` takes `self` by
+    /// value, and may add `+ Copy` and nothing else. Its argument row is written out, `.{ .0: P₀, … }`,
+    /// since it is the written function type of that row.
+    fn callable_object_type(
+        &self,
+        aspect: &str,
+        args: &[TypeExpr],
+        markers: &[TypeExpr],
+        span: &Span,
+    ) -> Result<(), MetelError> {
+        if let Some(marker) = markers.iter().find(|marker| {
+            !matches!(marker, TypeExpr::Named(name, marker_args, _)
+                if marker_args.is_empty() && self.registry.is_copy_aspect(self.current_module, name))
+        }) {
+            let marker = match marker {
+                TypeExpr::Named(name, ..) => name.as_str(),
+                _ => "this type",
+            };
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0025,
+                format!(
+                    "`dyn {aspect}` cannot add `{marker}`: a callable object may add `+ Copy` and no other aspect"
+                ),
+                span,
+            ));
+        }
+        let positional = |fields: &[(String, TypeExpr)]| {
+            let mut positions: Vec<usize> = fields
+                .iter()
+                .filter_map(|(label, _)| label.parse().ok())
+                .collect();
+            positions.sort_unstable();
+            positions.len() == fields.len() && positions.iter().copied().eq(0..fields.len())
+        };
+        match args.first() {
+            Some(TypeExpr::Record(fields)) if positional(fields) => Ok(()),
+            _ => Err(MetelError::type_error(
+                TypeErrorCode::T0025,
+                format!(
+                    "`dyn {aspect}` needs its argument row written out, as in `dyn {aspect}<.{{ .0: T }}, R>`: \
+                     a callable object over a row parameter is not supported yet"
+                ),
+                span,
+            )),
+        }
     }
 
     fn aspect_type(

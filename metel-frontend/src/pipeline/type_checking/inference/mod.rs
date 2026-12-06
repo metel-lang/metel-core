@@ -316,7 +316,8 @@ fn dyn_array_elem_ann(ann: &TypeExpr) -> Option<&TypeExpr> {
         TypeExpr::Array(elem) | TypeExpr::SizedArray(elem, _) => elem.as_ref(),
         _ => return None,
     };
-    matches!(elem, TypeExpr::DynAspect { .. }).then_some(elem)
+    // RFC-0232 rule 5: a written function type is an object too, so its elements may be of different types.
+    matches!(elem, TypeExpr::DynAspect { .. } | TypeExpr::Fun { .. }).then_some(elem)
 }
 
 /// RFC-0008 §6 / metel-core#876: infer a `dyn Aspect`-annotated array

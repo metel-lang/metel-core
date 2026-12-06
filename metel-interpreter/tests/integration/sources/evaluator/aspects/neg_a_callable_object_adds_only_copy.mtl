@@ -1,0 +1,7 @@
+aspect Show {
+    fun show(&self) -> String;
+}
+
+fun apply(f: dyn Call<.{ .0: i64 }, i64> + Show) -> i64 { f(1) }
+
+fun main() {}

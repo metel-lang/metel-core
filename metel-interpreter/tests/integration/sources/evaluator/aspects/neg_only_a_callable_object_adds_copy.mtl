@@ -1,0 +1,7 @@
+aspect Show {
+    fun show(&self) -> String;
+}
+
+fun show(x: dyn Show + Copy) -> String { x.show() }
+
+fun main() {}

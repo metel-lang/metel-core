@@ -470,7 +470,8 @@ extends_type = { "extends" ~ named_type }
 // exactly (a keyword applied to a named aspect type); unlike `extends_type`,
 // `dyn_type` is a real type, not per-call-site generic sugar, so it is not
 // positionally restricted to parameter/return position.
-dyn_type = { "dyn" ~ named_type }
+// RFC-0232 rule 9: a callable object may add `+ Copy`; the checker rejects any other `+`.
+dyn_type = { "dyn" ~ named_type ~ ("+" ~ named_type)* }
 
 unit_type  = { "()" }
 grouped_type = { "(" ~ type_expr ~ ")" }

@@ -691,8 +691,13 @@ pub(super) fn rewrite_impl_aspect_returns(
             call_mutation: *call_mutation,
             use_multiplicity: *use_multiplicity,
         },
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
+        TypeExpr::DynAspect {
+            bound,
+            markers,
+            span,
+        } => TypeExpr::DynAspect {
             bound: Box::new(rewrite_impl_aspect_returns(bound, counter, replacements)),
+            markers: markers.clone(),
             span: span.clone(),
         },
         TypeExpr::OpenRecord(fields, tail) => TypeExpr::OpenRecord(

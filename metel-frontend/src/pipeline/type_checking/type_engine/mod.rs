@@ -23,6 +23,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 mod callable;
+pub use callable::{function_object, object_function_type};
 mod erasure;
 mod variance;
 pub(in crate::pipeline::type_checking) use erasure::InstanceSupply;
@@ -2220,6 +2221,7 @@ fn apply_constraint_with_coercion(
     let is_anonymous_row = |var| is_anonymous_row_var(anonymous_row_vars, subst, var);
     let erasure = if constraint.found_then_expected {
         unify_dyn_boundary(&lhs, &rhs)
+            .or_else(|| registry.callable_object_boundary(module, &lhs, &rhs))
     } else {
         None
     };
