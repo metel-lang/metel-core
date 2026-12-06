@@ -1,0 +1,9 @@
+// metel-core#2159: a function that copies its argument cannot stand where a move-only one is passed.
+fun dup(f: copy fun(i64): i64) -> i64 {
+    let g := f;
+    f(1) + g(1)
+}
+
+fun main() {
+    let h: fun(fun(i64): i64): i64 := dup;
+}
