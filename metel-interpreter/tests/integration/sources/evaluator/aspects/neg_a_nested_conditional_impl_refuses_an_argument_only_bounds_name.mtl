@@ -1,0 +1,26 @@
+// metel-core#2327: the condition is solved through each wrapper in turn.
+struct Logged<F> { f: F }
+
+// `A` and `R` are fixed by the condition on `F`, not by the target.
+extend<A, R, F: Call<.{ .0: A }, R>> Logged<F>: CallOnce<.{ .0: A }, R> {
+    fun call_once(self, args: .{ .0: A }) -> R { self.f.call(args) }
+}
+
+fun run<A, R, F: CallOnce<.{ .0: A }, R>>(f: F, a: A) { f.call_once(.{ .0 = a }); }
+
+fun show(x: i64) -> i64 {
+    println("got ${x}");
+    x
+}
+
+extend<A, R, F: Call<.{ .0: A }, R>> Logged<F>: Call<.{ .0: A }, R> {
+    fun call(&self, args: .{ .0: A }) -> R { self.f.call(args) }
+}
+
+extend<A, R, F: Call<.{ .0: A }, R>> Logged<F>: CallMut<.{ .0: A }, R> {
+    fun call_mut(&var self, args: .{ .0: A }) -> R { self.f.call(args) }
+}
+
+fun main() {
+    run(Logged(f = Logged(f = show)), "text"); // ERROR[T0012]
+}
