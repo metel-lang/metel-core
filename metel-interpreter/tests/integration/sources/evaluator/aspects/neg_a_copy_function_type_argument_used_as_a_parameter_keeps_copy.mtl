@@ -1,0 +1,15 @@
+// metel-core#2339: the `copy` qualifier of a type argument used as a function parameter is not dropped: the
+// function relies on copying a value it would be given without `Copy`.
+struct H<T> { f: fun(T): () }
+
+fun dup(g: copy fun(): ()) {
+    let h := g;
+    g();
+    h()
+}
+
+fun give(h: H<fun(): ()>, k: fun(): ()) { (h.f)(k) }
+
+fun main() {
+    give(H(f = dup), || {});
+}
