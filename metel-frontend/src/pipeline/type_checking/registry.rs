@@ -796,7 +796,7 @@ fn register_program_decls(
             };
             let is_array_generic_target = array_target_generic_name(ib).is_some();
             if let Some(row) = record_target_row(ib) {
-                register_record_target_impl(ib, &row, type_var_gen, registry);
+                register_record_target_impl(ib, &row, current_module_path, type_var_gen, registry);
                 let aspect = ib
                     .aspect_name
                     .as_ref()
@@ -1920,6 +1920,7 @@ fn register_record_impl_method_schemes(
 fn register_record_target_impl(
     ib: &crate::data::ast::ImplBlock,
     row: &RowConstraint,
+    current_module_path: &[String],
     type_var_gen: &mut TypeVarGenerator,
     registry: &mut TypeDefinitionRegistry,
 ) {
@@ -1927,6 +1928,14 @@ fn register_record_target_impl(
         return;
     }
     register_record_impl_method_schemes(ib, row, type_var_gen, registry);
+    if !ib.aspect_type_args.is_empty()
+        && let Some(arguments) = impl_aspect_arguments(ib, current_module_path, registry)
+    {
+        for method in &ib.methods {
+            registry
+                .register_record_method_aspect_arguments(method.span.clone(), arguments.clone());
+        }
+    }
     if let Some(aspect_name) = &ib.aspect_name {
         let mut pos = vec![GenericBound::Row(row.clone())];
         pos.extend(record_target_all_fields(ib));

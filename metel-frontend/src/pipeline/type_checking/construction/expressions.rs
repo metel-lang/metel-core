@@ -2697,12 +2697,11 @@ fn construct_record_method_call(
     ctx: &mut ConstructCtx,
     order: crate::data::typed_ast::CallOrder,
 ) -> Result<TypedExpr, MetelError> {
-    let candidates = ctx
-        .registry
-        .record_method_scheme_variants_for(method)
-        .to_vec();
-    let receiver_type_args = [peel_type_references(typed_receiver.ty()).clone()];
-    let (method_fun_ty, typed_args, winning_aspect, _) = resolve_generic_method_call(
+    let receiver = peel_type_references(typed_receiver.ty()).clone();
+    let (candidates, spans) = record_candidates_for_witnesses(ctx, method, &receiver, span)?;
+    let several = ctx.registry.record_method_scheme_variants_for(method).len() > 1;
+    let receiver_type_args = [receiver];
+    let (method_fun_ty, typed_args, winning_aspect, winning_index) = resolve_generic_method_call(
         &candidates,
         &receiver_type_args,
         explicit_method_tys,
@@ -2719,16 +2718,113 @@ fn construct_record_method_call(
         _ => return Err(MetelError::internal("record method type is not a function")),
     };
     let dispatch = dispatch_for_resolved_method(ctx, winning_aspect.as_deref());
+    // Several record-target impls can match one record: record which one was chosen, so the evaluator does
+    // not take the last one whose row condition holds (metel-core#2314).
+    let impl_site = several.then(|| spans.get(winning_index).cloned()).flatten();
     Ok(TypedExpr::MethodCall {
         order,
         receiver: Box::new(typed_receiver),
         method: method.to_string(),
         args: typed_args,
         ty: ret_ty,
-        impl_site: None,
+        impl_site,
         dispatch,
         span: span.clone(),
     })
+}
+
+/// The record-target candidates for `method`, with their declaration spans. Where the bounds of the body
+/// being built name this receiver's aspect at arguments (`F: Op<String>` with `F` this record), only the
+/// impls at those arguments are kept. Otherwise two impls of one aspect at different arguments that both
+/// match the record make the call ambiguous, as for a named type (metel-core#2314).
+fn record_candidates_for_witnesses(
+    ctx: &ConstructCtx,
+    method: &str,
+    receiver: &Type,
+    span: &Span,
+) -> Result<
+    (
+        Vec<crate::pipeline::type_checking::type_engine::ArrayMethodSchemeVariant>,
+        Vec<Span>,
+    ),
+    MetelError,
+> {
+    let all = ctx.registry.record_method_scheme_variants_for(method);
+    let spans = ctx.registry.record_method_definition_spans_for(method);
+    let named: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(index, (_, _, aspect))| {
+            let (Some(aspect), Some(arguments)) = (
+                aspect.as_ref(),
+                spans
+                    .get(*index)
+                    .and_then(|span| ctx.registry.record_method_aspect_arguments(span)),
+            ) else {
+                return false;
+            };
+            ctx.aspect_witnesses.iter().any(|witness| {
+                &witness.receiver == receiver
+                    && &witness.aspect == aspect
+                    && witness.arguments.as_slice() == arguments
+            })
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if named.is_empty() {
+        let receiver_infer = crate::pipeline::type_checking::type_engine::type_to_infer(receiver);
+        let applying: Vec<(&String, &[Type])> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, variant)| {
+                ctx.registry
+                    .record_variant_applies(ctx.current_module, &receiver_infer, variant)
+            })
+            .filter_map(|(index, (_, _, aspect))| {
+                Some((
+                    aspect.as_ref()?,
+                    ctx.registry
+                        .record_method_aspect_arguments(spans.get(index)?)?,
+                ))
+            })
+            .collect();
+        let mut competing: Vec<String> = Vec::new();
+        for (index, (aspect, arguments)) in applying.iter().enumerate() {
+            if applying[index + 1..]
+                .iter()
+                .any(|(other, other_arguments)| other == aspect && other_arguments != arguments)
+            {
+                for (other, other_arguments) in &applying {
+                    if other == aspect {
+                        let shown: Vec<String> =
+                            other_arguments.iter().map(ToString::to_string).collect();
+                        let written = format!("`{other}<{}>`", shown.join(", "));
+                        if !competing.contains(&written) {
+                            competing.push(written);
+                        }
+                    }
+                }
+            }
+        }
+        if !competing.is_empty() {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0013,
+                format!(
+                    "ambiguous method call: `{receiver}` implements {} and each provides `{method}`; call it through a bound that names the type arguments",
+                    competing.join(" and ")
+                ),
+                span,
+            ));
+        }
+        return Ok((all.to_vec(), spans.to_vec()));
+    }
+    Ok((
+        named.iter().map(|&index| all[index].clone()).collect(),
+        named
+            .iter()
+            .filter_map(|&index| spans.get(index).cloned())
+            .collect(),
+    ))
 }
 
 /// Evaluate a keyword call's arguments strictly as written (RFC-0223 dynamics-1), then call.

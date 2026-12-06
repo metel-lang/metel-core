@@ -1,0 +1,12 @@
+// metel-core#2314: a call through a bound on a record runs the impl at the bound's arguments, even when another
+// impl of the aspect at other arguments also matches the record.
+aspect Op<A> { fun op(&self) -> i64; }
+extend<..R> .{ R }: Op<String> { fun op(&self) -> i64 { 2 } }
+extend .{ .x: i64 }: Op<i64> { fun op(&self) -> i64 { 1 } }
+fun text<F: Op<String>>(x: &F) -> i64 { x.op() }
+fun number<F: Op<i64>>(x: &F) -> i64 { x.op() }
+fun main() {
+    assert(text(&.{ .x = 1 }) == 2);
+    assert(number(&.{ .x = 1 }) == 1);
+    assert(text(&.{ .y = true }) == 2);
+}
