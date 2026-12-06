@@ -1,0 +1,9 @@
+// metel-core#2314: two record-target impls of one aspect at different arguments that both match a record make a
+// direct call on it ambiguous.
+aspect Op<A> { fun op(&self) -> i64; }
+extend<..R> .{ R }: Op<String> { fun op(&self) -> i64 { 2 } }
+extend .{ .x: i64 }: Op<i64> { fun op(&self) -> i64 { 1 } }
+fun main() {
+    let r := .{ .x = 1 };
+    println("${r.op()}");
+}
