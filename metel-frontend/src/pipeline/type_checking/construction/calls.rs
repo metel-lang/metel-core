@@ -881,11 +881,13 @@ fn check_width_subtyping(
 /// (wrong arg count, bounds not satisfied, ...) -- the caller tries the next
 /// candidate rather than surfacing this as the final error.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub(super) fn try_generic_method_scheme(
     scheme: &TypeScheme,
     struct_tvars: &[TypeVar],
     receiver_type_args: &[Type],
     explicit_method_tys: Option<&[Type]>,
+    expected_ret: Option<&Type>,
     args: &[Expr],
     method: &str,
     span: &Span,
@@ -965,12 +967,27 @@ pub(super) fn try_generic_method_scheme(
             ctx.current_module,
         )?;
     }
+    // A parameter named only in the result (`fun s(&self) -> C`) takes the type the call is expected to have,
+    // as a generic function's does (`instantiate_scheme_with_expected_ret`); where the two do not unify (a
+    // coercion), the expected type says nothing.
+    if let (Some(expected), InferType::Fun(_, ret, ..)) = (expected_ret, &scheme.ty)
+        && let Ok(found) = type_engine::unify(&subst.apply(ret), &type_to_infer(expected))
+    {
+        subst = subst.compose(&found);
+    }
     let mut var_to_type: HashMap<TypeVar, Type> = HashMap::new();
     for &tv in &scheme.quantified_vars {
         if let Ok(t) = infer_type_to_type(&subst.apply(&InferType::Var(tv)), span) {
             var_to_type.insert(tv, t);
         }
     }
+    bind_from_assoc_eq(
+        scheme,
+        &mut var_to_type,
+        &mut subst,
+        ctx.registry,
+        ctx.current_module,
+    );
     check_scheme_bounds(
         method,
         scheme,
@@ -1022,6 +1039,7 @@ pub(super) fn resolve_generic_method_call(
     candidates: &[(TypeScheme, Vec<TypeVar>, Option<String>)],
     receiver_type_args: &[Type],
     explicit_method_tys: Option<&[Type]>,
+    expected_ret: Option<&Type>,
     args: &[Expr],
     method: &str,
     span: &Span,
@@ -1034,6 +1052,7 @@ pub(super) fn resolve_generic_method_call(
             struct_tvars,
             receiver_type_args,
             explicit_method_tys,
+            expected_ret,
             args,
             method,
             span,
@@ -1479,6 +1498,49 @@ pub(super) fn check_fun_call_assoc_eq(
 
 /// RFC-0082 §4: enforce associated-type equality constraints from a scheme's
 /// `assoc_eq_constraints` field.
+/// Fix a variable that only an associated-type equality names from the projection it equals: with the
+/// receiver's `F` known to be `Show`, `F: Step<Out = C>` gives `C` `Show`'s `Step::Out` (metel-core#2376).
+/// A method's construction has no expected type, so a parameter named only in its result is fixed here.
+fn bind_from_assoc_eq(
+    scheme: &TypeScheme,
+    var_to_type: &mut HashMap<TypeVar, Type>,
+    subst: &mut Substitution,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) {
+    for (tv, constraints) in scheme
+        .quantified_vars
+        .iter()
+        .zip(&scheme.assoc_eq_constraints)
+    {
+        let Some(concrete) = var_to_type.get(tv).cloned() else {
+            continue;
+        };
+        for (aspect, assoc, expected) in constraints {
+            let InferType::Var(variable) = expected else {
+                continue;
+            };
+            if var_to_type.contains_key(variable) {
+                continue;
+            }
+            let identity = match &concrete {
+                Type::Named(_, _, identity) => identity.clone(),
+                _ => crate::data::types::NominalId::NONE,
+            };
+            if let Some(actual) = registry.impl_assoc_type_for(
+                current_module,
+                &concrete.to_string(),
+                &identity,
+                aspect,
+                assoc,
+            ) {
+                subst.bind(*variable, type_to_infer(actual));
+                var_to_type.insert(*variable, actual.clone());
+            }
+        }
+    }
+}
+
 pub(super) fn check_scheme_assoc_eq(
     _fun_name: &str,
     scheme: &TypeScheme,
