@@ -1,0 +1,28 @@
+// `dyn Call`, `dyn CallMut` and `dyn CallOnce` over a written row are the function types they name, and
+// `+ Copy` is `copy`.
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun shared(f: dyn Call<.{ .0: i64 }, i64>) -> i64 { f(1) }
+
+fun exclusive(f: dyn CallMut<.{ .0: i64 }, i64>) -> i64 {
+    var g := f;
+    g(1)
+}
+
+fun once_of(f: dyn CallOnce<.{ .0: i64 }, i64>) -> i64 { f(1) }
+
+fun twice(f: dyn Call<.{ .0: i64 }, i64> + Copy) -> i64 { f(1) + f(2) }
+
+fun borrowed(f: &dyn Call<.{ .0: i64 }, i64>) -> i64 { f(1) }
+
+fun written(f: fun(i64): i64) -> i64 { f(1) }
+
+fun main() {
+    assert(shared(inc) == 2);
+    assert(exclusive(inc) == 2);
+    assert(once_of(inc) == 2);
+    assert(twice(inc) == 5);
+    assert(borrowed(&inc) == 2);
+    let object: dyn Call<.{ .0: i64 }, i64> := |x: i64| -> i64 { x * 10 };
+    assert(written(object) == 10);
+}

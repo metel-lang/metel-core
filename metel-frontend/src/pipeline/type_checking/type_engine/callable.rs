@@ -1,10 +1,11 @@
 //! The callable aspects the written function types implement (RFC-0161 section 3).
 
 use super::{
-    AspectAssumptions, GenericBound, InferContext, InferType, SymbolId, TypeDefinitionRegistry,
-    type_to_infer,
+    AspectAssumptions, GenericBound, InferContext, InferType, Substitution, SymbolId,
+    TypeDefinitionRegistry, type_to_infer,
 };
-use crate::data::types::{CallMultiplicity, CallMutation, Type};
+use crate::data::error::MetelError;
+use crate::data::types::{CallMultiplicity, CallMutation, Type, UseMultiplicity};
 use crate::identity::symbols::Builtin;
 use crate::identity::symbols::is_callable_aspect;
 
@@ -177,5 +178,118 @@ impl InferContext {
             .filter_map(aspect_level)
             .max()
             .map(CallLevel::method)
+    }
+}
+
+/// RFC-0232 rule 1: the object a written function type is, `dyn A<.{ .0: P₀, … }, R>` for the strongest
+/// callable aspect `A` its qualifiers leave it, with the aspect's builtin identity. `copy` is not part of the
+/// object: it stays the function type's own use axis. `None` for any other type.
+#[must_use]
+pub fn function_object(fun: &Type) -> Option<Type> {
+    let Type::Fun(params, ret, multiplicity, _, mutation) = fun else {
+        return None;
+    };
+    let level = strongest_level(*multiplicity, *mutation);
+    let (builtin, _, name) = LEVELS.iter().find(|(_, of, _)| *of == level)?;
+    let row = params
+        .iter()
+        .enumerate()
+        .map(|(position, param)| (position.to_string(), param.clone()))
+        .collect();
+    Some(Type::Dyn {
+        aspect: (*name).to_owned(),
+        aspect_id: Some(builtin.id()),
+        type_args: vec![Type::Record(row), ret.as_ref().clone()],
+    })
+}
+
+/// RFC-0232 rule 1, read the other way: `dyn Call<.{ .0: P₀, … }, R>` written out is the function type
+/// `fun(P₀, …): R`, `dyn CallMut` its `var` form and `dyn CallOnce` its `once` form; `+ Copy` is `copy`.
+/// `None` when `aspect` is not a callable aspect, or its row is not a closed row of positions `0..n`.
+#[must_use]
+pub fn object_function_type(
+    aspect: SymbolId,
+    type_args: &[InferType],
+    copy: bool,
+) -> Option<InferType> {
+    let level = aspect_level(aspect)?;
+    let [InferType::Record(row), ret] = type_args else {
+        return None;
+    };
+    let mut params = row
+        .iter()
+        .map(|(label, ty)| Some((label.parse::<usize>().ok()?, ty.clone())))
+        .collect::<Option<Vec<_>>>()?;
+    params.sort_by_key(|(position, _)| *position);
+    if params
+        .iter()
+        .enumerate()
+        .any(|(expected, (position, _))| expected != *position)
+    {
+        return None;
+    }
+    let (multiplicity, mutation) = match level {
+        CallLevel::Once => (CallMultiplicity::Once, CallMutation::Reading),
+        CallLevel::Mut => (CallMultiplicity::Many, CallMutation::Mutating),
+        CallLevel::Shared => (CallMultiplicity::Many, CallMutation::Reading),
+    };
+    let use_multiplicity = if copy {
+        UseMultiplicity::Copy
+    } else {
+        UseMultiplicity::Move
+    };
+    Some(InferType::Fun(
+        params.into_iter().map(|(_, ty)| ty).collect(),
+        Box::new(ret.clone()),
+        multiplicity,
+        use_multiplicity,
+        mutation,
+    ))
+}
+
+impl TypeDefinitionRegistry {
+    /// RFC-0232 rule 5: a value of a type other than a function type is stored in a slot of a written
+    /// function type, owned or behind `&`, when the type implements the slot's callable aspect. The slot's
+    /// arguments, and `Copy` for a `copy` slot, are checked where the value is coerced. An exclusive borrow
+    /// never coerces (rule 10). `None` when `expected` is no such slot or `found` no such value.
+    pub(in crate::pipeline::type_checking) fn callable_object_boundary(
+        &self,
+        module: &[String],
+        found: &InferType,
+        expected: &InferType,
+    ) -> Option<Result<Substitution, MetelError>> {
+        let (source, slot) = match (found, expected) {
+            (
+                InferType::Reference(source) | InferType::MutReference(source),
+                InferType::Reference(slot),
+            ) => (source.as_ref(), slot.as_ref()),
+            (source, slot) => (source, slot),
+        };
+        let InferType::Fun(_, _, multiplicity, _, mutation) = slot else {
+            return None;
+        };
+        if matches!(
+            source,
+            InferType::Fun(..)
+                | InferType::Var(_)
+                | InferType::Never
+                | InferType::Dyn { .. }
+                | InferType::Reference(_)
+                | InferType::MutReference(_)
+        ) {
+            return None;
+        }
+        let required = strongest_level(*multiplicity, *mutation);
+        let level = LEVELS.iter().find_map(|(builtin, level, name)| {
+            (self.resolve_type_id(module, name) == Some(builtin.id())
+                && self.infer_type_satisfies_aspect(
+                    module,
+                    source,
+                    name,
+                    &AspectAssumptions::new(),
+                ))
+            .then_some(*level)
+        })?;
+        (level >= required).then(|| Ok(Substitution::new()))
     }
 }

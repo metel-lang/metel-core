@@ -1912,6 +1912,7 @@ fn type_to_type_expr(ty: &Type) -> TypeExpr {
                 type_args.iter().map(type_to_type_expr).collect(),
                 Span::new(0, 0, "").into(),
             )),
+            markers: Vec::new(),
             span: Span::new(0, 0, ""),
         },
     }
@@ -2541,6 +2542,16 @@ fn maybe_dyn_coerce(
     {
         return Err(copy_requirement_error(expected, actual.ty(), span));
     }
+    if let Some((aspect_id, methods)) = callable_object_evidence(expected, actual.ty(), span, ctx)?
+    {
+        return Ok(TypedExpr::DynCoerce {
+            inner: Box::new(actual),
+            aspect_id,
+            methods,
+            ty: expected.clone(),
+            span: span.clone(),
+        });
+    }
     let (target, source) = match (expected, actual.ty()) {
         (
             Type::Reference(target) | Type::MutReference(target),
@@ -2616,6 +2627,68 @@ fn maybe_dyn_coerce(
         ty: expected.clone(),
         span: span.clone(),
     })
+}
+
+/// RFC-0232 rule 5: a value of a type other than a function type, stored in a slot of a written function
+/// type by value or behind `&`, becomes the slot's callable object (rule 1): the evidence is that of the
+/// slot's aspect at the slot's argument row and result, and a `copy` slot takes only a `Copy` value
+/// (rule 9). `None` when `expected` is no such slot or `actual` no such value; an exclusive borrow never
+/// gets here (rule 10), inference has already rejected it.
+fn callable_object_evidence(
+    expected: &Type,
+    actual: &Type,
+    span: &Span,
+    ctx: &ConstructCtx,
+) -> Result<Option<(SymbolId, Vec<crate::data::typed_ast::ErasedMethod>)>, MetelError> {
+    let (slot, source) = match (expected, actual) {
+        (Type::Reference(slot), Type::Reference(source) | Type::MutReference(source)) => {
+            (slot.as_ref(), source.as_ref())
+        }
+        (slot, source) => (slot, source),
+    };
+    if matches!(
+        source,
+        Type::Fun(..) | Type::Never | Type::Dyn { .. } | Type::Reference(_) | Type::MutReference(_)
+    ) {
+        return Ok(None);
+    }
+    let Some(object) = type_engine::function_object(slot) else {
+        return Ok(None);
+    };
+    let Type::Dyn {
+        aspect,
+        aspect_id: Some(aspect_id),
+        type_args,
+    } = &object
+    else {
+        unreachable!("a function type's object names a builtin callable aspect");
+    };
+    let aspect_id = *aspect_id;
+    let refused = |reason: String| {
+        MetelError::type_error(
+            TypeErrorCode::T0012,
+            format!("`{source}` cannot be stored as `{slot}`: {reason}"),
+            span,
+        )
+    };
+    if matches!(
+        slot,
+        Type::Fun(.., crate::data::types::UseMultiplicity::Copy, _)
+    ) && !matches!(expected, Type::Reference(_))
+        && !ctx.registry.type_is_copy(ctx.current_module, source)
+    {
+        return Err(refused("it is not `Copy`".to_owned()));
+    }
+    let methods = ctx
+        .registry
+        .erased_method_evidence(ctx.current_module, source, aspect, aspect_id, type_args)
+        .ok_or_else(|| {
+            refused(format!(
+                "it does not implement `{}`",
+                object.to_string().trim_start_matches("dyn ")
+            ))
+        })?;
+    Ok(Some((aspect_id, methods)))
 }
 
 /// RFC-0166: a written function type `fun(T): U` is move-only. When a `let` / `var`

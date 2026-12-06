@@ -1314,6 +1314,9 @@ pub enum TypeExpr {
     /// and is never lowered away.
     DynAspect {
         bound: Box<TypeExpr>,
+        /// RFC-0232 rule 9: aspects added with `+` (`dyn Call<A, R> + Copy`). Only `Copy` is allowed,
+        /// and only on a callable object; the checker rejects anything else.
+        markers: Vec<TypeExpr>,
         span: Span,
     },
     /// RFC-0121 item 2 (metel-core#1310): `Session<..R>`

@@ -165,8 +165,13 @@ fn lower_impl_aspect_param_type(
         // existential type, not per-call-site generic sugar) -- only recurse into
         // its own type args, in case one of *those* happens to be `impl Aspect`
         // (`dyn Callable<impl Foo, i64>`).
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
+        TypeExpr::DynAspect {
+            bound,
+            markers,
+            span,
+        } => TypeExpr::DynAspect {
             bound: Box::new(lower_impl_aspect_param_type(bound, counter, extra_generics)),
+            markers: markers.clone(),
             span: span.clone(),
         },
         // RFC-0121 installment 2: `Handle.{ fd, ..R }` names a struct and its
@@ -1020,8 +1025,13 @@ fn lower_projections_in_type(
         | TypeExpr::RecordProjection { .. }
         | TypeExpr::OpenRecordProjection { .. }
         | TypeExpr::RowArg(_) => te.clone(),
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
+        TypeExpr::DynAspect {
+            bound,
+            markers,
+            span,
+        } => TypeExpr::DynAspect {
             bound: Box::new(go(bound)),
+            markers: markers.clone(),
             span: span.clone(),
         },
         // RFC-0121: a `fun_decl` parameter's own type can be `{ x: T::AssocType,
@@ -1140,8 +1150,13 @@ fn substitute_type_params(
             assoc_name: assoc_name.clone(),
             span: span.clone(),
         },
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
+        TypeExpr::DynAspect {
+            bound,
+            markers,
+            span,
+        } => TypeExpr::DynAspect {
             bound: Box::new(go(bound)),
+            markers: markers.clone(),
             span: span.clone(),
         },
         TypeExpr::RowArgLiteral(inner) => TypeExpr::RowArgLiteral(Box::new(go(inner))),

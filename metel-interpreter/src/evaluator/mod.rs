@@ -1300,6 +1300,24 @@ fn deep_clone_value(v: Value) -> Value {
             let cloned: Vec<Value> = rc.borrow().iter().cloned().map(deep_clone_value).collect();
             Value::Array(Rc::new(RefCell::new(cloned)))
         }
+        // An owned aspect object is copied with its hidden value, so a `copy var fun` that holds a
+        // user callable gets independent state (RFC-0232 rule 9). A borrowed one sits behind a
+        // reference and is not reached here: it keeps referring to its owner's value.
+        Value::DynAspect {
+            data,
+            methods,
+            type_id,
+            aspect_id,
+            aspect_name,
+            type_args,
+        } => Value::DynAspect {
+            data: Rc::new(RefCell::new(deep_clone_value(data.borrow().clone()))),
+            methods,
+            type_id,
+            aspect_id,
+            aspect_name,
+            type_args,
+        },
         Value::Record { fields, type_id } => Value::Record {
             fields: fields
                 .into_iter()
@@ -1493,9 +1511,15 @@ fn pack_erased_value(
     } else {
         source_type
     };
+    // RFC-0232 rule 1: a slot of a written function type holds the object of its callable aspect.
+    let function_object = crate::pipeline::type_checking::type_engine::function_object(
+        peel_static_type_references(ty),
+    );
     let Type::Dyn {
         aspect, type_args, ..
-    } = peel_static_type_references(ty)
+    } = function_object
+        .as_ref()
+        .unwrap_or_else(|| peel_static_type_references(ty))
     else {
         unreachable!("DynCoerce targets an aspect object")
     };
@@ -4074,10 +4098,97 @@ fn eval_call_expr(
     // cannot supply.
     let static_arg_tys: Vec<crate::data::types::Type> =
         args.iter().map(|a| a.ty().clone()).collect();
+    if let Some(object) = callable_object(&func_val) {
+        return call_callable_object(
+            &object,
+            callee.ty(),
+            arg_vals,
+            &static_arg_tys,
+            expected_ret,
+            span,
+            runtime,
+        );
+    }
     call::call_function(
         func_val,
         &arg_vals,
         Some(&static_arg_tys),
+        Some(expected_ret),
+        span,
+        runtime,
+    )
+}
+
+/// The callable object a function value holds, through any references: a value of another type stored in
+/// a slot of a written function type (RFC-0232 rule 5). `None` for a closure or a named function.
+fn callable_object(value: &Value) -> Option<Value> {
+    let mut value = value.clone();
+    loop {
+        value = match value {
+            Value::Reference(cell) | Value::MutReference(cell) => cell.borrow().clone(),
+            object @ Value::DynAspect { .. } => return Some(object),
+            _ => return None,
+        };
+    }
+}
+
+/// RFC-0232 rules 1 and 2: a call through a function type that holds a callable object calls the method of
+/// the aspect the callee's type names (`call`, `call_mut` or `call_once`) with the row of the arguments.
+fn call_callable_object(
+    object: &Value,
+    callee_ty: &crate::data::types::Type,
+    arguments: Vec<Value>,
+    static_arg_tys: &[crate::data::types::Type],
+    expected_ret: &crate::data::types::Type,
+    span: &Span,
+    runtime: &RuntimeRegistry,
+) -> Result<Signal, MetelError> {
+    let missing = |what: &str| {
+        MetelError::internal_with_code(
+            InternalErrorCode::I0006,
+            format!("call: a callable object has no {what}"),
+        )
+    };
+    let Value::DynAspect { data, methods, .. } = object else {
+        unreachable!("callable_object returns an aspect object");
+    };
+    let Some(crate::data::types::Type::Dyn {
+        aspect,
+        aspect_id: Some(aspect_id),
+        ..
+    }) = crate::pipeline::type_checking::type_engine::function_object(peel_static_type_references(
+        callee_ty,
+    ))
+    else {
+        return Err(missing("function type to be called through"));
+    };
+    let method = match aspect.as_str() {
+        "CallOnce" => "call_once",
+        "CallMut" => "call_mut",
+        _ => "call",
+    };
+    let entry = methods
+        .get(&(aspect_id, method.to_owned()))
+        .ok_or_else(|| missing(&format!("method `{method}`")))?;
+    let labels = (0..arguments.len()).map(|position| position.to_string());
+    let row = Value::Record {
+        fields: labels.clone().zip(arguments).collect(),
+        type_id: None,
+    };
+    let row_type =
+        crate::data::types::Type::Record(labels.zip(static_arg_tys.iter().cloned()).collect());
+    let receiver = match entry.receiver {
+        Some(crate::data::ast::ReceiverKind::Value) => {
+            call::ReceiverBinding::Value(data.borrow().clone())
+        }
+        _ => call::ReceiverBinding::Shared(receiver_payload_cell(Rc::clone(data))),
+    };
+    call::call_method_function(
+        entry.body.clone(),
+        receiver,
+        vec![row],
+        Some(std::slice::from_ref(&row_type)),
+        None,
         Some(expected_ret),
         span,
         runtime,

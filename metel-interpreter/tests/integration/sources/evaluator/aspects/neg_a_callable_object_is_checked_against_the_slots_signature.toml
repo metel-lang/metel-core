@@ -1,0 +1,8 @@
+[expect]
+status = "typecheck_error"
+code = "T0012"
+
+[options]
+move_check = true
+error = ["T0012"]
+spec = ["spec.functions.callable-types.legality-5"]

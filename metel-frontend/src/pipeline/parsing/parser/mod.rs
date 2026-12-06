@@ -826,7 +826,7 @@ fn widen_type_spans(ty: &mut TypeExpr, by: usize) {
                 widen_type_spans(ret, by);
             }
         }
-        TypeExpr::ImplAspect { bound, span, .. } | TypeExpr::DynAspect { bound, span } => {
+        TypeExpr::ImplAspect { bound, span, .. } | TypeExpr::DynAspect { bound, span, .. } => {
             widen(span);
             widen_type_spans(bound, by);
         }
@@ -4310,13 +4310,17 @@ fn parse_type_expr(
         }
         Rule::dyn_type => {
             let span = Span::of(&pair, filename);
-            let bound_pair = pair
-                .into_inner()
+            let mut inner = pair.into_inner();
+            let bound_pair = inner
                 .next()
                 .ok_or_else(|| MetelError::internal("dyn_type: expected bound"))?;
             let bound = parse_type_expr(bound_pair, filename)?;
+            let markers = inner
+                .map(|marker| parse_type_expr(marker, filename))
+                .collect::<Result<_, _>>()?;
             Ok(TypeExpr::DynAspect {
                 bound: Box::new(bound),
+                markers,
                 span,
             })
         }

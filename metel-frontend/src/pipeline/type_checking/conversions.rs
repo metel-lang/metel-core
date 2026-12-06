@@ -467,13 +467,30 @@ fn type_expr_to_infer_in_context(
         // `ImplAspect` is. `bound` is always a `named_type` (parser guarantees this
         // via `dyn_type = { "dyn" ~ named_type }`), so its name is the principal
         // aspect and its args are the aspect's own type arguments.
-        TypeExpr::DynAspect { bound, .. } => {
+        TypeExpr::DynAspect { bound, markers, .. } => {
             let TypeExpr::Named(aspect, args, _) = bound.as_ref() else {
                 unreachable!("dyn_type grammar only ever produces a named_type bound")
             };
             // An aspect imported `as Alias` names the declared aspect (metel-core#1223).
             let aspect_id =
                 assoc_ctx.and_then(|ctx| ctx.registry.resolve_type_id(ctx.current_module, aspect));
+            let type_args: Vec<_> = args
+                .iter()
+                .map(|a| type_expr_to_infer_in_context(a, generics, self_ty_name, assoc_ctx))
+                .collect();
+            // RFC-0232 rule 1: a callable object over a written row is the written function type.
+            let copy = markers.iter().any(|marker| {
+                matches!(marker, TypeExpr::Named(name, marker_args, _)
+                    if marker_args.is_empty()
+                        && assoc_ctx.is_some_and(|ctx| ctx.registry.is_copy_aspect(ctx.current_module, name)))
+            });
+            if let Some(fun) = aspect_id.and_then(|id| {
+                crate::pipeline::type_checking::type_engine::object_function_type(
+                    id, &type_args, copy,
+                )
+            }) {
+                return fun;
+            }
             let aspect = assoc_ctx
                 .and_then(|ctx| {
                     ctx.registry
@@ -483,10 +500,7 @@ fn type_expr_to_infer_in_context(
             InferType::Dyn {
                 aspect_id,
                 aspect,
-                type_args: args
-                    .iter()
-                    .map(|a| type_expr_to_infer_in_context(a, generics, self_ty_name, assoc_ctx))
-                    .collect(),
+                type_args,
             }
         }
         // RFC-0121: a top-level function parameter uses its dedicated path in
