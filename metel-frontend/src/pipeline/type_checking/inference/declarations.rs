@@ -1944,13 +1944,16 @@ pub(super) fn infer_impl_method(
     // The same Row bounds, kept apart: `struct_bounds` is moved into the context for
     // the body, but the scheme built afterwards needs them too.
     let mut impl_row_bounds: HashMap<TypeVar, Vec<GenericBound>> = HashMap::new();
-    if ib.generics.iter().any(|g| g.is_row) {
-        for g in ib.generics.iter().filter(|g| g.is_row) {
-            if !impl_generics.contains_key(&g.name) {
-                let tv = ctx.fresh_type_var_raw();
-                impl_generics.insert(g.name.clone(), tv);
-            }
+    // Any other impl parameter the target does not name (`C` in `extend<C, F> W<F> where F: Step<Out = C>`)
+    // is a variable too, rigid in the body like a declared parameter, rather than a nominal named `C`
+    // (metel-core#2376).
+    for g in &ib.generics {
+        if !impl_generics.contains_key(&g.name) {
+            let tv = ctx.fresh_type_var_raw();
+            impl_generics.insert(g.name.clone(), tv);
         }
+    }
+    if ib.generics.iter().any(|g| g.is_row) {
         for eq in ib
             .where_clause
             .iter()

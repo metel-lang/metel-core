@@ -1381,6 +1381,7 @@ fn construct_expr_inner(
                     &candidates,
                     &receiver_type_args,
                     explicit_method_tys.as_deref(),
+                    expected_ty,
                     args,
                     method,
                     span,
@@ -1455,6 +1456,7 @@ fn construct_expr_inner(
                     method,
                     args,
                     explicit_method_tys.as_deref(),
+                    expected_ty,
                     span,
                     ctx,
                     order,
@@ -1657,6 +1659,7 @@ fn construct_expr_inner(
                     method,
                     args,
                     explicit_method_tys.as_deref(),
+                    expected_ty,
                     span,
                     ctx,
                     order,
@@ -1819,6 +1822,7 @@ fn construct_expr_inner(
                     &candidates,
                     &receiver_type_args,
                     explicit_method_tys.as_deref(),
+                    expected_ty,
                     args,
                     method,
                     span,
@@ -2688,11 +2692,13 @@ fn construct_expr_inner(
 /// record reached through a record-target impl (RFC-0121 §3). Candidates are the
 /// record-target impls' schemes; each one's receiver var carries the impl's row
 /// condition, so `resolve_generic_method_call` keeps those the receiver satisfies.
+#[allow(clippy::too_many_arguments)]
 fn construct_record_method_call(
     typed_receiver: TypedExpr,
     method: &str,
     args: &[Expr],
     explicit_method_tys: Option<&[Type]>,
+    expected_ty: Option<&Type>,
     span: &Span,
     ctx: &mut ConstructCtx,
     order: crate::data::typed_ast::CallOrder,
@@ -2706,6 +2712,7 @@ fn construct_record_method_call(
         &candidates,
         &receiver_type_args,
         explicit_method_tys,
+        expected_ty,
         args,
         method,
         span,
