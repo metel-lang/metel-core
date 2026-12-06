@@ -3926,6 +3926,9 @@ pub struct TypeDefinitionRegistry {
     // Candidate variables restart in each module. Provenance follows registration
     // order instead; registration and merging must append both vectors together.
     record_method_definition_spans: HashMap<String, Vec<Span>>,
+    /// The aspect arguments of the record-target impl each method (by its span) belongs to, so a call
+    /// through a bound picks the impl at the bound's arguments (metel-core#2314).
+    record_method_aspect_arguments: HashMap<Span, Vec<Type>>,
     /// Per-type-param aspect bounds for generic structs and enums.
     /// Key: type `SymbolId`. Value: one Vec<String> per type param (same order as
     /// `struct_type_params`), each containing the aspect names that param must satisfy.
@@ -4491,6 +4494,7 @@ impl TypeDefinitionRegistry {
             method_receivers_by_span: HashMap::new(),
             method_aspects_by_span: HashMap::new(),
             record_method_definition_spans: HashMap::new(),
+            record_method_aspect_arguments: HashMap::new(),
             type_param_bounds: HashMap::new(),
             type_param_aspect_arguments: HashMap::new(),
             neg_type_param_bounds: HashMap::new(),
@@ -4860,6 +4864,32 @@ impl TypeDefinitionRegistry {
 
     pub(crate) fn definition_aspect(&self, span: &Span) -> Option<SymbolId> {
         self.method_aspects_by_span.get(span).copied()
+    }
+
+    pub(crate) fn register_record_method_aspect_arguments(
+        &mut self,
+        method_span: Span,
+        arguments: Vec<Type>,
+    ) {
+        self.record_method_aspect_arguments
+            .insert(method_span, arguments);
+    }
+
+    /// The aspect arguments of the record-target impl the method declared at `method_span` belongs to.
+    #[must_use]
+    pub(crate) fn record_method_aspect_arguments(&self, method_span: &Span) -> Option<&[Type]> {
+        self.record_method_aspect_arguments
+            .get(method_span)
+            .map(Vec::as_slice)
+    }
+
+    /// The declaration spans of the record-target candidates for `method`, aligned with
+    /// `record_method_scheme_variants_for`.
+    #[must_use]
+    pub(crate) fn record_method_definition_spans_for(&self, method: &str) -> &[Span] {
+        self.record_method_definition_spans
+            .get(method)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn record_method_definition(
@@ -7072,16 +7102,25 @@ impl TypeDefinitionRegistry {
         self.record_method_scheme_variants_for(method_name)
             .iter()
             .rev()
-            .find(|(scheme, _, _)| {
-                scheme.bounds.first().is_none_or(|bounds| {
-                    bounds.iter().all(|bound| match bound {
-                        GenericBound::Row(row) => {
-                            self.row_condition_holds(current_module, receiver, row, false)
-                        }
-                        _ => true,
-                    })
-                })
+            .find(|variant| self.record_variant_applies(current_module, receiver, variant))
+    }
+
+    /// Whether the row condition of a record-target candidate holds for `receiver`.
+    #[must_use]
+    pub fn record_variant_applies(
+        &self,
+        current_module: &[String],
+        receiver: &InferType,
+        (scheme, _, _): &ArrayMethodSchemeVariant,
+    ) -> bool {
+        scheme.bounds.first().is_none_or(|bounds| {
+            bounds.iter().all(|bound| match bound {
+                GenericBound::Row(row) => {
+                    self.row_condition_holds(current_module, receiver, row, false)
+                }
+                _ => true,
             })
+        })
     }
 
     #[must_use]
@@ -7918,6 +7957,11 @@ impl TypeDefinitionRegistry {
             self.method_aspects_by_span
                 .entry(span.clone())
                 .or_insert(*aspect);
+        }
+        for (span, arguments) in &other.record_method_aspect_arguments {
+            self.record_method_aspect_arguments
+                .entry(span.clone())
+                .or_insert_with(|| arguments.clone());
         }
         for (method, spans) in &other.record_method_definition_spans {
             self.record_method_definition_spans
