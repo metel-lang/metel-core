@@ -2596,6 +2596,13 @@ fn maybe_dyn_coerce(
     if actual_ty == Type::Never {
         return Ok(actual);
     }
+    // RFC-0232 rule 3: a function value is the callable object of its row as it is; inference has matched
+    // the row and checked the level, and a callable aspect's method is called on a function value directly.
+    if matches!(actual_ty, Type::Fun(..))
+        && aspect_id.is_some_and(crate::identity::symbols::is_callable_aspect)
+    {
+        return Ok(actual);
+    }
     if matches!(actual_ty, Type::Dyn { .. }) {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,

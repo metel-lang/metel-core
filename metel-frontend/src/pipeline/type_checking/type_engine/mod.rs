@@ -1246,6 +1246,13 @@ fn nested_fun_axes_match_at(a: &InferType, b: &InferType, fun_depth: usize) -> b
         // Below a function type or an `&var`, a reference keeps its kind (metel-core#2326).
         (InferType::Reference(_), InferType::MutReference(_))
         | (InferType::MutReference(_), InferType::Reference(_)) => false,
+        (InferType::Fun(..), InferType::Dyn { .. })
+        | (InferType::Dyn { .. }, InferType::Fun(..))
+            if callable::function_against_object(a, b).is_some() =>
+        {
+            callable::function_against_object(a, b)
+                .is_some_and(|(order, _)| order == std::cmp::Ordering::Equal)
+        }
         (InferType::Fun(ap, ar, ac, au, am), InferType::Fun(bp, br, bc, bu, bm)) => {
             let use_ok = au == bu
                 || (fun_depth == 0
@@ -1466,6 +1473,24 @@ fn unify_with_rows(
             record @ (InferType::Record(_) | InferType::RowExtend { .. }),
             InferType::RowView(source),
         ) => unify_with_rows(source, record, is_anonymous_row),
+        // RFC-0232 rule 3: a function type is the callable object of its row; it may be stronger than the
+        // object, never weaker (and is exactly as strong behind `&var`, `nested_fun_axes_match_at`).
+        (InferType::Fun(..), InferType::Dyn { .. })
+        | (InferType::Dyn { .. }, InferType::Fun(..))
+            if callable::function_against_object(a, b).is_some() =>
+        {
+            let Some((order, pairs)) = callable::function_against_object(a, b) else {
+                unreachable!("checked by the guard");
+            };
+            if order == std::cmp::Ordering::Less {
+                return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+            }
+            let mut subst = Substitution::new();
+            for (left, right) in &pairs {
+                unify_seq(&mut subst, left, right, is_anonymous_row)?;
+            }
+            Ok(subst)
+        }
         (
             InferType::Fun(params1, ret1, call1, use1, mut1),
             InferType::Fun(params2, ret2, call2, use2, mut2),
@@ -2316,6 +2341,14 @@ pub(super) fn unify_dyn_boundary(
         (source, InferType::Dyn { .. }) => source,
         _ => return None,
     };
+    // RFC-0232 rule 3: a function type meets a callable object by unification, which binds the object's row.
+    let target = match expected {
+        InferType::Reference(target) | InferType::MutReference(target) => target.as_ref(),
+        target => target,
+    };
+    if matches!(source, InferType::Fun(..)) && callable::is_callable_object(target) {
+        return None;
+    }
     (!matches!(
         source,
         InferType::Dyn { .. } | InferType::Var(_) | InferType::Never
@@ -2356,7 +2389,9 @@ fn apply_constraint_with_coercion(
     };
     let is_anonymous_row = |var| is_anonymous_row_var(anonymous_row_vars, subst, var);
     let erasure = if constraint.found_then_expected {
-        unify_dyn_boundary(&lhs, &rhs)
+        registry
+            .dyn_arguments_from_impl(module, &lhs, &rhs)
+            .or_else(|| unify_dyn_boundary(&lhs, &rhs))
             .or_else(|| registry.callable_object_boundary(module, &lhs, &rhs))
     } else {
         None

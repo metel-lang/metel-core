@@ -2477,7 +2477,9 @@ pub(super) fn instantiate_scheme_for_call(
     for (param, arg_ty) in params.iter().zip(arg_types.iter()) {
         let arg_infer = type_to_infer(arg_ty);
         let applied = subst.apply(param);
-        let s = type_engine::unify_dyn_boundary(&arg_infer, &applied)
+        let s = registry
+            .dyn_arguments_from_impl(current_module, &arg_infer, &applied)
+            .or_else(|| type_engine::unify_dyn_boundary(&arg_infer, &applied))
             .or_else(|| registry.callable_object_boundary(current_module, &arg_infer, &applied))
             .unwrap_or_else(|| {
                 type_engine::unify_expected_found(&applied, &arg_infer, registry, current_module)
