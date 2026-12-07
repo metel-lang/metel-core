@@ -2501,6 +2501,20 @@ fn construct_expr_inner(
                 ),
                 _ => (*call_multiplicity, *call_mutation),
             };
+            // A literal that consumes its environment is `once` whatever slot it fills (legality-8): a slot
+            // that asks for less is an error naming the capture, not a silent narrowing.
+            if let Some(Type::Fun(..)) = expected_ty
+                && effective_multiplicity != crate::data::types::CallMultiplicity::Once
+                && let Some(name) = ctx.resolved_facts.closure_once_reason(span)
+            {
+                crate::pipeline::type_checking::defer_capability_diagnostic(
+                    MetelError::type_error(
+                        TypeErrorCode::T0027,
+                        super::super::closure_uses::once_required_message(name),
+                        span,
+                    ),
+                );
+            }
             // A `[&var x]` capture writes through the capture, which is `var` evidence (legality-25). A
             // slot that asks for less than `var` is an error naming the capture; with no slot the literal
             // is `var` without writing it.

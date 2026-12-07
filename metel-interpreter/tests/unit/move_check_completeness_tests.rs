@@ -79,21 +79,32 @@ fn analyze_fixture(root: &Path, fixture: &Path) -> (usize, Vec<String>) {
             "{name}: an undecided ownership must be a user diagnostic: {error:?}"
         );
     }
-    for body in report
+    // A function value that needs more of the capability chain than the type it flows to gives is a reported
+    // `T0001`, not a skipped body (metel-core#2394).
+    if report
         .unchecked_generic_bodies
         .iter()
-        .filter(|body| body.undecided.is_none())
+        .any(|body| move_check::is_capability_mismatch(&body.reason))
     {
+        let error = move_check::check_graph(&checked.graph)
+            .expect_err("a capability mismatch must be reported");
+        assert!(
+            format!("{error:?}").contains("T0001"),
+            "{name}: a capability mismatch must be a type error: {error:?}"
+        );
+    }
+    for body in report.unchecked_generic_bodies.iter().filter(|body| {
+        body.undecided.is_none() && !move_check::is_capability_mismatch(&body.reason)
+    }) {
         incomplete.push(format!(
             "{name}: unchecked body at {}:{}:{}: {}",
             body.span.filename, body.span.line, body.span.col, body.reason
         ));
     }
-    for fallback in report
-        .abstract_body_fallbacks
-        .iter()
-        .filter(|fallback| move_check::undecided_ownership_type(&fallback.reason).is_none())
-    {
+    for fallback in report.abstract_body_fallbacks.iter().filter(|fallback| {
+        move_check::undecided_ownership_type(&fallback.reason).is_none()
+            && !move_check::is_capability_mismatch(&fallback.reason)
+    }) {
         incomplete.push(format!(
             "{name}: abstract fallback at {}:{}:{} ({:?}): {}",
             fallback.span.filename,

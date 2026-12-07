@@ -1469,7 +1469,7 @@ fn check_impl_with_report(
     // body of a closure that is never called.
     check_unresolved_variant_deferrals(&ctx, &subst)?;
     check_implicit_capture_copy_obligations(&ctx, &subst, current_module_path)?;
-    check_deferred_closure_checks(&ctx, &subst, current_module_path);
+    check_deferred_closure_checks(&mut ctx, &subst, current_module_path);
     let solve_stats = ctx.solve_stats();
     let solve_ns = solve_after_inference.solve_ns + final_solve_ns;
     let inference_ns = infer_total_ns.saturating_sub(solve_after_inference.solve_ns);
@@ -1606,10 +1606,11 @@ fn check_implicit_capture_copy_obligations(
 /// first, and construction, which sees the final type, reports it. Within a closure the `once` check
 /// precedes the `var` check, and a capture whose type is concrete is judged by construction too.
 fn check_deferred_closure_checks(
-    ctx: &InferContext,
+    ctx: &mut InferContext,
     subst: &Substitution,
     current_module: &[String],
 ) {
+    let mut inferred_once = Vec::new();
     for check in ctx.deferred_closure_checks() {
         // A closure passed where a function type is expected takes `once` and `var` from it, so the
         // checks below apply to the closure as written only where that type does not supply them.
@@ -1646,11 +1647,23 @@ fn check_deferred_closure_checks(
             if !type_engine::free_vars(&resolved).is_empty()
                 && !capture_has_copy_grant(ctx, &resolved, current_module, &assumptions)
             {
-                defer_capability_diagnostic(MetelError::type_error(
-                    TypeErrorCode::T0027,
-                    closure_uses::once_required_message(&obligation.name),
-                    &check.span,
-                ));
+                // The capture's type was not closed when the literal was checked, and it is not `Copy`
+                // now: the literal consumes its environment, so it is `once` (legality-8). Where it
+                // flows into a slot that asks for less, construction reports the mismatch.
+                if matches!(
+                    check.expected.as_ref().map(|ty| subst.apply(ty)),
+                    Some(InferType::Fun(..))
+                ) {
+                    // A slot that asks for a reusable function decides the literal is one, so the
+                    // consumption is the error (legality-18).
+                    defer_capability_diagnostic(MetelError::type_error(
+                        TypeErrorCode::T0027,
+                        closure_uses::once_required_message(&obligation.name),
+                        &check.span,
+                    ));
+                } else {
+                    inferred_once.push((check.span.clone(), obligation.name.clone()));
+                }
                 continue;
             }
         }
@@ -1666,6 +1679,10 @@ fn check_deferred_closure_checks(
                 &check.span,
             ));
         }
+    }
+    for (span, name) in inferred_once {
+        ctx.record_closure_inferred_once(span.clone());
+        ctx.record_closure_capability_reason(span, name, true);
     }
 }
 

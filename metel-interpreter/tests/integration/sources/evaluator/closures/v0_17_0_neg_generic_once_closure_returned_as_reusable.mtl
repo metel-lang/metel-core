@@ -1,0 +1,7 @@
+// metel-core#2394 (legality-18): `f` consumes its generic capture, so it is `once`, and it cannot be
+// returned where a reusable function is promised.
+fun run<T>(x: T) -> fun(): T {
+    let f := [x] || { x };
+    f
+}
+fun main() {}

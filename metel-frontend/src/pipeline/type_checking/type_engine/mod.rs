@@ -11106,6 +11106,10 @@ impl InferContext {
         self.closure_inferred_once.insert(span);
     }
 
+    pub(super) fn closure_capability_reasons(&self) -> &HashMap<Span, (String, bool)> {
+        &self.closure_capability_reasons
+    }
+
     pub(super) fn closure_inferred_once(&self) -> &std::collections::HashSet<Span> {
         &self.closure_inferred_once
     }

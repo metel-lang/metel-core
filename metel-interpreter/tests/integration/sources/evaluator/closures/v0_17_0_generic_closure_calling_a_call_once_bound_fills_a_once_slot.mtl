@@ -1,0 +1,8 @@
+// metel-core#2394 (legality-30): the literal is `once` and fills a `once` return type.
+fun hold<F: CallOnce<(), i64>>(g: F) -> once fun(): i64 {
+    [g] || { g() }
+}
+fun main() {
+    let h := hold(|| { 4 });
+    assert(h() == 4);
+}
