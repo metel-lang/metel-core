@@ -1,0 +1,10 @@
+fun inc(p: &var i64) { *p += 1; }
+
+// RFC-0262: `once` does not authorize the write either; the capability is not what is missing.
+fun main() {
+    var n := 0;
+    let p := &var n;
+    let f := [&p] once || { inc(&var *p); };
+    f();
+    assert(n == 1);
+}

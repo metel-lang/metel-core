@@ -67,6 +67,7 @@ struct ShadowedBinding {
     binding_type: Option<Type>,
     borrowed_array: bool,
     reusable_capture: bool,
+    borrowed_capture: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,6 +80,10 @@ pub(crate) struct FlowState {
     /// The by-value captures of a closure that may be called again, which nothing may be moved
     /// out of (closures legality-8).
     reusable_captures: HashSet<String>,
+    /// The captures a closure holds by reference (`[&x]`, `[&var x]`): inside the body the
+    /// name is the referent, but ownership of it is not the closure's, so nothing may be
+    /// moved out of it.
+    borrowed_captures: HashMap<String, bool>,
     scopes: Vec<Vec<ShadowedBinding>>,
     /// Whether the path walked so far has left the enclosing loop iteration
     /// through `break`, `continue`, or `return`. Only the loop driver reads it,
@@ -106,6 +111,7 @@ impl FlowState {
                 binding_type,
                 borrowed_array,
                 reusable_capture,
+                borrowed_capture,
             } = shadowed;
             match moved {
                 Some(records) => self.moved.insert(name.clone(), records),
@@ -120,6 +126,10 @@ impl FlowState {
             } else {
                 self.reusable_captures.remove(&name);
             }
+            match borrowed_capture {
+                Some(exclusive) => self.borrowed_captures.insert(name.clone(), exclusive),
+                None => self.borrowed_captures.remove(&name),
+            };
             if borrowed_array {
                 self.borrowed_array_bindings.insert(name);
             } else {
@@ -142,6 +152,7 @@ impl FlowState {
             binding_type: self.binding_types.remove(name),
             borrowed_array: self.borrowed_array_bindings.remove(name),
             reusable_capture: self.reusable_captures.remove(name),
+            borrowed_capture: self.borrowed_captures.remove(name),
         };
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(displaced);
@@ -168,6 +179,20 @@ impl FlowState {
 
     pub(crate) fn mark_reusable_capture(&mut self, name: &str) {
         self.reusable_captures.insert(name.to_string());
+    }
+
+    /// Record `name` as a capture held by reference; `exclusive` is `[&var name]`.
+    pub(crate) fn mark_borrowed_capture(&mut self, name: &str, exclusive: bool) {
+        self.borrowed_captures.insert(name.to_string(), exclusive);
+    }
+
+    pub(crate) fn is_borrowed_capture(&self, place: &Place) -> bool {
+        self.borrowed_captures.contains_key(place.root())
+    }
+
+    /// Whether the place is rooted at a `[&x]` capture, which cannot authorize a write.
+    pub(crate) fn is_shared_ref_capture(&self, place: &Place) -> bool {
+        self.borrowed_captures.get(place.root()) == Some(&false)
     }
 
     pub(crate) fn is_reusable_capture(&self, place: &Place) -> bool {

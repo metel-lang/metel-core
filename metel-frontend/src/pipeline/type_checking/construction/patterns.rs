@@ -415,11 +415,45 @@ pub(super) fn merge_branch_types(types: &[Type], span: &Span) -> Type {
     {
         return joined;
     }
+    if let Some(joined) = join_callable_arms(types) {
+        return joined;
+    }
     types
         .iter()
         .find(|t| **t != Type::Never)
         .cloned()
         .unwrap_or(Type::Never)
+}
+
+/// The function type that sibling arms of function type join at (closures legality-32): the first arm's
+/// parameters and result, with the strongest call capability of the arms and `Copy` only if every arm is.
+/// The value of the conditional is whichever arm ran, so what a caller may do with it is what the
+/// weakest arm allows, whatever order the arms are written in.
+fn join_callable_arms(types: &[Type]) -> Option<Type> {
+    use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+    let mut arms = types.iter().filter(|t| **t != Type::Never);
+    let Type::Fun(params, ret, mut call, mut use_multiplicity, mut mutation) = arms.next()?.clone()
+    else {
+        return None;
+    };
+    for arm in arms {
+        let Type::Fun(other_params, _, other_call, other_use, other_mutation) = arm else {
+            return None;
+        };
+        if other_params.len() != params.len() {
+            return None;
+        }
+        if *other_call == CallMultiplicity::Once {
+            call = CallMultiplicity::Once;
+        }
+        if *other_use == UseMultiplicity::Move {
+            use_multiplicity = UseMultiplicity::Move;
+        }
+        if *other_mutation == CallMutation::Mutating {
+            mutation = CallMutation::Mutating;
+        }
+    }
+    Some(Type::Fun(params, ret, call, use_multiplicity, mutation))
 }
 
 /// Map `enum_info`'s type params to the scrutinee's concrete type args, the same

@@ -50,6 +50,8 @@ pub enum MoveViolationKind {
     MoveOutOfBoundedParameter,
     /// Closures legality-8: a value moved out of a capture of a closure that is not `once`.
     ConsumedCaptureWithoutOnce,
+    /// Closures legality-25: a write, or an exclusive reborrow, through a capture held by `[&x]`.
+    WriteThroughSharedCapture,
 }
 
 /// Whether a whole-value use of `root`, at a *narrowed* type `ty` (a
@@ -243,10 +245,10 @@ pub fn check_graph(graph: &TypedModuleGraph) -> Result<(), MetelError> {
         .find(|violation| !is_embedded_std_span(&violation.use_span))
     {
         let span = violation.use_span.clone();
-        let code = if violation.kind == MoveViolationKind::ConsumedCaptureWithoutOnce {
-            TypeErrorCode::T0027
-        } else {
-            TypeErrorCode::T0019
+        let code = match violation.kind {
+            MoveViolationKind::ConsumedCaptureWithoutOnce => TypeErrorCode::T0027,
+            MoveViolationKind::WriteThroughSharedCapture => TypeErrorCode::T0028,
+            _ => TypeErrorCode::T0019,
         };
         return Err(MetelError::type_error(
             code,
@@ -667,7 +669,12 @@ impl<'a> Checker<'a> {
                 self.observe_expr(left, current_module, state);
                 self.observe_expr(right, current_module, state);
             }
-            TypedExpr::UnaryOp(_, inner, ..) => self.observe_expr(inner, current_module, state),
+            TypedExpr::UnaryOp(op, inner, ..) => {
+                if matches!(op, crate::data::ast::UnaryOp::RefMut) {
+                    self.check_write_through_shared_capture(inner, state);
+                }
+                self.observe_expr(inner, current_module, state);
+            }
             // `init`'s value is moved into the fresh cell the temporary reference
             // wraps, the same as RepeatArray's element or a struct field's value —
             // it is not itself a place being read, so it's consumed, not observed.
@@ -980,6 +987,22 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// An exclusive use of a place whose root is a `[&x]` capture: the capture cannot authorize it
+    /// at any capability, because writing needs `[&var x]` (closures legality-25).
+    fn check_write_through_shared_capture(&mut self, expr: &TypedExpr, state: &FlowState) {
+        let Some(place) = place_from_expr(expr) else {
+            return;
+        };
+        if state.is_shared_ref_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                expr.span().clone(),
+                type_bucket(expr.ty()),
+                MoveViolationKind::WriteThroughSharedCapture,
+            );
+        }
+    }
+
     fn observe_call_arg(
         &mut self,
         arg: &TypedExpr,
@@ -988,6 +1011,7 @@ impl<'a> Checker<'a> {
         state: &mut FlowState,
     ) {
         if parameter.is_some_and(|ty| is_reborrow(arg, ty)) {
+            self.check_write_through_shared_capture(arg, state);
             self.observe_expr(arg, current_module, state);
         } else {
             self.consume_expr(arg, current_module, state);
@@ -1099,6 +1123,10 @@ impl<'a> Checker<'a> {
             );
             if by_value && call_multiplicity != crate::data::types::CallMultiplicity::Once {
                 closure_state.mark_reusable_capture(name);
+            }
+            if !by_value {
+                closure_state
+                    .mark_borrowed_capture(name, matches!(capture, CaptureSpec::MutRef { .. }));
             }
         }
         for param in params {
@@ -1321,7 +1349,11 @@ impl<'a> Checker<'a> {
                     MoveCause::ByValueReceiver,
                 );
             }
-            Some(ReceiverKind::Ref | ReceiverKind::RefMut) | None => {
+            Some(ReceiverKind::Ref) | None => {
+                self.observe_expr(receiver, current_module, state);
+            }
+            Some(ReceiverKind::RefMut) => {
+                self.check_write_through_shared_capture(receiver, state);
                 self.observe_expr(receiver, current_module, state);
             }
         }
@@ -1752,6 +1784,18 @@ impl<'a> Checker<'a> {
                 use_span.clone(),
                 type_bucket(place_ty),
                 MoveViolationKind::BorrowedArrayElementMove,
+            );
+            return;
+        }
+        if state.is_borrowed_capture(place)
+            && !matches!(place_ty, Type::Reference(_) | Type::MutReference(_))
+            && !self.is_copy(current_module, place_ty)
+        {
+            self.report_illegal_move(
+                place,
+                use_span.clone(),
+                type_bucket(place_ty),
+                MoveViolationKind::MoveOutOfReference,
             );
             return;
         }
@@ -2379,6 +2423,10 @@ fn violation_message(violation: &MoveViolation) -> String {
             "cannot move `{}` out of a reference: a reference only grants access to the \
              value it points at, never ownership of it",
             format_place(&violation.use_place),
+        ),
+        MoveViolationKind::WriteThroughSharedCapture => format!(
+            "`{}` is captured by shared reference; use `&var {}`",
+            violation.binding, violation.binding
         ),
         MoveViolationKind::ConsumedCaptureWithoutOnce => format!(
             "closure consumes captured `{}`; write `once`",
