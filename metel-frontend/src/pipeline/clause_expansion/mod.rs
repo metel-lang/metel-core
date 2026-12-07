@@ -49,8 +49,51 @@ pub fn resolve_and_expand(
 ) -> Result<std::rc::Rc<ResolvedNames>, MetelError> {
     let names = crate::pipeline::name_resolution::name_resolver::resolve(graph)?;
     expand(graph, &names)?;
-    composition::lower(graph, &names)?;
+    lower_chains(graph, &names)?;
     Ok(names)
+}
+
+/// Lower every `>->` chain (RFC-0258). A chain whose first operand's parameter count does not show in its
+/// declaration is counted from the operand's inferred type, which needs the program checked: each round checks it
+/// with the chains still unlowered, and lowers those whose count it found, until none is left or a round finds none
+/// (metel-core#2401).
+fn lower_chains(
+    graph: &mut ModuleGraph,
+    names: &std::rc::Rc<ResolvedNames>,
+) -> Result<(), MetelError> {
+    let mut known: HashMap<Span, usize> = HashMap::new();
+    loop {
+        let pending = composition::lower(graph, names, &known)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let probe = crate::pipeline::type_checking::chain_arity::probe(graph, names);
+        let before = known.len();
+        for span in &pending {
+            if let Some(Ok(count)) = probe.operands.get(span) {
+                known.insert(span.clone(), *count);
+            }
+        }
+        if known.len() == before {
+            let span = &pending[0];
+            return Err(match (probe.operands.get(span), probe.error) {
+                (Some(Err(ty)), _) => MetelError::type_error(
+                    TypeErrorCode::T0002,
+                    format!("the first operand of `>->` has type `{ty}`, which is not a function"),
+                    span,
+                ),
+                // The check stopped before the chain, so the error it stopped at is the one to fix first.
+                (_, Some(error)) => error,
+                _ => MetelError::type_error(
+                    TypeErrorCode::T0002,
+                    "the type of the first operand of `>->` is not known where the chain is checked, so its \
+                     parameter count is not either. Write a function type on it (`f: fun(i64): i64`), or \
+                     ascribe the operand, as in `(f: fun(i64, i64): i64) >-> g`",
+                    span,
+                ),
+            });
+        }
+    }
 }
 
 /// Write the impls of every struct, enum and record declaration's clauses, in place.

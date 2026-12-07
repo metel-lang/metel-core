@@ -1,0 +1,10 @@
+// RFC-0258 section 1 (metel-core#2401): once the first operand is counted the chain is the closure it means, so its
+// result has the last stage's type and the code after it is checked against that.
+fun label(n: i64) -> String { n.to_string() }
+fun make() -> fun(i64): i64 { |n: i64| -> i64 { n + 1 } }
+
+fun main() {
+    let s := make() >-> label;
+    assert(s(4).len() == 1);
+    assert(s(9) == "10");
+}

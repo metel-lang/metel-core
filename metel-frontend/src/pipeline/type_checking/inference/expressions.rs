@@ -540,6 +540,45 @@ pub(super) fn infer_stmt(
     }
 }
 
+/// A chain being probed (metel-core#2401): infer the operands, solve, and record the parameter count of the first
+/// operand's function type. The chain itself is typed as a function of those parameters whose result is not
+/// constrained, which is enough for the code around it to be checked.
+fn infer_chain_probe(
+    args: &[Expr],
+    span: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+    fun_generalizations: &mut Vec<FunGeneralization>,
+) -> Result<InferType, MetelError> {
+    let operand = |expr: &Expr| match expr {
+        Expr::NamedArg { name, value, .. } if name == "?" => value.as_ref().clone(),
+        other => other.clone(),
+    };
+    let mut operand_types = Vec::with_capacity(args.len());
+    for arg in args {
+        operand_types.push(infer_expr(&operand(arg), ctx, fun_generalizations)?);
+    }
+    let solved = ctx.solve()?;
+    let solved = ctx.default_literal_vars(&solved);
+    let first = peel_all_references(&solved.apply(&operand_types[0]));
+    match first {
+        InferType::Fun(params, ..) => {
+            super::super::chain_arity::note_chain_operand(span, Ok(params.len()));
+            Ok(InferType::Fun(
+                params,
+                Box::new(ctx.fresh_var()),
+                crate::data::types::CallMultiplicity::Many,
+                crate::data::types::UseMultiplicity::Move,
+                crate::data::types::CallMutation::Reading,
+            ))
+        }
+        InferType::Var(_) => Ok(ctx.fresh_var()),
+        other => {
+            super::super::chain_arity::note_chain_operand(span, Err(other.to_string()));
+            Ok(ctx.fresh_var())
+        }
+    }
+}
+
 // Exhaustive match over every AST/type-system variant; splitting it up would
 // scatter one coherent dispatch table across many small functions with no
 // real gain in clarity.
@@ -826,6 +865,13 @@ fn infer_expr_inner(
         Expr::RepeatArray(elem, n, _span) => {
             let elem_ty = infer_expr(elem, ctx, fun_generalizations)?;
             Ok(InferType::SizedArray(Box::new(elem_ty), *n))
+        }
+        // metel-core#2401: a `>->` chain the lowering could not count yet, being checked to learn its first operand's
+        // parameter count. See `chain_arity`.
+        Expr::Call {
+            callee, args, span, ..
+        } if matches!(callee.as_ref(), Expr::Ident(name, _) if name == crate::data::ast::COMPOSE_MARKER) => {
+            infer_chain_probe(args, span, ctx, fun_generalizations)
         }
         Expr::Call {
             callee,

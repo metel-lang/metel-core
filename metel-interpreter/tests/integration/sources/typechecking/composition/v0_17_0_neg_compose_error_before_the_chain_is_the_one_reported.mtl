@@ -1,0 +1,7 @@
+// The check that counts the operand stops at an error in it, and that error is the one reported, not a complaint
+// that the count is unknown.
+fun double(x: i64) -> i64 { x * 2 }
+
+fun main() {
+    let g := make_later() >-> double; // ERROR[T0003]
+}
