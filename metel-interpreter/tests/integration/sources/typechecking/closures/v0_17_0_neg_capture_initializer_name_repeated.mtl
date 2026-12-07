@@ -1,0 +1,5 @@
+// RFC-0273 legality-33: a name appears once in a capture list, under any combination of forms.
+fun main() {
+    let x := 1;
+    let f := [x, x = 2] || { x }; // ERROR[T0026]
+}

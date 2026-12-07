@@ -1055,7 +1055,10 @@ impl Checker<'_> {
             };
             env.names
                 .insert(binding_key(capture.binding), capture.name.clone());
-            if capture.mode == AbstractCaptureMode::Owned {
+            if let Some(init) = &capture.init {
+                // RFC-0273: the initializer is ordinary enclosing code, taken at its own position in the list.
+                self.consume_abstract_expr(init, env, state, MoveCause::Other)?;
+            } else if capture.mode == AbstractCaptureMode::Owned {
                 self.consume_abstract_expr(&value, env, state, MoveCause::Other)?;
             } else {
                 self.observe_abstract_expr(&value, env, state)?;

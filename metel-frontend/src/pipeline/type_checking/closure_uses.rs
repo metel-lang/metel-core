@@ -5,6 +5,7 @@ pub(super) fn capture_name(capture: &crate::data::ast::CaptureSpec) -> &str {
         crate::data::ast::CaptureSpec::Owned { name, .. }
         | crate::data::ast::CaptureSpec::SharedRef { name, .. }
         | crate::data::ast::CaptureSpec::MutRef { name, .. }
+        | crate::data::ast::CaptureSpec::Init { name, .. }
         | crate::data::ast::CaptureSpec::Clone { name, .. } => name,
     }
 }
@@ -309,6 +310,11 @@ fn collect_closure_expr_uses(
                 collect_closure_body_uses(inner_body, &mut inner_bound, reads, writes, spans);
             } else {
                 for capture in inner_captures {
+                    // RFC-0273: an initializer is evaluated in this closure's body, so what it uses is used here.
+                    if let crate::data::ast::CaptureSpec::Init { value, .. } = capture {
+                        collect_closure_expr_uses(value, bound, reads, writes, spans);
+                        continue;
+                    }
                     let name = capture_name(capture);
                     if !bound.contains(name) {
                         reads.insert(name.to_string());
@@ -689,6 +695,11 @@ fn inner_consumed_names(
         // The nested body consumes from its own environment; building it moves what it lists.
         Expr::Closure { captures, .. } => {
             for capture in captures {
+                // RFC-0273: an initializer is evaluated in this body, in a consuming position.
+                if let crate::data::ast::CaptureSpec::Init { value, .. } = capture {
+                    consume(value, bound, out);
+                    continue;
+                }
                 if let crate::data::ast::CaptureSpec::Owned { name, span } = capture
                     && !bound.contains(name)
                 {
@@ -750,6 +761,7 @@ pub(super) fn capture_span(capture: &crate::data::ast::CaptureSpec) -> &Span {
         crate::data::ast::CaptureSpec::Owned { span, .. }
         | crate::data::ast::CaptureSpec::SharedRef { span, .. }
         | crate::data::ast::CaptureSpec::MutRef { span, .. }
+        | crate::data::ast::CaptureSpec::Init { span, .. }
         | crate::data::ast::CaptureSpec::Clone { span, .. } => span,
     }
 }

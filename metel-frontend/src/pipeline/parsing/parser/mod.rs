@@ -2769,19 +2769,28 @@ fn parse_capture_list(
         .map(|item| {
             let span = Span::of(&item, filename);
             let spelling = item.as_str().trim();
-            let name = item
+            let ident = item
                 .clone()
                 .into_inner()
                 .find(|p| p.as_rule() == Rule::ident)
-                .ok_or_else(|| MetelError::internal("capture_item: expected identifier"))?
-                .as_str()
-                .to_string();
+                .ok_or_else(|| MetelError::internal("capture_item: expected identifier"))?;
+            let name = ident.as_str().to_string();
+            // An item is classified from its grammar node, not its text: `[a = b.clone()]` ends in `.clone()`.
+            if let Some(initializer) = item
+                .clone()
+                .into_inner()
+                .find(|p| p.as_rule() == Rule::expr)
+            {
+                return Ok(CaptureSpec::Init {
+                    name,
+                    value: Box::new(parse_expr(initializer, filename)?),
+                    span,
+                });
+            }
             Ok(if spelling.starts_with("&var") {
                 CaptureSpec::MutRef { name, span }
             } else if spelling.starts_with('&') {
                 CaptureSpec::SharedRef { name, span }
-            } else if spelling.ends_with(".clone()") {
-                CaptureSpec::Clone { name, span }
             } else {
                 CaptureSpec::Owned { name, span }
             })

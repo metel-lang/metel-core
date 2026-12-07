@@ -1,0 +1,4 @@
+// RFC-0273 legality-33: an initializer is resolved before any name the list introduces, its own included.
+fun main() {
+    let f := [a = a + 1] || { a }; // ERROR[T0003]
+}

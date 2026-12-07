@@ -1,0 +1,11 @@
+// RFC-0273: `[name = expression]` captures the value of an expression of the enclosing scope.
+fun main() {
+    let source := "log".to_string();
+    let prefix_len := [snapshot = source.clone()] || { snapshot.len() };
+    assert(prefix_len() == 3);
+    assert(source == "log");
+
+    let size := 5;
+    let twice := [doubled = size * 2] || { doubled };
+    assert(twice() == 10);
+}

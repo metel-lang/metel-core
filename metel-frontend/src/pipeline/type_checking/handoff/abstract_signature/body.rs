@@ -2380,6 +2380,23 @@ impl BodyFreezer<'_, '_> {
             crate::data::ast::CaptureSpec::Clone { name, span } => {
                 (name, span, AbstractCaptureMode::Clone)
             }
+            // RFC-0273: the initializer is an expression of the enclosing scope, frozen where the closure is.
+            crate::data::ast::CaptureSpec::Init { name, value, span } => {
+                let value = self.expression(value)?;
+                let binding = self
+                    .identity
+                    .binding_spans
+                    .get(span)
+                    .ok_or("closure capture has no frozen binding identity")?;
+                return Ok(AbstractCapture {
+                    binding,
+                    name: name.clone(),
+                    span: span.clone(),
+                    mode: AbstractCaptureMode::Owned,
+                    ty: value.ty.clone(),
+                    init: Some(Box::new(value)),
+                });
+            }
         };
         self.capture_entry(
             name,
@@ -2421,6 +2438,7 @@ impl BodyFreezer<'_, '_> {
             span: span.clone(),
             mode,
             ty,
+            init: None,
         })
     }
 

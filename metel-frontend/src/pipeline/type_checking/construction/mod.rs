@@ -202,6 +202,8 @@ struct ConstructCtx<'a> {
     /// temporary RFC-0050 boundary: nested borrowing of one is rejected until
     /// RFC-0122 can model the environment borrow's lifetime.
     closure_owned_captures: Vec<HashSet<BindingId>>,
+    /// Locals that hold a reference into the environment of an enclosing closure (closures legality-11, -22 and -35).
+    environment_references: HashSet<BindingId>,
     /// For each closure being constructed, the captures its body uses by calling them.
     closure_called_captures: Vec<CalledCaptures>,
     /// RFC-0137 slice 2 (metel-core#858): flow-sensitive moved-field tracking for
@@ -271,6 +273,7 @@ impl<'a> ConstructCtx<'a> {
             fn_table: vec![HashMap::new()],
             module_fn_decls: HashMap::new(),
             closure_owned_captures: Vec::new(),
+            environment_references: HashSet::new(),
             closure_called_captures: Vec::new(),
             flow: FlowState::default(),
             prepared_pipeline_input: None,
@@ -649,6 +652,50 @@ impl<'a> ConstructCtx<'a> {
         }
     }
 
+    /// Whether `expr` is a reference into the environment of an enclosing closure: a borrow of one of its captures,
+    /// a local that holds such a reference, or a call that takes one and returns a reference, which may be it.
+    #[inline(never)]
+    fn refers_into_enclosing_environment(&self, expr: &TypedExpr) -> bool {
+        fn root(expr: &TypedExpr) -> Option<BindingId> {
+            match expr {
+                TypedExpr::Ident(_, binding, _, _) => *binding,
+                TypedExpr::FieldAccess { object, .. } | TypedExpr::Index { object, .. } => {
+                    root(object)
+                }
+                TypedExpr::UnaryOp(UnaryOp::Deref, inner, _, _) => root(inner),
+                _ => None,
+            }
+        }
+        let is_reference = |ty: &Type| matches!(ty, Type::Reference(_) | Type::MutReference(_));
+        match expr {
+            TypedExpr::UnaryOp(UnaryOp::Ref | UnaryOp::RefMut, place, _, _) => {
+                root(place).is_some_and(|binding| {
+                    self.closure_owned_captures
+                        .iter()
+                        .any(|captures| captures.contains(&binding))
+                }) || self.refers_into_enclosing_environment(place)
+            }
+            TypedExpr::Ident(_, Some(binding), _, _) => {
+                self.environment_references.contains(binding)
+            }
+            TypedExpr::Call { args, ty, .. } => {
+                is_reference(ty)
+                    && args
+                        .iter()
+                        .any(|arg| self.refers_into_enclosing_environment(arg))
+            }
+            TypedExpr::MethodCall {
+                receiver, args, ty, ..
+            } => {
+                is_reference(ty)
+                    && std::iter::once(receiver.as_ref())
+                        .chain(args)
+                        .any(|arg| self.refers_into_enclosing_environment(arg))
+            }
+            _ => false,
+        }
+    }
+
     fn is_enclosing_owned_capture(&self, span: &Span) -> bool {
         self.binding_id_at(span).is_some_and(|binding| {
             self.closure_owned_captures
@@ -881,6 +928,7 @@ impl<'a> ConstructCtx<'a> {
                     CaptureSpec::Owned { span, .. }
                     | CaptureSpec::SharedRef { span, .. }
                     | CaptureSpec::MutRef { span, .. }
+                    | CaptureSpec::Init { span, .. }
                     | CaptureSpec::Clone { span, .. } => span,
                 };
                 self.local_binding_at(span)
@@ -900,15 +948,29 @@ impl<'a> ConstructCtx<'a> {
             .collect()
     }
 
-    fn capture_types(&self, captures: &[crate::data::ast::CaptureSpec]) -> Vec<CaptureType> {
+    fn capture_types(
+        &self,
+        captures: &[crate::data::ast::CaptureSpec],
+        inits: &[Option<TypedExpr>],
+    ) -> Vec<CaptureType> {
         use crate::data::ast::CaptureSpec;
         captures
             .iter()
-            .filter_map(|capture| {
+            .zip(inits)
+            .filter_map(|(capture, init)| {
+                // RFC-0273: an introduced name enters the body with the type of its initializer.
+                if let (CaptureSpec::Init { span, .. }, Some(init)) = (capture, init) {
+                    return Some(CaptureType {
+                        local_id: self.local_binding_at(span),
+                        ty: init.ty().clone(),
+                        moved_fields: Vec::new(),
+                    });
+                }
                 let (span, owned) = match capture {
                     CaptureSpec::Owned { span, .. } | CaptureSpec::Clone { span, .. } => {
                         (span, true)
                     }
+                    CaptureSpec::Init { .. } => return None,
                     CaptureSpec::SharedRef { span, .. } | CaptureSpec::MutRef { span, .. } => {
                         (span, false)
                     }
@@ -2743,7 +2805,8 @@ fn closure_copy_assertion_error(
     use crate::data::ast::CaptureSpec;
     for capture in captures {
         let (name, span, why) = match capture {
-            CaptureSpec::SharedRef { .. } => continue,
+            // An initializer's type is not known here; the assertion is checked on the typed closure.
+            CaptureSpec::SharedRef { .. } | CaptureSpec::Init { .. } => continue,
             CaptureSpec::MutRef { name, span } => (
                 name,
                 span,

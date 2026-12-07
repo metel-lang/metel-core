@@ -1,0 +1,10 @@
+// RFC-0258 section 1 (metel-core#2401): the count comes from the declaration the name refers to, so a later `let` of the
+// same name wins.
+fun double(x: i64) -> i64 { x * 2 }
+
+fun main() {
+    let inc := |a: i64, b: i64| -> i64 { a + b };
+    let inc := |n: i64| -> i64 { n + 1 };
+    let g := inc >-> double;
+    assert(g(3) == 8);
+}

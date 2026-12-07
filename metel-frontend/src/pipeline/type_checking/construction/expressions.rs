@@ -72,6 +72,68 @@ fn verify_var_for_capture_writes(
     }
 }
 
+/// RFC-0273: the typed initializers of a capture list, parallel to it (`None` for an item that is not one). They are
+/// expressions of the enclosing scope, typed in the written order with no expected type, before the closure's own scope
+/// opens, so their moves stay in the enclosing flow.
+#[inline(never)]
+pub(super) fn construct_capture_inits(
+    captures: &[crate::data::ast::CaptureSpec],
+    asserts_copy: bool,
+    ctx: &mut ConstructCtx,
+) -> Result<Vec<Option<TypedExpr>>, MetelError> {
+    use crate::data::ast::CaptureSpec;
+    let mut inits: Vec<Option<TypedExpr>> = Vec::with_capacity(captures.len());
+    for capture in captures {
+        inits.push(match capture {
+            CaptureSpec::Init { value, .. } => Some(construct_expr(value, None, ctx)?),
+            _ => None,
+        });
+    }
+    for (capture, init) in captures.iter().zip(&inits) {
+        // Closures legality-35: a reference into the environment of an enclosing closure cannot be captured, however it
+        // is held: `[&x]` is `T0030` directly (verify_capture_specs), and so is a local that holds one, or an
+        // initializer that is one.
+        let (name, span, held) = match (capture, init) {
+            (CaptureSpec::Init { name, span, .. }, Some(init)) => {
+                (name, span, ctx.refers_into_enclosing_environment(init))
+            }
+            (CaptureSpec::Owned { name, span }, _) => (
+                name,
+                span,
+                ctx.binding_id_at(span)
+                    .is_some_and(|binding| ctx.environment_references.contains(&binding)),
+            ),
+            _ => continue,
+        };
+        if held {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0030,
+                format!(
+                    "cannot capture `{name}`: it refers into an enclosing closure's environment"
+                ),
+                span,
+            ));
+        }
+        // `copy` asserts that every capture is `Copy` (RFC-0219), and an initializer's type is only known here.
+        if asserts_copy
+            && let (CaptureSpec::Init { name, span, .. }, Some(init)) = (capture, init)
+            && !ctx.registry.type_is_copy(ctx.current_module, init.ty())
+        {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0001,
+                format!(
+                    "this closure is written `copy`, but its capture `{name}` is not copyable: `{name}` has type `{}`, \
+                     which is not `Copy`. A `copy` closure's captures must all be `Copy`; drop `copy` to let the closure \
+                     be move-only",
+                    init.ty()
+                ),
+                span,
+            ));
+        }
+    }
+    Ok(inits)
+}
+
 /// The captures of a closure about to be constructed, sorted by how it holds them.
 fn called_captures_of(
     captures: &[crate::data::ast::CaptureSpec],
@@ -84,6 +146,7 @@ fn called_captures_of(
         };
         match capture {
             crate::data::ast::CaptureSpec::Owned { .. }
+            | crate::data::ast::CaptureSpec::Init { .. }
             | crate::data::ast::CaptureSpec::Clone { .. } => called.by_value.insert(binding),
             crate::data::ast::CaptureSpec::SharedRef { .. } => {
                 called.by_shared_reference.insert(binding)
@@ -152,6 +215,7 @@ fn by_value_capture_names(
             matches!(
                 capture,
                 crate::data::ast::CaptureSpec::Owned { .. }
+                    | crate::data::ast::CaptureSpec::Init { .. }
                     | crate::data::ast::CaptureSpec::Clone { .. }
             )
         })
@@ -538,6 +602,242 @@ pub(super) fn construct_expr(
     let typed = construct_expr_with_input(expr, expected_ty, ctx)?;
     super::calls::note_captured_receiver(&typed, ctx);
     Ok(typed)
+}
+
+/// A closure literal (closures legality-1 to -36, RFC-0273). Out of line: it is the largest arm of `construct_expr`, and
+/// expressions nest through it, so keeping it in that function's own frame made every level of nesting cost more stack.
+// clippy-allow: one literal, one capability and capture analysis; splitting it would scatter that single flow.
+#[allow(clippy::too_many_lines)]
+#[inline(never)]
+fn construct_closure_expr(
+    expr: &Expr,
+    expected_ty: Option<&Type>,
+    ctx: &mut ConstructCtx,
+) -> Result<TypedExpr, MetelError> {
+    let Expr::Closure {
+        captures,
+        call_multiplicity,
+        call_mutation,
+        asserts_copy,
+        params,
+        return_type,
+        body,
+        span,
+    } = expr
+    else {
+        return Err(MetelError::internal(
+            "construct_closure_expr: not a closure",
+        ));
+    };
+    if *asserts_copy && let Some(err) = super::closure_copy_assertion_error(captures, ctx) {
+        return Err(err);
+    }
+    let (effective_multiplicity, effective_mutation) = match expected_ty {
+        Some(Type::Fun(_, _, expected_multiplicity, _, expected_mutation)) => {
+            (*expected_multiplicity, *expected_mutation)
+        }
+        _ if ctx.resolved_facts.closure_is_inferred_once(span) => {
+            (crate::data::types::CallMultiplicity::Once, *call_mutation)
+        }
+        _ if ctx.resolved_facts.closure_is_inferred_var(span) => (
+            *call_multiplicity,
+            crate::data::types::CallMutation::Mutating,
+        ),
+        _ => (*call_multiplicity, *call_mutation),
+    };
+    // A literal that consumes its environment is `once` whatever slot it fills (legality-8): a slot
+    // that asks for less is an error naming the capture, not a silent narrowing.
+    if let Some(Type::Fun(..)) = expected_ty
+        && effective_multiplicity != crate::data::types::CallMultiplicity::Once
+        && let Some(name) = ctx.resolved_facts.closure_once_reason(span)
+    {
+        crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
+            TypeErrorCode::T0027,
+            super::super::closure_uses::once_required_message(name),
+            span,
+        ));
+    }
+    // A `[&var x]` capture writes through the capture, which is `var` evidence (legality-25). A
+    // slot that asks for less than `var` is an error naming the capture; with no slot the literal
+    // is `var` without writing it.
+    let exclusive_capture = captures
+        .iter()
+        .find(|capture| matches!(capture, crate::data::ast::CaptureSpec::MutRef { .. }));
+    if let Some(capture) = exclusive_capture
+        && let Some(Type::Fun(..)) = expected_ty
+        && effective_mutation != crate::data::types::CallMutation::Mutating
+        && effective_multiplicity != crate::data::types::CallMultiplicity::Once
+    {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0028,
+            "a `&var` capture makes this closure `var`, and the slot it fills asks for less: \
+                     take it by `[&var ...]` into a `var` or `once` function type, or capture by value",
+            capture_span(capture),
+        ));
+    }
+    let type_mutation = if exclusive_capture.is_some() {
+        crate::data::types::CallMutation::Mutating
+    } else {
+        effective_mutation
+    };
+    // For an implicit (no `[...]` list) closure, this also
+    // materializes the body's free Copy-typed variables as
+    // `CaptureSpec::Clone` entries, each resolvable to its enclosing
+    // binding's `LocalId` (metel-core#1096) — `captures` itself
+    // stays empty (the AST, and every other reader of it, is
+    // unaffected); only the typed IR built below sees the
+    // materialized list.
+    let effective_captures = verify_closure_capture_list(
+        captures,
+        effective_multiplicity,
+        effective_mutation,
+        params,
+        body,
+        span,
+        ctx,
+    )?;
+    let capture_inits = construct_capture_inits(captures, *asserts_copy, ctx)?;
+    let param_types: Vec<Type> = params
+                .iter()
+                .map(|p| {
+                    p.type_ann.as_ref().map_or_else(
+                        || {
+                            // Pass 1 solved this parameter from the expected function type
+                            // or the body (metel-core#1624).
+                            ctx.resolved_facts
+                                .closure_param_type(&p.span)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    MetelError::type_error(
+                                        TypeErrorCode::T0002,
+                                        format!(
+                                            "closure parameter `{}` has no determined type; \
+                                             add an annotation or give the closure an expected function type",
+                                            p.name
+                                        ),
+                                        &p.span,
+                                    )
+                                })
+                        },
+                        |ann| {
+                            resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, &p.span)
+                        },
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+    // The return type Pass 1 solved, else the written annotation. Reconstructing a generic body at a call
+    // carries no Pass 1 facts, so an unannotated closure's return type is then read off its body
+    // (metel-core#2085): defaulting to `()` typed `let r := g();` as `()` and `r + 1` failed as I0010.
+    let known_ret = if let Some(inferred) = ctx.resolved_facts.closure_return_type(span) {
+        Some(inferred.clone())
+    } else {
+        return_type
+            .as_ref()
+            .map(|ann| resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, span))
+            .transpose()?
+    };
+    let use_multiplicity =
+        if captures
+            .iter()
+            .zip(&capture_inits)
+            .all(|(capture, init)| match capture {
+                crate::data::ast::CaptureSpec::SharedRef { .. } => true,
+                crate::data::ast::CaptureSpec::MutRef { .. } => false,
+                crate::data::ast::CaptureSpec::Init { .. } => init
+                    .as_ref()
+                    .is_some_and(|init| ctx.registry.type_is_copy(ctx.current_module, init.ty())),
+                crate::data::ast::CaptureSpec::Owned { span, .. }
+                | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx
+                    .lookup_at(span)
+                    .is_some_and(|ty| ctx.registry.type_is_copy(ctx.current_module, ty)),
+            })
+        {
+            crate::data::types::UseMultiplicity::Copy
+        } else {
+            crate::data::types::UseMultiplicity::Move
+        };
+    let mut capture_entry_types = ctx.capture_entry_types(&effective_captures);
+    for (entry, init) in capture_entry_types.iter_mut().zip(&capture_inits) {
+        if let Some(init) = init {
+            *entry = Some(init.ty().clone());
+        }
+    }
+    // Construct with the entry row state. Writes and moves in the closure
+    // affect its environment when called, so they cannot escape this pass.
+    let entry_flow = ctx.flow.clone();
+    ctx.push_scope();
+    for (capture, init) in captures.iter().zip(&capture_inits) {
+        if let (crate::data::ast::CaptureSpec::Init { name, span, .. }, Some(init)) =
+            (capture, init)
+        {
+            ctx.bind(name, span, init.ty().clone());
+        }
+    }
+    let owned_captures = captures
+        .iter()
+        .filter_map(|capture| match capture {
+            crate::data::ast::CaptureSpec::Owned { span, .. }
+            | crate::data::ast::CaptureSpec::Init { span, .. }
+            | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx.binding_id_at(span),
+            crate::data::ast::CaptureSpec::SharedRef { .. }
+            | crate::data::ast::CaptureSpec::MutRef { .. } => None,
+        })
+        .collect();
+    let called = called_captures_of(&effective_captures, ctx);
+    ctx.enter_closure(owned_captures, called);
+    for (p, ty) in params.iter().zip(param_types.iter()) {
+        ctx.bind(&p.name, &p.span, ty.clone());
+    }
+    // Without this, unmentioned type params in variant literals (e.g. the
+    // E in Result::Ok inside a ()->Result<T,E>) have no hint and fail T0002.
+    let body_expected = known_ret.as_ref();
+    // Push the closure's own return type so an explicit `return` inside its
+    // body (constructed via `construct_stmt`'s `Stmt::Return` arm) compares
+    // against the closure's declared type, not whatever enclosing function's
+    // return type happened to be in scope (declared-type coercions
+    // such as dyn erasure and singleton coercion at `return` rely on this being
+    // correct).
+    let saved_return = ctx.push_return_type(known_ret.clone());
+    let saved_loop_depth = ctx.push_loop_depth_reset();
+    let typed_body = construct_block(body, body_expected, ctx)?;
+    let ret_ty = known_ret.unwrap_or_else(|| {
+        typed_body
+            .tail
+            .as_ref()
+            .map_or_else(Type::unit, |tail| tail.ty().clone())
+    });
+    ctx.pop_loop_depth(saved_loop_depth);
+    ctx.pop_return_type(saved_return);
+    let called = ctx.exit_closure();
+    ctx.pop_scope();
+    ctx.flow = entry_flow;
+    verify_called_captures(&called, effective_multiplicity, effective_mutation, span)?;
+    let ty = Type::Fun(
+        param_types,
+        Box::new(ret_ty),
+        effective_multiplicity,
+        use_multiplicity,
+        // `once var` is `once` (closures legality-29).
+        if effective_multiplicity == crate::data::types::CallMultiplicity::Once {
+            crate::data::types::CallMutation::Reading
+        } else {
+            type_mutation
+        },
+    );
+    Ok(TypedExpr::Closure {
+        capture_ids: ctx.capture_local_ids(&effective_captures),
+        capture_entry_types,
+        capture_inits,
+        captures: effective_captures,
+        call_multiplicity: effective_multiplicity,
+        call_mutation: effective_mutation,
+        params: params.clone(),
+        param_ids: ctx.param_local_ids(params),
+        return_type: return_type.clone(),
+        body: typed_body,
+        ty,
+        span: span.clone(),
+    })
 }
 
 /// Construct an expression, building a pipeline stage's input before the stage itself.
@@ -2475,205 +2775,7 @@ fn construct_expr_inner(
                 segments.join("::")
             )))
         }
-        Expr::Closure {
-            captures,
-            call_multiplicity,
-            call_mutation,
-            asserts_copy,
-            params,
-            return_type,
-            body,
-            span,
-        } => {
-            if *asserts_copy && let Some(err) = super::closure_copy_assertion_error(captures, ctx) {
-                return Err(err);
-            }
-            let (effective_multiplicity, effective_mutation) = match expected_ty {
-                Some(Type::Fun(_, _, expected_multiplicity, _, expected_mutation)) => {
-                    (*expected_multiplicity, *expected_mutation)
-                }
-                _ if ctx.resolved_facts.closure_is_inferred_once(span) => {
-                    (crate::data::types::CallMultiplicity::Once, *call_mutation)
-                }
-                _ if ctx.resolved_facts.closure_is_inferred_var(span) => (
-                    *call_multiplicity,
-                    crate::data::types::CallMutation::Mutating,
-                ),
-                _ => (*call_multiplicity, *call_mutation),
-            };
-            // A literal that consumes its environment is `once` whatever slot it fills (legality-8): a slot
-            // that asks for less is an error naming the capture, not a silent narrowing.
-            if let Some(Type::Fun(..)) = expected_ty
-                && effective_multiplicity != crate::data::types::CallMultiplicity::Once
-                && let Some(name) = ctx.resolved_facts.closure_once_reason(span)
-            {
-                crate::pipeline::type_checking::defer_capability_diagnostic(
-                    MetelError::type_error(
-                        TypeErrorCode::T0027,
-                        super::super::closure_uses::once_required_message(name),
-                        span,
-                    ),
-                );
-            }
-            // A `[&var x]` capture writes through the capture, which is `var` evidence (legality-25). A
-            // slot that asks for less than `var` is an error naming the capture; with no slot the literal
-            // is `var` without writing it.
-            let exclusive_capture = captures
-                .iter()
-                .find(|capture| matches!(capture, crate::data::ast::CaptureSpec::MutRef { .. }));
-            if let Some(capture) = exclusive_capture
-                && let Some(Type::Fun(..)) = expected_ty
-                && effective_mutation != crate::data::types::CallMutation::Mutating
-                && effective_multiplicity != crate::data::types::CallMultiplicity::Once
-            {
-                return Err(MetelError::type_error(
-                    TypeErrorCode::T0028,
-                    "a `&var` capture makes this closure `var`, and the slot it fills asks for less: \
-                     take it by `[&var ...]` into a `var` or `once` function type, or capture by value",
-                    capture_span(capture),
-                ));
-            }
-            let type_mutation = if exclusive_capture.is_some() {
-                crate::data::types::CallMutation::Mutating
-            } else {
-                effective_mutation
-            };
-            // For an implicit (no `[...]` list) closure, this also
-            // materializes the body's free Copy-typed variables as
-            // `CaptureSpec::Clone` entries, each resolvable to its enclosing
-            // binding's `LocalId` (metel-core#1096) — `captures` itself
-            // stays empty (the AST, and every other reader of it, is
-            // unaffected); only the typed IR built below sees the
-            // materialized list.
-            let effective_captures = verify_closure_capture_list(
-                captures,
-                effective_multiplicity,
-                effective_mutation,
-                params,
-                body,
-                span,
-                ctx,
-            )?;
-            let param_types: Vec<Type> = params
-                .iter()
-                .map(|p| {
-                    p.type_ann.as_ref().map_or_else(
-                        || {
-                            // Pass 1 solved this parameter from the expected function type
-                            // or the body (metel-core#1624).
-                            ctx.resolved_facts
-                                .closure_param_type(&p.span)
-                                .cloned()
-                                .ok_or_else(|| {
-                                    MetelError::type_error(
-                                        TypeErrorCode::T0002,
-                                        format!(
-                                            "closure parameter `{}` has no determined type; \
-                                             add an annotation or give the closure an expected function type",
-                                            p.name
-                                        ),
-                                        &p.span,
-                                    )
-                                })
-                        },
-                        |ann| {
-                            resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, &p.span)
-                        },
-                    )
-                })
-                .collect::<Result<_, _>>()?;
-            // The return type Pass 1 solved, else the written annotation. Reconstructing a generic body at a call
-            // carries no Pass 1 facts, so an unannotated closure's return type is then read off its body
-            // (metel-core#2085): defaulting to `()` typed `let r := g();` as `()` and `r + 1` failed as I0010.
-            let known_ret = if let Some(inferred) = ctx.resolved_facts.closure_return_type(span) {
-                Some(inferred.clone())
-            } else {
-                return_type
-                    .as_ref()
-                    .map(|ann| resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, span))
-                    .transpose()?
-            };
-            let use_multiplicity = if captures.iter().all(|capture| match capture {
-                crate::data::ast::CaptureSpec::SharedRef { .. } => true,
-                crate::data::ast::CaptureSpec::MutRef { .. } => false,
-                crate::data::ast::CaptureSpec::Owned { span, .. }
-                | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx
-                    .lookup_at(span)
-                    .is_some_and(|ty| ctx.registry.type_is_copy(ctx.current_module, ty)),
-            }) {
-                crate::data::types::UseMultiplicity::Copy
-            } else {
-                crate::data::types::UseMultiplicity::Move
-            };
-            let capture_entry_types = ctx.capture_entry_types(&effective_captures);
-            // Construct with the entry row state. Writes and moves in the closure
-            // affect its environment when called, so they cannot escape this pass.
-            let entry_flow = ctx.flow.clone();
-            ctx.push_scope();
-            let owned_captures = captures
-                .iter()
-                .filter_map(|capture| match capture {
-                    crate::data::ast::CaptureSpec::Owned { span, .. }
-                    | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx.binding_id_at(span),
-                    crate::data::ast::CaptureSpec::SharedRef { .. }
-                    | crate::data::ast::CaptureSpec::MutRef { .. } => None,
-                })
-                .collect();
-            let called = called_captures_of(&effective_captures, ctx);
-            ctx.enter_closure(owned_captures, called);
-            for (p, ty) in params.iter().zip(param_types.iter()) {
-                ctx.bind(&p.name, &p.span, ty.clone());
-            }
-            // Without this, unmentioned type params in variant literals (e.g. the
-            // E in Result::Ok inside a ()->Result<T,E>) have no hint and fail T0002.
-            let body_expected = known_ret.as_ref();
-            // Push the closure's own return type so an explicit `return` inside its
-            // body (constructed via `construct_stmt`'s `Stmt::Return` arm) compares
-            // against the closure's declared type, not whatever enclosing function's
-            // return type happened to be in scope (declared-type coercions
-            // such as dyn erasure and singleton coercion at `return` rely on this being
-            // correct).
-            let saved_return = ctx.push_return_type(known_ret.clone());
-            let saved_loop_depth = ctx.push_loop_depth_reset();
-            let typed_body = construct_block(body, body_expected, ctx)?;
-            let ret_ty = known_ret.unwrap_or_else(|| {
-                typed_body
-                    .tail
-                    .as_ref()
-                    .map_or_else(Type::unit, |tail| tail.ty().clone())
-            });
-            ctx.pop_loop_depth(saved_loop_depth);
-            ctx.pop_return_type(saved_return);
-            let called = ctx.exit_closure();
-            ctx.pop_scope();
-            ctx.flow = entry_flow;
-            verify_called_captures(&called, effective_multiplicity, effective_mutation, span)?;
-            let ty = Type::Fun(
-                param_types,
-                Box::new(ret_ty),
-                effective_multiplicity,
-                use_multiplicity,
-                // `once var` is `once` (closures legality-29).
-                if effective_multiplicity == crate::data::types::CallMultiplicity::Once {
-                    crate::data::types::CallMutation::Reading
-                } else {
-                    type_mutation
-                },
-            );
-            Ok(TypedExpr::Closure {
-                capture_ids: ctx.capture_local_ids(&effective_captures),
-                capture_entry_types,
-                captures: effective_captures,
-                call_multiplicity: effective_multiplicity,
-                call_mutation: effective_mutation,
-                params: params.clone(),
-                param_ids: ctx.param_local_ids(params),
-                return_type: return_type.clone(),
-                body: typed_body,
-                ty,
-                span: span.clone(),
-            })
-        }
+        Expr::Closure { .. } => construct_closure_expr(expr, expected_ty, ctx),
         Expr::Match(m) => construct_match(m, expected_ty, ctx),
         Expr::PropagateError { expr, span } => construct_propagate_error(expr, span, ctx),
         Expr::Ascribe { expr, ann, span } => {

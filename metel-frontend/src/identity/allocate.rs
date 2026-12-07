@@ -1748,15 +1748,31 @@ impl Walker<'_> {
     fn walk_closure(&mut self, captures: &[CaptureSpec], params: &[Param], body: &Block) {
         // Captures name bindings in the *enclosing* scope: record them as uses
         // before descending into the closure body.
+        // An initializer (RFC-0273) is an expression of the enclosing scope too, and every one is resolved before
+        // any name the list introduces is bound.
         for cap in captures {
-            let (name, span) = capture_name(cap);
-            self.record_use(name, span);
+            if let CaptureSpec::Init { value, .. } = cap {
+                self.walk_expr(value);
+            } else {
+                let (name, span) = capture_name(cap);
+                self.record_use(name, span);
+            }
         }
         let n = self.closure_counter.last().copied().unwrap_or(0);
         if let Some(c) = self.closure_counter.last_mut() {
             *c += 1;
         }
         self.enter(LexicalSeg::Closure(n));
+        for cap in captures {
+            if let CaptureSpec::Init { name, span, .. } = cap {
+                self.bind(
+                    name,
+                    span,
+                    DefinitionKind::CaptureInit,
+                    LexicalSeg::CaptureInit(name.clone()),
+                );
+            }
+        }
         for (i, p) in params.iter().enumerate() {
             self.bind(
                 &p.name,
@@ -1900,6 +1916,7 @@ fn capture_name(cap: &CaptureSpec) -> (&str, &Span) {
         CaptureSpec::Owned { name, span }
         | CaptureSpec::SharedRef { name, span }
         | CaptureSpec::MutRef { name, span }
+        | CaptureSpec::Init { name, span, .. }
         | CaptureSpec::Clone { name, span } => (name, span),
     }
 }

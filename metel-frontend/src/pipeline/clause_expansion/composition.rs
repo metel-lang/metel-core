@@ -9,14 +9,22 @@
 //! (captured by value) and finding the first operand's parameter count both need it, and before identity
 //! allocation, so the closure's parameters become bindings like any written ones.
 //!
-//! Implemented: every operand is a name, and the first is a function declared in a module. Any other operand
-//! is rejected with an error that says so (metel-core#2346): the operand would have to be evaluated once when
-//! the chain is built, which a closure cannot express until capture initializers exist (RFC-0273).
+//! Each operand is lowered by what it is (RFC-0273 section 4): a function declared in a module is called by name,
+//! a local is captured by value (`[a]`), and anything else, a call, a closure literal or a module-level `let` or
+//! `var`, becomes a capture initializer `[compose$opN = operand]`, evaluated once when the chain is built.
+//!
+//! The parameter count of the first operand has to be known from syntax, because it is needed before types are: a
+//! function declared in a module, a closure literal, an operand ascribed a function type (`(a: fun(i64): i64)`), or a
+//! local whose declaration shows it: a parameter or `let` written with a function type, a `let` of a closure literal,
+//! a function or another such local, or an earlier chain. Another first operand, a local whose type is only inferred
+//! or a call, is rejected with an error that says how to give it one (metel-core#2401).
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use crate::data::ast::{
-    AssignTarget, Block, COMPOSE_MARKER, CaptureSpec, Decl, Expr, ForInit, Param, Span, Stmt,
+    AssignTarget, Block, COMPOSE_MARKER, CaptureSpec, Decl, Expr, ForInit, Param, Pattern, Span,
+    Stmt, TypeExpr,
 };
 use crate::data::error::{MetelError, ParseErrorCode};
 use crate::data::types::{CallMultiplicity, CallMutation};
@@ -30,22 +38,43 @@ use crate::pipeline::parsing::module_loader::ModuleGraph;
 /// `P0001` at an operand this implementation cannot lower yet.
 pub(super) fn lower(graph: &mut ModuleGraph, names: &ResolvedNames) -> Result<(), MetelError> {
     let mut arities = HashMap::new();
+    let mut values = HashSet::new();
     for module in &graph.modules {
         for decl in &module.program.decls {
-            if let Decl::Fun(fun) = decl
-                && let Some(id) = names.symbols.get(&(
+            let symbol = |name: &str| {
+                names.symbols.get(&(
                     module.module_path.clone(),
                     Namespace::Value,
-                    fun.name.clone(),
+                    name.to_string(),
                 ))
-            {
-                arities.insert(*id, fun.params.len());
+            };
+            match decl {
+                Decl::Fun(fun) => {
+                    if let Some(id) = symbol(&fun.name) {
+                        arities.insert(*id, fun.params.len());
+                    }
+                }
+                // A module-level value is read when the chain is built, not by name when it is called.
+                Decl::Let(binding) => {
+                    values.extend(symbol(&binding.name).copied());
+                    // A module-level `let` of a closure literal, or written with a function type, has its count.
+                    if let (Some(id), Some(count)) = (
+                        symbol(&binding.name),
+                        written_arity(binding.type_ann.as_ref(), Some(&binding.value)),
+                    ) {
+                        arities.insert(*id, count);
+                    }
+                }
+                Decl::Mut(binding) => values.extend(symbol(&binding.name).copied()),
+                _ => {}
             }
         }
     }
     let walk = Lowering {
         names,
         arities: &arities,
+        values: &values,
+        scopes: RefCell::new(vec![HashMap::new()]),
     };
     for module in &mut graph.modules {
         for decl in &mut module.program.decls {
@@ -58,6 +87,55 @@ pub(super) fn lower(graph: &mut ModuleGraph, names: &ResolvedNames) -> Result<()
 struct Lowering<'a> {
     names: &'a ResolvedNames,
     arities: &'a HashMap<SymbolId, usize>,
+    /// The module-level `let` and `var` bindings.
+    values: &'a HashSet<SymbolId>,
+    /// The locals in scope, innermost last, each with the parameter count its declaration shows, if it shows one. A
+    /// name bound without a count still has an entry, so it hides a count from an outer binding of the same name.
+    scopes: RefCell<Vec<HashMap<String, Option<usize>>>>,
+}
+
+/// The parameter count a declaration shows: a written function type, else a closure literal.
+fn written_arity(annotation: Option<&TypeExpr>, value: Option<&Expr>) -> Option<usize> {
+    if let Some(TypeExpr::Fun { params, .. }) = annotation {
+        return Some(params.len());
+    }
+    match value {
+        Some(Expr::Closure { params, .. }) => Some(params.len()),
+        Some(Expr::Ascribe {
+            ann: TypeExpr::Fun { params, .. },
+            ..
+        }) => Some(params.len()),
+        _ => None,
+    }
+}
+
+/// The names a pattern binds.
+fn pattern_names(pattern: &Pattern, out: &mut Vec<String>) {
+    match pattern {
+        Pattern::Binding(name, _) => out.push(name.clone()),
+        Pattern::EnumVariant { fields, .. } | Pattern::Struct { fields, .. } => {
+            out.extend(fields.iter().cloned());
+        }
+        Pattern::Record {
+            fields,
+            nested,
+            rest_binding,
+            ..
+        } => {
+            out.extend(fields.iter().cloned());
+            for (_, inner) in nested {
+                pattern_names(inner, out);
+            }
+            out.extend(rest_binding.iter().map(|(name, _)| name.clone()));
+        }
+        Pattern::Array { elems, rest, .. } => {
+            for element in elems {
+                pattern_names(element, out);
+            }
+            out.extend(rest.iter().map(|(name, _)| name.clone()));
+        }
+        Pattern::Wildcard(_) | Pattern::Literal(..) => {}
+    }
 }
 
 /// A span for a node the chain adds, distinct from every written node and from the other added ones: spans key
@@ -73,38 +151,126 @@ const CALL: usize = 1;
 const PROPAGATE: usize = 2;
 const CAPTURE: usize = 3;
 const BLOCK: usize = 4;
+const HELD_USE: usize = 5;
 const PARAM: usize = 10;
 const PARAM_USE: usize = 1000;
 
 impl Lowering<'_> {
+    fn push(&self) {
+        self.scopes.borrow_mut().push(HashMap::new());
+    }
+
+    fn pop(&self) {
+        self.scopes.borrow_mut().pop();
+    }
+
+    fn bind(&self, name: &str, arity: Option<usize>) {
+        if let Some(scope) = self.scopes.borrow_mut().last_mut() {
+            scope.insert(name.to_string(), arity);
+        }
+    }
+
+    fn bind_pattern(&self, pattern: &Pattern) {
+        let mut names = Vec::new();
+        pattern_names(pattern, &mut names);
+        for name in names {
+            self.bind(&name, None);
+        }
+    }
+
+    fn bind_params(&self, params: &[Param]) {
+        for param in params {
+            self.bind(&param.name, written_arity(param.type_ann.as_ref(), None));
+        }
+    }
+
+    /// The parameter count of the local `name` in scope, if its declaration shows one.
+    fn local_arity(&self, name: &str) -> Option<usize> {
+        self.scopes
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name))
+            .copied()
+            .flatten()
+    }
+
+    /// The parameter count a `let` of `value` shows, once `value` has been lowered.
+    fn value_arity(&self, annotation: Option<&TypeExpr>, value: &Expr) -> Option<usize> {
+        if let Some(count) = written_arity(annotation, Some(value)) {
+            return Some(count);
+        }
+        let Expr::Ident(name, span) = value else {
+            return None;
+        };
+        match self.names.references.get(span) {
+            Some(symbol) => self.arities.get(symbol).copied(),
+            None => self.local_arity(name),
+        }
+    }
+
+    /// A function body: its parameters are in scope, then the block.
+    fn function_body(&self, params: &[Param], body: &mut Block) -> Result<(), MetelError> {
+        self.push();
+        self.bind_params(params);
+        let result = self.block(body);
+        self.pop();
+        result
+    }
+
     fn decl(&self, decl: &mut Decl) -> Result<(), MetelError> {
         match decl {
-            Decl::Fun(fun) => self.block(&mut fun.body),
+            Decl::Fun(fun) => self.function_body(&fun.params, &mut fun.body),
             Decl::Impl(implementation) => {
                 for method in &mut implementation.methods {
-                    self.block(&mut method.body)?;
+                    self.function_body(&method.params, &mut method.body)?;
                 }
                 Ok(())
             }
             Decl::Aspect(aspect) => {
-                for body in aspect
-                    .methods
-                    .iter_mut()
-                    .filter_map(|m| m.default_body.as_mut())
-                {
-                    self.block(body)?;
+                for method in &mut aspect.methods {
+                    if let Some(body) = method.default_body.as_mut() {
+                        self.function_body(&method.params, body)?;
+                    }
                 }
                 Ok(())
             }
-            Decl::Let(binding) => self.expr(&mut binding.value),
-            Decl::LetPattern(binding) => self.expr(&mut binding.value),
-            Decl::Mut(binding) => self.expr(&mut binding.value),
+            Decl::Let(binding) => {
+                self.expr(&mut binding.value)?;
+                let arity = self.value_arity(binding.type_ann.as_ref(), &binding.value);
+                self.bind(&binding.name, arity);
+                Ok(())
+            }
+            Decl::LetPattern(binding) => {
+                self.expr(&mut binding.value)?;
+                self.bind_pattern(&binding.pattern);
+                Ok(())
+            }
+            Decl::Mut(binding) => {
+                self.expr(&mut binding.value)?;
+                let arity = self.value_arity(binding.type_ann.as_ref(), &binding.value);
+                self.bind(&binding.name, arity);
+                Ok(())
+            }
             Decl::Stmt(stmt) => self.stmt(stmt),
             Decl::Struct(_) | Decl::Enum(_) | Decl::TypeAlias(_) => Ok(()),
         }
     }
 
     fn block(&self, block: &mut Block) -> Result<(), MetelError> {
+        self.push();
+        // A function declared in a block is in scope throughout it (RFC-0195).
+        for decl in &block.stmts {
+            if let Decl::Fun(fun) = decl {
+                self.bind(&fun.name, Some(fun.params.len()));
+            }
+        }
+        let result = self.block_items(block);
+        self.pop();
+        result
+    }
+
+    fn block_items(&self, block: &mut Block) -> Result<(), MetelError> {
         for decl in &mut block.stmts {
             self.decl(decl)?;
         }
@@ -122,25 +288,42 @@ impl Lowering<'_> {
                 self.block(&mut loop_stmt.body)
             }
             Stmt::For(loop_stmt) => {
-                match &mut loop_stmt.init {
-                    Some(ForInit::Let(binding)) => self.expr(&mut binding.value)?,
-                    Some(ForInit::Mut(binding)) => self.expr(&mut binding.value)?,
-                    Some(ForInit::Expr(expr)) => self.expr(expr)?,
-                    None => {}
-                }
-                if let Some(condition) = &mut loop_stmt.condition {
-                    self.expr(condition)?;
-                }
-                if let Some(step) = &mut loop_stmt.step {
-                    self.expr(step)?;
-                }
-                self.block(&mut loop_stmt.body)
+                self.push();
+                let result = self.for_loop(loop_stmt);
+                self.pop();
+                result
             }
             Stmt::ForIn(loop_stmt) => {
                 self.expr(&mut loop_stmt.iterable)?;
-                self.block(&mut loop_stmt.body)
+                self.push();
+                self.bind(&loop_stmt.binding, None);
+                let result = self.block(&mut loop_stmt.body);
+                self.pop();
+                result
             }
         }
+    }
+
+    fn for_loop(&self, loop_stmt: &mut crate::data::ast::ForStmt) -> Result<(), MetelError> {
+        match &mut loop_stmt.init {
+            Some(ForInit::Let(binding)) => {
+                self.expr(&mut binding.value)?;
+                self.bind(&binding.name, None);
+            }
+            Some(ForInit::Mut(binding)) => {
+                self.expr(&mut binding.value)?;
+                self.bind(&binding.name, None);
+            }
+            Some(ForInit::Expr(expr)) => self.expr(expr)?,
+            None => {}
+        }
+        if let Some(condition) = &mut loop_stmt.condition {
+            self.expr(condition)?;
+        }
+        if let Some(step) = &mut loop_stmt.step {
+            self.expr(step)?;
+        }
+        self.block(&mut loop_stmt.body)
     }
 
     fn exprs<'e>(
@@ -222,8 +405,13 @@ impl Lowering<'_> {
             Expr::Match(matched) => {
                 self.expr(&mut matched.scrutinee)?;
                 for arm in &mut matched.arms {
-                    self.exprs(arm.guard.iter_mut())?;
-                    self.block(&mut arm.body)?;
+                    self.push();
+                    self.bind_pattern(&arm.pattern);
+                    let result = self
+                        .exprs(arm.guard.iter_mut())
+                        .and_then(|()| self.block(&mut arm.body));
+                    self.pop();
+                    result?;
                 }
             }
             Expr::If {
@@ -238,38 +426,51 @@ impl Lowering<'_> {
                     self.block(branch)?;
                 }
             }
-            Expr::Loop { body, .. } | Expr::Closure { body, .. } => self.block(body)?,
+            Expr::Loop { body, .. } => self.block(body)?,
+            Expr::Closure { params, body, .. } => self.function_body(params, body)?,
             Expr::Return(returned) => self.exprs(returned.value.as_deref_mut())?,
             Expr::Break(broken) => self.exprs(broken.value.as_deref_mut())?,
         }
         Ok(())
     }
 
-    /// The closure a chain means. `operands` are the chain's operands in order; one that ends in `?` is a
+    /// One operand of a chain: what it is and how it reaches the closure. One that ends in `?` is a
     /// [`Expr::NamedArg`] named `?`.
+    fn stage(&self, index: usize, operand: Expr) -> Result<Stage, MetelError> {
+        let (propagates, mut operand) = match operand {
+            Expr::NamedArg { name, value, .. } if name == "?" => (true, *value),
+            other => (false, other),
+        };
+        // The operands of a chain may themselves hold chains: `(a >-> b) >-> c`.
+        self.expr(&mut operand)?;
+        let how = match &operand {
+            Expr::Ident(_, operand_span) => match self.names.references.get(operand_span) {
+                None => Operand::Local,
+                Some(symbol) if self.values.contains(symbol) => Operand::Evaluated,
+                Some(_) => Operand::ByName,
+            },
+            _ => Operand::Evaluated,
+        };
+        let name = match &operand {
+            Expr::Ident(name, _) => name.clone(),
+            _ => format!("operand {}", index + 1),
+        };
+        Ok(Stage {
+            name,
+            how,
+            index,
+            propagates,
+            operand,
+        })
+    }
+
+    /// The closure a chain means. `operands` are the chain's operands in order.
     fn chain(&self, operands: Vec<Expr>, span: &Span) -> Result<Expr, MetelError> {
-        let mut stages = Vec::with_capacity(operands.len());
-        for operand in operands {
-            let (propagates, operand) = match operand {
-                Expr::NamedArg { name, value, .. } if name == "?" => (true, *value),
-                other => (false, other),
-            };
-            // The operands of a chain may themselves hold chains: `(a >-> b) >-> c`.
-            let mut operand = operand;
-            self.expr(&mut operand)?;
-            let Expr::Ident(name, operand_span) = &operand else {
-                return Err(unsupported(
-                    operand.span(),
-                    "this operand is not a name: bind it to a name first, as in `let step := make();`",
-                ));
-            };
-            stages.push(Stage {
-                local: !self.names.references.contains_key(operand_span),
-                name: name.clone(),
-                propagates,
-                operand,
-            });
-        }
+        let stages = operands
+            .into_iter()
+            .enumerate()
+            .map(|(index, operand)| self.stage(index, operand))
+            .collect::<Result<Vec<_>, _>>()?;
         let arity = self.first_arity(&stages[0])?;
 
         let params = (0..arity)
@@ -286,12 +487,35 @@ impl Lowering<'_> {
         let mut body: Option<Expr> = None;
         for stage in stages {
             let operand_span = stage.operand.span().clone();
-            if stage.local && !captures.iter().any(|c| capture_name(c) == stage.name) {
-                captures.push(CaptureSpec::Owned {
-                    name: stage.name.clone(),
-                    span: added(&operand_span, CAPTURE),
-                });
-            }
+            // A local used a second time is read again where the chain is built, so a value that is not `Copy`
+            // is the ordinary use-after-move (RFC-0258 section 1) instead of one capture called twice.
+            let how = if matches!(stage.how, Operand::Local)
+                && captures.iter().any(|c| capture_name(c) == stage.name)
+            {
+                Operand::Evaluated
+            } else {
+                stage.how
+            };
+            let callee = match how {
+                Operand::Local => {
+                    captures.push(CaptureSpec::Owned {
+                        name: stage.name.clone(),
+                        span: added(&operand_span, CAPTURE),
+                    });
+                    stage.operand
+                }
+                Operand::ByName => stage.operand,
+                Operand::Evaluated => {
+                    // Evaluated once, when the chain is built, and called by the name no program can write.
+                    let held = operand_name(stage.index);
+                    captures.push(CaptureSpec::Init {
+                        name: held.clone(),
+                        value: Box::new(stage.operand),
+                        span: added(&operand_span, CAPTURE),
+                    });
+                    Expr::Ident(held, added(&operand_span, HELD_USE))
+                }
+            };
             let arguments = match body.take() {
                 None => (0..arity)
                     .map(|index| Expr::Ident(parameter_name(index), added(span, PARAM_USE + index)))
@@ -299,7 +523,7 @@ impl Lowering<'_> {
                 Some(previous) => vec![previous],
             };
             let call = Expr::Call {
-                callee: Box::new(stage.operand),
+                callee: Box::new(callee),
                 input_first: false,
                 type_args: Vec::new(),
                 args: arguments,
@@ -332,34 +556,61 @@ impl Lowering<'_> {
         })
     }
 
-    /// The parameter count of the chain's first operand: a function declared in a module.
+    /// The parameter count of the chain's first operand, from syntax: a function declared in a module, a closure
+    /// literal, an ascription of a function type, or a local whose declaration shows one.
     fn first_arity(&self, first: &Stage) -> Result<usize, MetelError> {
         let span = first.operand.span();
-        self.names
-            .references
-            .get(span)
-            .and_then(|symbol| self.arities.get(symbol))
-            .copied()
-            .ok_or_else(|| {
-                unsupported(
-                    span,
-                    &format!(
-                        "the first operand `{}` is not a function declared in a module, so its parameter \
-                         count is not known here",
-                        first.name
-                    ),
-                )
-            })
+        let known = match &first.operand {
+            Expr::Closure { params, .. } => Some(params.len()),
+            Expr::Ascribe {
+                ann: TypeExpr::Fun { params, .. },
+                ..
+            } => Some(params.len()),
+            Expr::Ident(name, operand_span) => match self.names.references.get(operand_span) {
+                Some(symbol) => self.arities.get(symbol).copied(),
+                None => self.local_arity(name),
+            },
+            _ => None,
+        };
+        known.ok_or_else(|| {
+            let operand = match &first.operand {
+                Expr::Ident(name, _) => format!("the first operand `{name}`"),
+                _ => "this first operand".to_string(),
+            };
+            unsupported(
+                span,
+                &format!(
+                    "the parameter count of {operand} is not known from its declaration. Write a function type on \
+                     it (`f: fun(i64): i64`), or ascribe the operand, as in `(f: fun(i64, i64): i64) >-> g`"
+                ),
+            )
+        })
     }
+}
+
+/// How an operand reaches the closure the chain becomes.
+#[derive(Clone, Copy)]
+enum Operand {
+    /// A local binding, captured by value.
+    Local,
+    /// A function resolved by name, never captured.
+    ByName,
+    /// Anything else: evaluated once when the chain is built, as a capture initializer.
+    Evaluated,
 }
 
 struct Stage {
     name: String,
-    /// A local binding, captured by value, as opposed to a function resolved by name.
-    local: bool,
+    how: Operand,
+    /// The operand's place in the chain.
+    index: usize,
     /// The operand ended in an unparenthesized `?`.
     propagates: bool,
     operand: Expr,
+}
+
+fn operand_name(index: usize) -> String {
+    format!("compose$op{index}")
 }
 
 fn parameter_name(index: usize) -> String {
@@ -371,6 +622,7 @@ fn capture_name(capture: &CaptureSpec) -> &str {
         CaptureSpec::Owned { name, .. }
         | CaptureSpec::SharedRef { name, .. }
         | CaptureSpec::MutRef { name, .. }
+        | CaptureSpec::Init { name, .. }
         | CaptureSpec::Clone { name, .. } => name,
     }
 }
@@ -378,7 +630,7 @@ fn capture_name(capture: &CaptureSpec) -> &str {
 fn unsupported(span: &Span, reason: &str) -> MetelError {
     MetelError::parse(
         ParseErrorCode::P0001,
-        format!("`>->` does not support this operand yet (metel-core#2346): {reason}"),
+        format!("`>->` does not support this operand yet (metel-core#2401): {reason}"),
         span,
     )
 }

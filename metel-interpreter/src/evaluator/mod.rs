@@ -2022,6 +2022,57 @@ impl Signal {
     }
 }
 
+/// RFC-0273: builds the environment of a closure that has capture initializers. Each item takes effect in the order
+/// written: a bare capture takes its value at its own position, and an initializer is evaluated in the enclosing
+/// environment, once, before the closure exists.
+fn capture_closure_in_order(
+    env: &mut Environment,
+    captures: &[CaptureSpec],
+    capture_ids: &[Option<LocalId>],
+    inits: &[Option<TypedExpr>],
+    runtime: &RuntimeRegistry,
+) -> Result<ControlFlow<Signal, Environment>, MetelError> {
+    let mut closure_environment = Environment::new();
+    closure_environment
+        .pending_funs
+        .clone_from(&env.pending_funs);
+    closure_environment.type_ctx.clone_from(&env.type_ctx);
+    for (i, capture) in captures.iter().enumerate() {
+        let id = capture_ids.get(i).copied().flatten();
+        match capture {
+            CaptureSpec::Init { .. } => {
+                let Some(Some(init)) = inits.get(i) else {
+                    return Err(MetelError::internal("capture initializer was not retained"));
+                };
+                match eval_to_value(init, env, runtime)? {
+                    ControlFlow::Continue(value) => closure_environment.define_binding(id, value),
+                    ControlFlow::Break(signal) => return Ok(ControlFlow::Break(signal)),
+                }
+            }
+            CaptureSpec::Owned { name, .. } | CaptureSpec::Clone { name, .. } => {
+                let value = id.and_then(|id| env.get_local(id)).ok_or_else(|| {
+                    MetelError::internal_with_code(
+                        InternalErrorCode::I0003,
+                        format!("undefined variable `{name}`"),
+                    )
+                })?;
+                closure_environment.define_binding(id, value);
+            }
+            CaptureSpec::SharedRef { name, .. } | CaptureSpec::MutRef { name, .. } => {
+                let cell = id.and_then(|id| env.get_local_rc(id)).ok_or_else(|| {
+                    MetelError::internal_with_code(
+                        InternalErrorCode::I0003,
+                        format!("undefined variable `{name}`"),
+                    )
+                })?;
+                closure_environment.define_binding_rc(id, cell);
+            }
+        }
+    }
+    closure_environment.install_local_funs_from(env);
+    Ok(ControlFlow::Continue(closure_environment))
+}
+
 fn eval_to_value(
     expr: &TypedExpr,
     env: &mut Environment,
@@ -2276,7 +2327,9 @@ impl Environment {
                 // cell straight from this capture's own LocalId in `self` --
                 // a capture materialized for an implicit (no `[...]` list)
                 // closure has no other source to read back.
-                CaptureSpec::Owned { .. } | CaptureSpec::Clone { .. } => {
+                CaptureSpec::Owned { .. }
+                | CaptureSpec::Init { .. }
+                | CaptureSpec::Clone { .. } => {
                     if let Some(value) = self.get_local(id) {
                         copied
                             .frame
@@ -2320,7 +2373,9 @@ impl Environment {
             // an id with no frame entry, is the undefined-variable error.
             let id = capture_ids.get(i).copied().flatten();
             match capture {
-                CaptureSpec::Owned { name, .. } | CaptureSpec::Clone { name, .. } => {
+                CaptureSpec::Owned { name, .. }
+                | CaptureSpec::Init { name, .. }
+                | CaptureSpec::Clone { name, .. } => {
                     let value = id.and_then(|id| self.get_local(id)).ok_or_else(|| {
                         MetelError::internal_with_code(
                             InternalErrorCode::I0003,
@@ -4980,6 +5035,7 @@ pub fn eval_expr(
         TypedExpr::Closure {
             captures,
             capture_ids,
+            capture_inits,
             call_mutation,
             params,
             param_ids,
@@ -4988,7 +5044,17 @@ pub fn eval_expr(
             span,
             ..
         } => {
-            let captured = env.capture_closure(captures, capture_ids, span)?;
+            let captured = if capture_inits.iter().any(Option::is_some) {
+                // RFC-0273: the items take effect in the written order, and an initializer that leaves the
+                // enclosing code (`?`, `return`, `break`) creates no closure.
+                match capture_closure_in_order(env, captures, capture_ids, capture_inits, runtime)?
+                {
+                    ControlFlow::Continue(captured) => captured,
+                    ControlFlow::Break(signal) => return Ok(signal),
+                }
+            } else {
+                env.capture_closure(captures, capture_ids, span)?
+            };
             Ok(Signal::Value(Value::Callable(RuntimeCallable::Closure(
                 Rc::new(ClosureValue {
                     name: None,
@@ -5016,6 +5082,7 @@ pub fn eval_expr(
             captures,
             capture_ids,
             capture_types,
+            capture_inits,
             call_mutation,
             params,
             param_ids,
@@ -5023,7 +5090,15 @@ pub fn eval_expr(
             span,
             ..
         } => {
-            let captured = env.capture_closure(captures, capture_ids, span)?;
+            let captured = if capture_inits.iter().any(Option::is_some) {
+                match capture_closure_in_order(env, captures, capture_ids, capture_inits, runtime)?
+                {
+                    ControlFlow::Continue(captured) => captured,
+                    ControlFlow::Break(signal) => return Ok(signal),
+                }
+            } else {
+                env.capture_closure(captures, capture_ids, span)?
+            };
             Ok(Signal::Value(Value::Callable(RuntimeCallable::Closure(
                 Rc::new(ClosureValue {
                     name: name.clone(),

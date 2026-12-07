@@ -1,0 +1,10 @@
+// RFC-0273 legality-34: an initializer written in a closure's body uses what it reads there, so the enclosing closure has
+// to list it.
+fun main() {
+    let other := 5;
+    let keep := 1;
+    let f := [keep] || -> i64 { // ERROR[T0026]
+        let g := [b = other] || -> i64 { b };
+        keep + g()
+    };
+}

@@ -1,0 +1,2 @@
+[options]
+spec = ["spec.functions.closures.dynamics-15"]
