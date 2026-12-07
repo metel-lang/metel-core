@@ -606,7 +606,7 @@ pub(super) fn construct_expr(
 
 /// A closure literal (closures legality-1 to -36, RFC-0273). Out of line: it is the largest arm of `construct_expr`, and
 /// expressions nest through it, so keeping it in that function's own frame made every level of nesting cost more stack.
-// One literal, one capability and capture analysis; splitting it would scatter that single flow.
+// clippy-allow: one literal, one capability and capture analysis; splitting it would scatter that single flow.
 #[allow(clippy::too_many_lines)]
 #[inline(never)]
 fn construct_closure_expr(

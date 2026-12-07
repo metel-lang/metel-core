@@ -381,7 +381,7 @@ fn elaborate_closure(
     elaborate_block(body, cx);
 }
 
-// One arm per expression form; splitting it would scatter a single dispatch table.
+// clippy-allow: one arm per expression form; splitting it would scatter a single dispatch table.
 #[allow(clippy::too_many_lines)]
 fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
     match expr {
