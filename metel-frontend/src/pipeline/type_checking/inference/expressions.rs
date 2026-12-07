@@ -2855,6 +2855,21 @@ fn infer_expr_inner(
                     crate::data::ast::CaptureSpec::SharedRef { name, span }
                     | crate::data::ast::CaptureSpec::MutRef { name, span } => (name, span, false),
                 };
+                // Legality-7: only a local binding is a capture item. A module-level function or value is
+                // resolved by name and needs none, and a name that is nothing is undefined.
+                if !ctx.is_bound_in_function_scope(name) {
+                    let (code, message) = if ctx.lookup(name).is_some() {
+                        (
+                            TypeErrorCode::T0026,
+                            format!(
+                                "`{name}` is declared at module level, not a local binding: it needs no capture, so remove it from the capture list"
+                            ),
+                        )
+                    } else {
+                        (TypeErrorCode::T0003, format!("undefined variable `{name}`"))
+                    };
+                    return Err(MetelError::type_error(code, message, span));
+                }
                 if let Some(ty) = ctx.narrowed_infertype(name).or_else(|| ctx.lookup(name)) {
                     ctx.record_definition_capture_type(span.clone(), ty.clone());
                     if owned {

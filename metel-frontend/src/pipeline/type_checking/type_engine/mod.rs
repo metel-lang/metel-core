@@ -9928,6 +9928,16 @@ impl InferContext {
             .map(|(ty, _)| ty.clone())
     }
 
+    /// Whether `name` is bound in a scope of a function body, not at module level: the root scope holds
+    /// the module's own functions and values, which are resolved by name and are never captured
+    /// (closures legality-7).
+    pub(crate) fn is_bound_in_function_scope(&self, name: &str) -> bool {
+        self.mono_env
+            .iter()
+            .skip(1)
+            .any(|scope| scope.contains_key(name))
+    }
+
     /// RFC-0137 slice 2 (metel-core#858): the flow-sensitive moved-field tracker
     /// for the body being inferred. Driven by `typechecker/inference/narrowing.rs`.
     pub(crate) fn flow_mut(&mut self) -> &mut crate::ownership::flow_state::FlowState {

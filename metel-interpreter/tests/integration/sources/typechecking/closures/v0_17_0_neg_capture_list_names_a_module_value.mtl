@@ -1,0 +1,7 @@
+// A module-level value is not a local either: it needs no capture and is not listed.
+let n := 5;
+
+fun main() {
+    let f := [n] |p: i64| { p + n };
+    assert(f(1) == 6);
+}
