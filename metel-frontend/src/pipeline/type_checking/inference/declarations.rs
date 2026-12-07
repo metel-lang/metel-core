@@ -48,6 +48,9 @@ pub(super) fn infer_decl(
             if ld.type_ann.is_none() {
                 defer_closure_checks(&ld.value, ctx);
             }
+            if let Expr::Closure { span, .. } = &ld.value {
+                ctx.record_let_literal(ld.span.clone(), ld.name.clone(), span.clone());
+            }
             // RFC-0137 slice 2: a `let n := h.name;` initializer partially moves a
             // struct field, narrowing `h` for the rest of the block.
             ctx.note_consumed_infer(&ld.value);

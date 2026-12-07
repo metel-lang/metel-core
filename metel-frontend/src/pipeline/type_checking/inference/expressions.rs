@@ -1007,7 +1007,7 @@ fn infer_expr_inner(
                     )?;
                     ctx.add_expected_constraint(arg_ty.clone(), param_ty.clone(), span.clone());
                 }
-                note_closure_arguments(args, &params, ctx);
+                note_closure_arguments(args, &params, span, ctx);
                 return Ok(*ret);
             }
 
@@ -1108,7 +1108,7 @@ fn infer_expr_inner(
                 for (arg_ty, param) in arg_tys.iter().zip(params.iter()) {
                     ctx.add_expected_constraint(arg_ty.clone(), param.clone(), span.clone());
                 }
-                note_closure_arguments(args, params, ctx);
+                note_closure_arguments(args, params, span, ctx);
                 return Ok(*ret.clone());
             }
             let ret_var = ctx.fresh_var();
@@ -1544,7 +1544,7 @@ fn infer_expr_inner(
                     for (arg_ty, param) in arg_tys.iter().zip(params.iter().skip(1)) {
                         ctx.add_expected_constraint(arg_ty.clone(), param.clone(), span.clone());
                     }
-                    note_closure_arguments(args, params.get(1..).unwrap_or_default(), ctx);
+                    note_closure_arguments(args, params.get(1..).unwrap_or_default(), span, ctx);
                     if let Some(receiver) = ctx.get_array_method_receiver_kind(method).cloned() {
                         ctx.record_definition_method_fact(
                             span.clone(),
@@ -1961,7 +1961,12 @@ fn infer_expr_inner(
                     );
                 }
                 if let InferType::Fun(method_params, ..) = &method_ty {
-                    note_closure_arguments(args, method_params.get(1..).unwrap_or_default(), ctx);
+                    note_closure_arguments(
+                        args,
+                        method_params.get(1..).unwrap_or_default(),
+                        span,
+                        ctx,
+                    );
                 }
                 // Each argument is judged against its parameter with the coercing expected-type
                 // constraint, as for a function call and an array method, so an unqualified closure
@@ -2878,6 +2883,7 @@ fn infer_expr_inner(
             // Calling a `var` function that the literal holds by value is `var` evidence (legality-30); through
             // a shared reference it is a write through it, and through `[&var f]` it is the capture's own.
             let mut calls_held_var = false;
+            let mut var_reason: Option<String> = None;
             for name in ctx.closure_capture_call_mutates(span) {
                 match captures
                     .iter()
@@ -2887,11 +2893,23 @@ fn infer_expr_inner(
                         ctx.note_capture_write_for(span, &name);
                     }
                     Some(crate::data::ast::CaptureSpec::MutRef { .. }) => {}
-                    _ => calls_held_var = true,
+                    _ => {
+                        calls_held_var = true;
+                        var_reason.get_or_insert(name);
+                    }
                 }
             }
             if calls_held_var && *call_mutation != crate::data::types::CallMutation::Mutating {
                 ctx.record_closure_inferred_var(span.clone());
+            }
+            if let Some(name) = var_reason.or_else(|| {
+                captures.iter().find_map(|capture| match capture {
+                    crate::data::ast::CaptureSpec::MutRef { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+            }) && *call_mutation != crate::data::types::CallMutation::Mutating
+            {
+                ctx.record_closure_capability_reason(span.clone(), name, false);
             }
             if let Some(violation) =
                 closure_capture_write_violation(captures, params, body, *call_mutation, span, ctx)
@@ -2926,6 +2944,7 @@ fn infer_expr_inner(
                     {
                         call_multiplicity = crate::data::types::CallMultiplicity::Once;
                         ctx.record_closure_inferred_once(span.clone());
+                        ctx.record_closure_capability_reason(span.clone(), name, true);
                     } else {
                         ctx.record_closure_once_obligation(span.clone(), name, ty);
                     }
@@ -3752,11 +3771,19 @@ fn bare_argument_parameter(
     ctx: &InferContext,
 ) -> Option<InferType> {
     let call = slot.call.as_ref()?;
-    let Some(InferType::Fun(params, ..)) = ctx.definition_call_types().get(call).cloned() else {
+    let (callee, index) = if slot.method {
+        (
+            ctx.definition_method_facts().get(call)?.contract.clone(),
+            slot.index + 1,
+        )
+    } else {
+        (ctx.definition_call_types().get(call).cloned()?, slot.index)
+    };
+    let InferType::Fun(params, ..) = callee else {
         return None;
     };
     // The parameter as the callee declares it, and not as the argument filled it in.
-    params.get(slot.index).cloned()
+    params.get(index).cloned()
 }
 
 /// The type of what `used` takes, unless it is reached through a reference, which makes it not the
@@ -3949,9 +3976,17 @@ fn callee_chain_reaches_shared_reference(
 /// A closure literal passed as a call argument is checked against the parameter type, which may be
 /// a function type that gives it `once` or `var` (legality-18). Note that type for each such
 /// argument and queue the closure's checks, to be judged once the type is solved (metel-core#1684).
-fn note_closure_arguments(args: &[Expr], params: &[InferType], ctx: &mut InferContext) {
+fn note_closure_arguments(
+    args: &[Expr],
+    params: &[InferType],
+    call: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+) {
     for (arg, param) in args.iter().zip(params) {
         note_closure_argument(arg, param, ctx);
+        if let Expr::Ident(_, site) | Expr::Closure { span: site, .. } = arg {
+            ctx.record_call_ident_argument(call.clone(), site.clone());
+        }
     }
 }
 

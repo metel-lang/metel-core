@@ -329,6 +329,8 @@ fn collect_closure_expr_uses(
 pub(super) struct ArgumentSlot {
     pub call: Option<crate::data::ast::Span>,
     pub index: usize,
+    /// Whether `call` is a method call, whose recorded type has the receiver as its first parameter.
+    pub method: bool,
 }
 
 pub(super) struct ConsumedUse {
@@ -586,6 +588,24 @@ fn match_consumed_names(
     }
 }
 
+/// The arguments of the call at `call`, each remembering which parameter it meets.
+fn consume_call_arguments(
+    args: &[Expr],
+    call: &crate::data::ast::Span,
+    method: bool,
+    bound: &std::collections::BTreeSet<String>,
+    out: &mut Vec<ConsumedUse>,
+) {
+    for (index, arg) in args.iter().enumerate() {
+        let slot = ArgumentSlot {
+            call: Some(call.clone()),
+            index,
+            method,
+        };
+        consume_argument(arg, &slot, bound, out);
+    }
+}
+
 fn inner_consumed_names(
     expr: &Expr,
     bound: &std::collections::BTreeSet<String>,
@@ -614,19 +634,16 @@ fn inner_consumed_names(
             callee, args, span, ..
         } => {
             inner_consumed_names(callee, bound, out);
-            for (index, arg) in args.iter().enumerate() {
-                let slot = ArgumentSlot {
-                    call: Some(span.clone()),
-                    index,
-                };
-                consume_argument(arg, &slot, bound, out);
-            }
+            consume_call_arguments(args, span, false, bound, out);
         }
-        Expr::MethodCall { receiver, args, .. } => {
+        Expr::MethodCall {
+            receiver,
+            args,
+            span,
+            ..
+        } => {
             inner_consumed_names(receiver, bound, out);
-            for (index, arg) in args.iter().enumerate() {
-                consume_argument(arg, &ArgumentSlot { call: None, index }, bound, out);
-            }
+            consume_call_arguments(args, span, true, bound, out);
         }
         // `r?` takes `r` by value: it either yields the success value or returns the error.
         Expr::PropagateError { expr: value, .. } | Expr::Assign { value, .. } => {
