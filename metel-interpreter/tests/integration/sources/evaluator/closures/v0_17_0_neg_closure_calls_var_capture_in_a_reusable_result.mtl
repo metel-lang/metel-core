@@ -1,0 +1,6 @@
+// RFC-0262 (legality-30): the literal is `var` because it calls a captured `var` function, and the declared result asks for less.
+fun wrap(c: var fun(i32): i32) -> fun(i32): i32 {
+    [c] |x: i32| -> i32 { c(x) }
+}
+
+fun main() {}

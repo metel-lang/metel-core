@@ -1,4 +1,4 @@
-// metel-core#2303: `?` takes its operand, so a closure applying it to a capture needs `once`.
+// metel-core#2303: `?` takes its operand, so a closure applying it to a capture is `once` (RFC-0262 legality-8), and the second call uses a moved value.
 fun take(s: String) {}
 fun make() -> Result<String, String> { Result::Ok(value = "a".to_string()) }
 fun done() -> Result<i64, String> { Result::Ok(value = 1) }

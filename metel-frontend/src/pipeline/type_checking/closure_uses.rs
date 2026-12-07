@@ -335,6 +335,8 @@ pub(super) struct ConsumedUse {
     /// The last field comes from a pattern that may instead be a variant's: if what holds it has
     /// no such field, that whole value is what is taken.
     pub shorthand: bool,
+    /// The whole name passed as a bare argument of a call, where an `&var` value is reborrowed and not moved.
+    pub bare_argument: bool,
 }
 
 /// The free names, and fields of them, a closure body consumes by value: a name or field chain in a
@@ -429,6 +431,26 @@ fn consume(expr: &Expr, bound: &std::collections::BTreeSet<String>, out: &mut Ve
     }
 }
 
+/// `consume` for an argument of a call: a bare name passed as one is marked, because an `&var` value there is
+/// reborrowed when the parameter takes `&var`, and that is a write use of what it refers to (legality-31).
+fn consume_argument(
+    expr: &Expr,
+    bound: &std::collections::BTreeSet<String>,
+    out: &mut Vec<ConsumedUse>,
+) {
+    let start = out.len();
+    consume(expr, bound, out);
+    let plain = match expr {
+        Expr::NamedArg { value, .. } => matches!(value.as_ref(), Expr::Ident(..)),
+        other => matches!(other, Expr::Ident(..)),
+    };
+    if plain {
+        for used in &mut out[start..] {
+            used.bare_argument = used.fields.is_empty();
+        }
+    }
+}
+
 /// `expr` as a free name, or a field chain rooted at one.
 fn free_place(expr: &Expr, bound: &std::collections::BTreeSet<String>) -> Option<ConsumedUse> {
     let mut fields = Vec::new();
@@ -447,6 +469,7 @@ fn free_place(expr: &Expr, bound: &std::collections::BTreeSet<String>) -> Option
         fields,
         destructured: false,
         shorthand: false,
+        bare_argument: false,
     })
 }
 
@@ -580,16 +603,19 @@ fn inner_consumed_names(
         Expr::Call { callee, args, .. } => {
             inner_consumed_names(callee, bound, out);
             for arg in args {
-                consume(arg, bound, out);
+                consume_argument(arg, bound, out);
             }
         }
         Expr::MethodCall { receiver, args, .. } => {
             inner_consumed_names(receiver, bound, out);
             for arg in args {
-                consume(arg, bound, out);
+                consume_argument(arg, bound, out);
             }
         }
-        Expr::Assign { value, .. } => consume(value, bound, out),
+        // `r?` takes `r` by value: it either yields the success value or returns the error.
+        Expr::PropagateError { expr: value, .. } | Expr::Assign { value, .. } => {
+            consume(value, bound, out);
+        }
         Expr::Return(ret) => {
             if let Some(value) = &ret.value {
                 consume(value, bound, out);
@@ -604,7 +630,6 @@ fn inner_consumed_names(
         | Expr::UnaryOp(_, value, _)
         | Expr::Cast { expr: value, .. }
         | Expr::Ascribe { expr: value, .. }
-        | Expr::PropagateError { expr: value, .. }
         | Expr::FieldAccess { object: value, .. } => inner_consumed_names(value, bound, out),
         Expr::BinOp(left, _, right, _) => {
             inner_consumed_names(left, bound, out);
@@ -640,6 +665,7 @@ fn inner_consumed_names(
                         fields: Vec::new(),
                         destructured: false,
                         shorthand: false,
+                        bare_argument: false,
                     });
                 }
             }

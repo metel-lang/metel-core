@@ -2576,6 +2576,48 @@ pub(super) fn check_scheme_neg_bounds(
     Ok(())
 }
 
+/// For each bare type parameter in `params` that receives two or more function-typed arguments, the
+/// parameter bound to the join of those arguments: the strongest call capability and mutation, and `Copy` only
+/// if every one is. A parameter that receives one function value, or other types, is left to unification.
+fn join_function_arguments(params: &[InferType], arg_types: &[&Type]) -> Substitution {
+    use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+    let mut joined: Vec<(TypeVar, Type, usize)> = Vec::new();
+    for (param, arg) in params.iter().zip(arg_types.iter()) {
+        let (InferType::Var(var), Type::Fun(arg_params, ret, call, usage, mutation)) =
+            (param, *arg)
+        else {
+            continue;
+        };
+        match joined.iter_mut().find(|(seen, ..)| seen == var) {
+            None => joined.push((*var, (*arg).clone(), 1)),
+            Some((_, Type::Fun(params, _, j_call, j_use, j_mutation), count)) => {
+                if params.len() != arg_params.len() {
+                    continue;
+                }
+                if *call == CallMultiplicity::Once {
+                    *j_call = CallMultiplicity::Once;
+                }
+                if *usage == UseMultiplicity::Move {
+                    *j_use = UseMultiplicity::Move;
+                }
+                if *mutation == CallMutation::Mutating {
+                    *j_mutation = CallMutation::Mutating;
+                }
+                let _ = ret;
+                *count += 1;
+            }
+            Some(_) => {}
+        }
+    }
+    let mut subst = Substitution::new();
+    for (var, ty, count) in joined {
+        if count > 1 {
+            subst.bind(var, type_to_infer(&ty));
+        }
+    }
+    subst
+}
+
 pub(super) fn instantiate_scheme_for_call(
     scheme: &TypeScheme,
     arg_types: &[&Type],
@@ -2590,7 +2632,9 @@ pub(super) fn instantiate_scheme_for_call(
         return Err(MetelError::internal("scheme type is not a function"));
     };
 
-    let mut subst = Substitution::new();
+    // A bare type parameter that several function values flow into takes the strongest capability among
+    // them, whichever argument comes first (closures legality-18).
+    let mut subst = join_function_arguments(&params, arg_types);
     for (param, arg_ty) in params.iter().zip(arg_types.iter()) {
         let arg_infer = type_to_infer(arg_ty);
         let applied = subst.apply(param);

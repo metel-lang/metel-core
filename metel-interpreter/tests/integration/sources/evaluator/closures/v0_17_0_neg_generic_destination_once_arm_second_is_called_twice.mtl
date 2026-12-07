@@ -1,0 +1,9 @@
+// RFC-0262 (legality-18): the same destination with the arguments swapped gives the same answer.
+fun first<F>(a: F, b: F) -> F { a }
+
+fun main() {
+    let s := "a".to_string();
+    let g := first(|| { 1 }, [s] once || { s.len() });
+    assert(g() == 1);
+    assert(g() == 1);
+}

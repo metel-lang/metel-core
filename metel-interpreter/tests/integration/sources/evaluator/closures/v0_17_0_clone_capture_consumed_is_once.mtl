@@ -1,0 +1,8 @@
+// RFC-0262 (legality-31): a `[s.clone()]` capture is held by value, so consuming it makes the literal `once`.
+fun take(s: String) -> i64 { s.len() }
+
+fun main() {
+    let s := "a".to_string();
+    let f := [s.clone()] || { take(s) };
+    assert(f() == 1);
+}
