@@ -1,8 +1,0 @@
-[options]
-error = ["P0001"]
-spec = ["spec.expressions.composition.legality-3"]
-
-[expect]
-status = "parse_error"
-code = "P0001"
-contains = "parameter count of the first operand `a`"

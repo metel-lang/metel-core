@@ -1,0 +1,28 @@
+// RFC-0258 section 1 (metel-core#2401): the chain takes the parameter count of the first operand's function type,
+// inferred where the declaration does not write it: a closure with unannotated parameters, a call, a field, and a
+// local that holds another chain.
+struct Holder { f: fun(i64): i64 }
+
+fun double(x: i64) -> i64 { x * 2 }
+fun label(n: i64) -> String { n.to_string() }
+fun make() -> fun(i64): i64 { |n: i64| -> i64 { n + 1 } }
+
+fun main() {
+    let inc := |n| { n + 1 };
+    let from_closure := inc >-> double;
+    assert(from_closure(3) == 8);
+
+    let from_call := make() >-> double;
+    assert(from_call(3) == 8);
+
+    let held := Holder(make());
+    let from_field := held.f >-> double;
+    assert(from_field(3) == 8);
+
+    let twice := make() >-> double;
+    let four_times := twice >-> double;
+    assert(four_times(1) == 8);
+
+    let nested := (make() >-> double) >-> label;
+    assert(nested(1) == "4");
+}

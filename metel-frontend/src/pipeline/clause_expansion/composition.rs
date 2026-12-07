@@ -26,7 +26,7 @@ use crate::data::ast::{
     AssignTarget, Block, COMPOSE_MARKER, CaptureSpec, Decl, Expr, ForInit, Param, Pattern, Span,
     Stmt, TypeExpr,
 };
-use crate::data::error::{MetelError, ParseErrorCode};
+use crate::data::error::MetelError;
 use crate::data::types::{CallMultiplicity, CallMutation};
 use crate::identity::symbols::{Namespace, SymbolId};
 use crate::pipeline::name_resolution::name_resolver::ResolvedNames;
@@ -34,9 +34,16 @@ use crate::pipeline::parsing::module_loader::ModuleGraph;
 
 /// Rewrite every `>->` chain in `graph` to the closure it means.
 ///
+/// A chain whose first operand's parameter count is neither written in its declaration nor in `known` (the counts
+/// inference found for the chains at those spans) is left as the call of the chain marker, and its span is returned.
+///
 /// # Errors
-/// `P0001` at an operand this implementation cannot lower yet.
-pub(super) fn lower(graph: &mut ModuleGraph, names: &ResolvedNames) -> Result<(), MetelError> {
+/// An error in a nested position that stops the walk; none is raised for a chain left unlowered.
+pub(super) fn lower(
+    graph: &mut ModuleGraph,
+    names: &ResolvedNames,
+    known: &HashMap<Span, usize>,
+) -> Result<Vec<Span>, MetelError> {
     let mut arities = HashMap::new();
     let mut values = HashSet::new();
     for module in &graph.modules {
@@ -74,6 +81,8 @@ pub(super) fn lower(graph: &mut ModuleGraph, names: &ResolvedNames) -> Result<()
         names,
         arities: &arities,
         values: &values,
+        known,
+        pending: RefCell::new(Vec::new()),
         scopes: RefCell::new(vec![HashMap::new()]),
     };
     for module in &mut graph.modules {
@@ -81,7 +90,7 @@ pub(super) fn lower(graph: &mut ModuleGraph, names: &ResolvedNames) -> Result<()
             walk.decl(decl)?;
         }
     }
-    Ok(())
+    Ok(walk.pending.into_inner())
 }
 
 struct Lowering<'a> {
@@ -89,6 +98,10 @@ struct Lowering<'a> {
     arities: &'a HashMap<SymbolId, usize>,
     /// The module-level `let` and `var` bindings.
     values: &'a HashSet<SymbolId>,
+    /// The parameter counts inference found for chains the declarations did not count, by the chain's span.
+    known: &'a HashMap<Span, usize>,
+    /// The chains left unlowered, in the order they were met.
+    pending: RefCell<Vec<Span>>,
     /// The locals in scope, innermost last, each with the parameter count its declaration shows, if it shows one. A
     /// name bound without a count still has an entry, so it hides a count from an outer binding of the same name.
     scopes: RefCell<Vec<HashMap<String, Option<usize>>>>,
@@ -386,14 +399,7 @@ impl Lowering<'_> {
             }
             Expr::Call { callee, args, .. } => {
                 if matches!(&**callee, Expr::Ident(name, _) if name == COMPOSE_MARKER) {
-                    let span = expr.span().clone();
-                    let Expr::Call { args, .. } =
-                        std::mem::replace(expr, Expr::UseDefaults(span.clone()))
-                    else {
-                        return Ok(());
-                    };
-                    *expr = self.chain(args, &span)?;
-                    return Ok(());
+                    return self.chain_call(expr);
                 }
                 self.expr(callee)?;
                 self.exprs(args)?;
@@ -434,15 +440,34 @@ impl Lowering<'_> {
         Ok(())
     }
 
+    /// A call of the chain marker: lower it to its closure, or leave it for the type check to count when the first
+    /// operand's parameter count is not known yet.
+    fn chain_call(&self, expr: &mut Expr) -> Result<(), MetelError> {
+        let span = expr.span().clone();
+        let Expr::Call { args, .. } = expr else {
+            return Ok(());
+        };
+        // The operands of a chain may themselves hold chains: `(a >-> b) >-> c`.
+        self.exprs(args.iter_mut())?;
+        let Some(arity) = self.first_arity(&args[0], &span) else {
+            self.pending.borrow_mut().push(span);
+            return Ok(());
+        };
+        let Expr::Call { args, .. } = std::mem::replace(expr, Expr::UseDefaults(span.clone()))
+        else {
+            return Ok(());
+        };
+        *expr = self.chain(args, &span, arity)?;
+        Ok(())
+    }
+
     /// One operand of a chain: what it is and how it reaches the closure. One that ends in `?` is a
     /// [`Expr::NamedArg`] named `?`.
-    fn stage(&self, index: usize, operand: Expr) -> Result<Stage, MetelError> {
-        let (propagates, mut operand) = match operand {
+    fn stage(&self, index: usize, operand: Expr) -> Stage {
+        let (propagates, operand) = match operand {
             Expr::NamedArg { name, value, .. } if name == "?" => (true, *value),
             other => (false, other),
         };
-        // The operands of a chain may themselves hold chains: `(a >-> b) >-> c`.
-        self.expr(&mut operand)?;
         let how = match &operand {
             Expr::Ident(_, operand_span) => match self.names.references.get(operand_span) {
                 None => Operand::Local,
@@ -455,23 +480,22 @@ impl Lowering<'_> {
             Expr::Ident(name, _) => name.clone(),
             _ => format!("operand {}", index + 1),
         };
-        Ok(Stage {
+        Stage {
             name,
             how,
             index,
             propagates,
             operand,
-        })
+        }
     }
 
     /// The closure a chain means. `operands` are the chain's operands in order.
-    fn chain(&self, operands: Vec<Expr>, span: &Span) -> Result<Expr, MetelError> {
+    fn chain(&self, operands: Vec<Expr>, span: &Span, arity: usize) -> Result<Expr, MetelError> {
         let stages = operands
             .into_iter()
             .enumerate()
             .map(|(index, operand)| self.stage(index, operand))
-            .collect::<Result<Vec<_>, _>>()?;
-        let arity = self.first_arity(&stages[0])?;
+            .collect::<Vec<_>>();
 
         let params = (0..arity)
             .map(|index| Param {
@@ -556,11 +580,15 @@ impl Lowering<'_> {
         })
     }
 
-    /// The parameter count of the chain's first operand, from syntax: a function declared in a module, a closure
-    /// literal, an ascription of a function type, or a local whose declaration shows one.
-    fn first_arity(&self, first: &Stage) -> Result<usize, MetelError> {
-        let span = first.operand.span();
-        let known = match &first.operand {
+    /// The parameter count of the chain's first operand: from its declaration (a function declared in a module, a
+    /// closure literal, an ascription of a function type, or a local whose declaration shows one), else the count
+    /// inference found for the chain at `span`.
+    fn first_arity(&self, first: &Expr, span: &Span) -> Option<usize> {
+        let first = match first {
+            Expr::NamedArg { name, value, .. } if name == "?" => value.as_ref(),
+            other => other,
+        };
+        let written = match first {
             Expr::Closure { params, .. } => Some(params.len()),
             Expr::Ascribe {
                 ann: TypeExpr::Fun { params, .. },
@@ -572,19 +600,7 @@ impl Lowering<'_> {
             },
             _ => None,
         };
-        known.ok_or_else(|| {
-            let operand = match &first.operand {
-                Expr::Ident(name, _) => format!("the first operand `{name}`"),
-                _ => "this first operand".to_string(),
-            };
-            unsupported(
-                span,
-                &format!(
-                    "the parameter count of {operand} is not known from its declaration. Write a function type on \
-                     it (`f: fun(i64): i64`), or ascribe the operand, as in `(f: fun(i64, i64): i64) >-> g`"
-                ),
-            )
-        })
+        written.or_else(|| self.known.get(span).copied())
     }
 }
 
@@ -625,12 +641,4 @@ fn capture_name(capture: &CaptureSpec) -> &str {
         | CaptureSpec::Init { name, .. }
         | CaptureSpec::Clone { name, .. } => name,
     }
-}
-
-fn unsupported(span: &Span, reason: &str) -> MetelError {
-    MetelError::parse(
-        ParseErrorCode::P0001,
-        format!("`>->` does not support this operand yet (metel-core#2401): {reason}"),
-        span,
-    )
 }

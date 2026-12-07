@@ -18,6 +18,7 @@ use crate::pipeline::type_checking::type_engine::{
 };
 
 mod callable_call;
+pub(crate) mod chain_arity;
 mod closure_uses;
 mod construction;
 mod construction_call;

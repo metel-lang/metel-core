@@ -1,0 +1,7 @@
+fun double(x: i64) -> i64 { x * 2 }
+
+fun chain<T>(x: T) {
+    let g := x >-> double; // ERROR[T0002]
+}
+
+fun main() {}
