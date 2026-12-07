@@ -72,6 +72,25 @@ pub struct CheckGraphReport {
     pub timings: TypecheckPhaseTimings,
     /// Non-fatal diagnostics emitted while checking the graph.
     pub warnings: Vec<String>,
+    /// What the checker's own scan of closure bodies found wanting (closures legality-8 and legality-25): a
+    /// consumed capture without `once`, a write to a capture without `var`. The move check judges the same
+    /// uses on typed trees, and is the one that reports them when it runs; a caller that does not run it
+    /// reports the first of these, which is what the checker used to do itself.
+    pub capability_diagnostics: Vec<MetelError>,
+}
+
+thread_local! {
+    static CAPABILITY_DIAGNOSTICS: std::cell::RefCell<Vec<MetelError>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Set aside a diagnostic of the closure-capability scan. See [`CheckGraphReport::capability_diagnostics`].
+pub(super) fn defer_capability_diagnostic(error: MetelError) {
+    CAPABILITY_DIAGNOSTICS.with(|diagnostics| diagnostics.borrow_mut().push(error));
+}
+
+fn take_capability_diagnostics() -> Vec<MetelError> {
+    CAPABILITY_DIAGNOSTICS.with(|diagnostics| std::mem::take(&mut *diagnostics.borrow_mut()))
 }
 
 // ── ScopedEnv ─────────────────────────────────────────────────────────────────
@@ -374,7 +393,12 @@ pub fn check_graph(
     std_prelude: &CorePrelude,
     identity: FrozenIdentity<'_>,
 ) -> Result<TypedModuleGraph, MetelError> {
-    Ok(check_graph_with_report(graph, std_prelude, identity)?.graph)
+    let report = check_graph_with_report(graph, std_prelude, identity)?;
+    // Without the move check to judge them, the checker's own findings are errors, as they always were.
+    if let Some(error) = report.capability_diagnostics.into_iter().next() {
+        return Err(error);
+    }
+    Ok(report.graph)
 }
 
 /// # Errors
@@ -405,6 +429,7 @@ pub fn check_graph_with_report(
     let mut type_registry = TypeDefinitionRegistry::new();
     let mut timings = TypecheckPhaseTimings::default();
     let mut warnings = Vec::new();
+    let mut capability_diagnostics = Vec::new();
     // Exported schemes are alpha-renamed into a dedicated high TypeVar range so
     // their ids can never collide with any module's local generator (which
     // restarts at the bottom of the local range per module). Without this, an imported
@@ -426,6 +451,7 @@ pub fn check_graph_with_report(
         accumulate_typecheck_timings(&mut timings, checked.timings);
         type_registry = checked.registry;
         warnings.extend(checked.warnings);
+        capability_diagnostics.extend(checked.capability_diagnostics);
         global_exports.insert(loaded.module_path.clone(), checked.exports);
         typed_modules.push(checked.typed_module);
     }
@@ -438,6 +464,7 @@ pub fn check_graph_with_report(
         },
         timings,
         warnings,
+        capability_diagnostics,
     })
 }
 
@@ -451,6 +478,7 @@ struct CheckedModule {
     registry: TypeDefinitionRegistry,
     timings: TypecheckPhaseTimings,
     warnings: Vec<String>,
+    capability_diagnostics: Vec<MetelError>,
 }
 
 /// Check one module against already-accumulated `global_exports` and
@@ -472,6 +500,8 @@ fn check_one_module(
     export_gen: &mut TypeVarGenerator,
 ) -> Result<CheckedModule, MetelError> {
     let names = &graph.names;
+    // Whatever an earlier module that failed left behind is not this module's.
+    take_capability_diagnostics();
     check_pub_annotations(loaded, names)?;
     // RFC-0243 (records legality-4): `pub` on a field of a private struct is not inert, since it puts
     // the field in the struct's row; only a `pub` alias naming a private field warns.
@@ -514,6 +544,7 @@ fn check_one_module(
         registry: report.registry,
         timings: report.timings,
         warnings,
+        capability_diagnostics: take_capability_diagnostics(),
     })
 }
 
@@ -528,6 +559,8 @@ pub struct ModuleDiagnosticsReport {
     pub graph: TypedModuleGraph,
     pub timings: TypecheckPhaseTimings,
     pub warnings: Vec<String>,
+    /// See [`CheckGraphReport::capability_diagnostics`].
+    pub capability_diagnostics: Vec<MetelError>,
     /// One [`MetelError`] per module that independently failed to typecheck.
     pub diagnostics: Vec<MetelError>,
     /// Module paths skipped because a dependency of theirs already failed —
@@ -566,6 +599,7 @@ pub fn check_graph_collecting_diagnostics(
     let mut warnings = Vec::new();
     let mut export_gen = TypeVarGenerator::in_range(type_engine::EXPORT);
     let mut diagnostics = Vec::new();
+    let mut capability_diagnostics = Vec::new();
     let mut skipped: Vec<Vec<String>> = Vec::new();
     let mut failed: HashSet<Vec<String>> = HashSet::new();
 
@@ -592,6 +626,7 @@ pub fn check_graph_collecting_diagnostics(
                 accumulate_typecheck_timings(&mut timings, checked.timings);
                 type_registry = checked.registry;
                 warnings.extend(checked.warnings);
+                capability_diagnostics.extend(checked.capability_diagnostics);
                 global_exports.insert(loaded.module_path.clone(), checked.exports);
                 typed_modules.push(checked.typed_module);
             }
@@ -610,6 +645,7 @@ pub fn check_graph_collecting_diagnostics(
         },
         timings,
         warnings,
+        capability_diagnostics,
         diagnostics,
         skipped,
     }
@@ -1433,7 +1469,7 @@ fn check_impl_with_report(
     // body of a closure that is never called.
     check_unresolved_variant_deferrals(&ctx, &subst)?;
     check_implicit_capture_copy_obligations(&ctx, &subst, current_module_path)?;
-    check_deferred_closure_checks(&ctx, &subst, current_module_path)?;
+    check_deferred_closure_checks(&ctx, &subst, current_module_path);
     let solve_stats = ctx.solve_stats();
     let solve_ns = solve_after_inference.solve_ns + final_solve_ns;
     let inference_ns = infer_total_ns.saturating_sub(solve_after_inference.solve_ns);
@@ -1573,7 +1609,7 @@ fn check_deferred_closure_checks(
     ctx: &InferContext,
     subst: &Substitution,
     current_module: &[String],
-) -> Result<(), MetelError> {
+) {
     for check in ctx.deferred_closure_checks() {
         // A closure passed where a function type is expected takes `once` and `var` from it, so the
         // checks below apply to the closure as written only where that type does not supply them.
@@ -1610,11 +1646,12 @@ fn check_deferred_closure_checks(
             if !type_engine::free_vars(&resolved).is_empty()
                 && !capture_has_copy_grant(ctx, &resolved, current_module, &assumptions)
             {
-                return Err(MetelError::type_error(
+                defer_capability_diagnostic(MetelError::type_error(
                     TypeErrorCode::T0027,
                     closure_uses::once_required_message(&obligation.name),
                     &check.span,
                 ));
+                continue;
             }
         }
         // A write to a `[&x]` capture asks for `&var` whatever the closure is passed to.
@@ -1623,14 +1660,13 @@ fn check_deferred_closure_checks(
             .as_ref()
             .filter(|violation| violation.shared_ref || !expected_var)
         {
-            return Err(MetelError::type_error(
+            defer_capability_diagnostic(MetelError::type_error(
                 TypeErrorCode::T0028,
                 violation.message(),
                 &check.span,
             ));
         }
     }
-    Ok(())
 }
 
 /// A function value that inference gave `once` or `var` flows into a slot that asks for less: the mismatch

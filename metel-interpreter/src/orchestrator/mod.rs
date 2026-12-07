@@ -102,6 +102,8 @@ pub fn run_file(filename: &str, options: &RunOptions) -> Result<RunReport, Metel
     let warnings = typed_report.warnings;
     if options.move_check {
         move_check::check_graph(&typed_report.graph)?;
+    } else if let Some(error) = typed_report.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
 
     let started = Instant::now();
@@ -189,6 +191,8 @@ pub fn run_source(source: &str, options: &RunOptions) -> Result<RunReport, Metel
     let warnings = typed_report.warnings;
     if options.move_check {
         move_check::check_graph(&typed_report.graph)?;
+    } else if let Some(error) = typed_report.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
 
     let started = Instant::now();
@@ -267,6 +271,8 @@ pub fn run_evaluator_fixture(
     let warnings = typed_report.warnings;
     if options.move_check {
         move_check::check_graph(&typed_report.graph)?;
+    } else if let Some(error) = typed_report.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
 
     let elaborated = elaboration::elaborate(typed_report.graph)?;

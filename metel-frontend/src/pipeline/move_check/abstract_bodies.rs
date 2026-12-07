@@ -24,6 +24,10 @@ struct Environment<'a> {
     borrowed_captures: HashSet<BindingId>,
     /// See [`FlowState::mark_reusable_capture`].
     reusable_captures: HashSet<BindingId>,
+    /// The by-value captures of a closure that is neither `var` nor `once`, which nothing may write.
+    reading_captures: HashSet<BindingId>,
+    /// The captures a closure holds by `[&x]`, which cannot authorize a write.
+    shared_captures: HashSet<BindingId>,
     borrowed_array_bindings: HashSet<BindingId>,
     /// The written names of the definition's type parameters, for messages.
     parameter_names: HashMap<AbstractParameterId, String>,
@@ -168,6 +172,8 @@ impl Checker<'_> {
                 .collect(),
             borrowed_captures: HashSet::new(),
             reusable_captures: HashSet::new(),
+            reading_captures: HashSet::new(),
+            shared_captures: HashSet::new(),
             borrowed_array_bindings: HashSet::new(),
             parameter_names: signature
                 .parameters
@@ -711,8 +717,13 @@ impl Checker<'_> {
                 self.consume_abstract_record(fields, spread.as_ref(), env, state)
             }
             AbstractExprKind::Borrow {
-                value, temporary, ..
+                value,
+                temporary,
+                mutable,
             } => {
+                if *mutable && !*temporary {
+                    self.check_abstract_capture_write(value, env, true);
+                }
                 if *temporary {
                     self.consume_abstract_expr(value, env, state, MoveCause::Other)
                 } else {
@@ -722,11 +733,18 @@ impl Checker<'_> {
             AbstractExprKind::Assign { .. } => self.observe_abstract_assignment(expr, env, state),
             AbstractExprKind::Call(call) => {
                 let AbstractType::Function {
-                    call: multiplicity, ..
+                    call: multiplicity,
+                    mutation,
+                    ..
                 } = &call.signature
                 else {
                     return Err("abstract call has no callable contract".to_string());
                 };
+                // Calling a `var` function writes the callable, which a `[&f]` capture cannot authorize; a
+                // by-value capture's permission is its closure's (legality-30).
+                if *mutation == crate::data::types::CallMutation::Mutating {
+                    self.check_abstract_capture_write(&call.callee, env, false);
+                }
                 if call.order.input_first() {
                     self.consume_abstract_argument(&call.arguments[0], env, state)?;
                     if state.diverged {
@@ -764,6 +782,26 @@ impl Checker<'_> {
         else {
             return Err("abstract assignment lost its retained operation".to_string());
         };
+        {
+            let written = ownership_place(*target, projections);
+            let kind = if env.shared_captures.contains(target) {
+                Some(MoveViolationKind::WriteThroughSharedCapture)
+            } else if env.reading_captures.contains(target)
+                && crate::ownership::flow_state::writes_capture_memory(&written)
+            {
+                Some(MoveViolationKind::WriteToCaptureWithoutVar)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                self.report_illegal_move(
+                    &written,
+                    expr.span.clone(),
+                    abstract_type_bucket(&value.ty),
+                    kind,
+                );
+            }
+        }
         self.consume_abstract_expr(value, env, state, MoveCause::Other)?;
         if state.diverged {
             return Ok(());
@@ -786,6 +824,39 @@ impl Checker<'_> {
         }
         state.reinitialize(&place);
         Ok(())
+    }
+
+    /// A write through `expr`: a `[&x]` capture refuses it, and so does a by-value capture of a closure that is
+    /// neither `var` nor `once` where `by_value_too` (legality-25).
+    fn check_abstract_capture_write(
+        &mut self,
+        expr: &AbstractExpr,
+        env: &Environment<'_>,
+        by_value_too: bool,
+    ) {
+        let Some(place) = expr.place() else {
+            return;
+        };
+        let kind = if env.shared_captures.contains(&place.binding) {
+            MoveViolationKind::WriteThroughSharedCapture
+        } else if by_value_too
+            && env.reading_captures.contains(&place.binding)
+            && crate::ownership::flow_state::writes_capture_memory(&ownership_place(
+                place.binding,
+                &place.projections,
+            ))
+        {
+            MoveViolationKind::WriteToCaptureWithoutVar
+        } else {
+            return;
+        };
+        let written = ownership_place(place.binding, &place.projections);
+        self.report_illegal_move(
+            &written,
+            expr.span.clone(),
+            abstract_type_bucket(&expr.ty),
+            kind,
+        );
     }
 
     fn borrow_abstract_receiver(
@@ -812,6 +883,9 @@ impl Checker<'_> {
             if state.diverged {
                 return Ok(());
             }
+        }
+        if call.receiver_mode == AbstractReceiverMode::MutableReference {
+            self.check_abstract_capture_write(&call.receiver, env, true);
         }
         if call.receiver_mode == AbstractReceiverMode::Value {
             self.consume_abstract_receiver(&call.receiver, env, state, MoveCause::ByValueReceiver)?;
@@ -923,6 +997,7 @@ impl Checker<'_> {
         state: &mut FlowState,
     ) -> Result<(), String> {
         if argument.mode == AbstractPassingMode::MutableReference {
+            self.check_abstract_capture_write(&argument.value, env, true);
             self.observe_abstract_expr(&argument.value, env, state)
         } else {
             self.consume_abstract_expr(&argument.value, env, state, MoveCause::Other)
@@ -955,6 +1030,8 @@ impl Checker<'_> {
     ) -> Result<(), String> {
         let mut inner = env.clone();
         inner.reusable_captures.clear();
+        inner.reading_captures.clear();
+        inner.shared_captures.clear();
         let mut closure_state = FlowState::default();
         closure_state.push_scope();
         for capture in &closure.captures {
@@ -997,6 +1074,20 @@ impl Checker<'_> {
             );
             if by_value && closure.call != CallMultiplicity::Once && !closure.used_once {
                 inner.reusable_captures.insert(capture.binding);
+            }
+            if matches!(
+                capture.mode,
+                AbstractCaptureMode::Owned
+                    | AbstractCaptureMode::Clone
+                    | AbstractCaptureMode::ImplicitCopy
+            ) && closure.call != CallMultiplicity::Once
+                && !closure.used_once
+                && closure.mutation != crate::data::types::CallMutation::Mutating
+            {
+                inner.reading_captures.insert(capture.binding);
+            }
+            if capture.mode == AbstractCaptureMode::SharedReference {
+                inner.shared_captures.insert(capture.binding);
             }
             if owned {
                 inner.borrowed_captures.remove(&capture.binding);

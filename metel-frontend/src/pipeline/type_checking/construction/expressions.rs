@@ -24,19 +24,19 @@ use crate::identity::symbols::SymbolId;
 fn verify_shared_capture_writes(
     capture_specs: &[crate::data::ast::CaptureSpec],
     writes: &std::collections::BTreeSet<String>,
-) -> Result<(), MetelError> {
+) {
     for capture in capture_specs {
         if let crate::data::ast::CaptureSpec::SharedRef { name, span } = capture
             && writes.contains(name)
         {
-            return Err(MetelError::type_error(
+            crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
                 TypeErrorCode::T0028,
                 super::super::closure_uses::shared_ref_write_message(name),
                 span,
             ));
+            return;
         }
     }
-    Ok(())
 }
 
 /// Legality-25, second half, after `once` verification (legality-19): a write to a by-value
@@ -51,9 +51,9 @@ fn verify_var_for_capture_writes(
     use_site: &dyn Fn(&str) -> Span,
     span: &Span,
     ctx: &ConstructCtx,
-) -> Result<(), MetelError> {
+) {
     if write_permitted {
-        return Ok(());
+        return;
     }
     for name in writes {
         let is_by_value_capture = if capture_specs.is_empty() {
@@ -62,14 +62,14 @@ fn verify_var_for_capture_writes(
             listed.contains(name)
         };
         if is_by_value_capture {
-            return Err(MetelError::type_error(
+            crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
                 TypeErrorCode::T0028,
                 super::super::closure_uses::var_required_message(name),
                 span,
             ));
+            return;
         }
     }
-    Ok(())
 }
 
 /// The captures of a closure about to be constructed, sorted by how it holds them.
@@ -114,24 +114,26 @@ fn verify_called_captures(
     if call_multiplicity != crate::data::types::CallMultiplicity::Once
         && let Some(name) = &called.consumed
     {
-        return Err(MetelError::type_error(
+        crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
             TypeErrorCode::T0027,
             super::super::closure_uses::once_required_message(name),
             span,
         ));
+        return Ok(());
     }
     if let Some(name) = &called.mutated_through_shared {
-        return Err(MetelError::type_error(
+        crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
             TypeErrorCode::T0028,
             super::super::closure_uses::shared_ref_write_message(name),
             span,
         ));
+        return Ok(());
     }
     if call_mutation != crate::data::types::CallMutation::Mutating
         && call_multiplicity != crate::data::types::CallMultiplicity::Once
         && let Some(name) = &called.mutated
     {
-        return Err(MetelError::type_error(
+        crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
             TypeErrorCode::T0028,
             super::super::closure_uses::var_required_message(name),
             span,
@@ -166,7 +168,7 @@ fn verify_consumed_captures_are_once(
     body: &crate::data::ast::Block,
     span: &Span,
     ctx: &ConstructCtx,
-) -> Result<(), MetelError> {
+) {
     let mut consumed = Vec::new();
     let mut consume_bound: std::collections::BTreeSet<String> =
         params.iter().map(|param| param.name.clone()).collect();
@@ -184,14 +186,14 @@ fn verify_consumed_captures_are_once(
                 .consumed_type(used)
                 .is_some_and(|ty| !ctx.registry.type_is_copy(ctx.current_module, &ty))
         {
-            return Err(MetelError::type_error(
+            crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
                 TypeErrorCode::T0027,
                 super::super::closure_uses::once_required_message(&used.name),
                 span,
             ));
+            return;
         }
     }
-    Ok(())
 }
 
 // arch-implements: ["arch.move-check.requirement-3"]
@@ -258,13 +260,13 @@ fn verify_closure_capture_list(
         }
     }
 
-    verify_shared_capture_writes(capture_specs, &writes)?;
+    verify_shared_capture_writes(capture_specs, &writes);
 
     // A by-value use of an owned non-Copy capture (returned, bound, passed on) consumes the
     // environment field. RFC-0134 requires that capability to be written as `once`; reads in
     // non-consuming positions stay many.
     if call_multiplicity != crate::data::types::CallMultiplicity::Once {
-        verify_consumed_captures_are_once(capture_specs, params, body, span, ctx)?;
+        verify_consumed_captures_are_once(capture_specs, params, body, span, ctx);
     }
 
     // A written `var` or `once`, or a `var` or `once` slot, permits a write to a by-value capture
@@ -282,7 +284,7 @@ fn verify_closure_capture_list(
         &use_site,
         span,
         ctx,
-    )?;
+    );
 
     // An implicit (no `[...]` list) closure's free variables are, by the
     // Copy check above, all Copy-typed — materialize the genuinely *local*

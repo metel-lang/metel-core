@@ -355,6 +355,8 @@ pub(crate) fn analyze_graph(
     let warnings = report.warnings;
     if options.move_check {
         move_check::check_graph(&report.graph)?;
+    } else if let Some(error) = report.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
 
     Ok(Analysis {
@@ -414,6 +416,8 @@ pub(crate) fn analyze_graph_with_diagnostics(
         if let Err(e) = move_check::check_graph(&report.graph) {
             diagnostics.push(e);
         }
+    } else {
+        diagnostics.extend(report.capability_diagnostics);
     }
 
     AnalysisReport {

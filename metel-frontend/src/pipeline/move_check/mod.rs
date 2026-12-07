@@ -52,6 +52,8 @@ pub enum MoveViolationKind {
     ConsumedCaptureWithoutOnce,
     /// Closures legality-25: a write, or an exclusive reborrow, through a capture held by `[&x]`.
     WriteThroughSharedCapture,
+    /// Closures legality-25: a write to a by-value capture of a closure that is neither `var` nor `once`.
+    WriteToCaptureWithoutVar,
 }
 
 /// Whether a whole-value use of `root`, at a *narrowed* type `ty` (a
@@ -247,7 +249,8 @@ pub fn check_graph(graph: &TypedModuleGraph) -> Result<(), MetelError> {
         let span = violation.use_span.clone();
         let code = match violation.kind {
             MoveViolationKind::ConsumedCaptureWithoutOnce => TypeErrorCode::T0027,
-            MoveViolationKind::WriteThroughSharedCapture => TypeErrorCode::T0028,
+            MoveViolationKind::WriteThroughSharedCapture
+            | MoveViolationKind::WriteToCaptureWithoutVar => TypeErrorCode::T0028,
             _ => TypeErrorCode::T0019,
         };
         return Err(MetelError::type_error(
@@ -679,7 +682,13 @@ impl<'a> Checker<'a> {
             // wraps, the same as RepeatArray's element or a struct field's value —
             // it is not itself a place being read, so it's consumed, not observed.
             TypedExpr::RefTemp { init, .. } => self.consume_expr(init, current_module, state),
-            TypedExpr::Assign { target, value, .. } => {
+            TypedExpr::Assign {
+                target,
+                value,
+                span,
+                ..
+            } => {
+                self.check_write_to_assignment_target(target, (span, value.ty()), state);
                 // The right-hand side runs first, and the target's own sub-expressions (an index,
                 // the object of a projection) only if it completes, as the interpreter does
                 // (metel-core#1431).
@@ -747,12 +756,13 @@ impl<'a> Checker<'a> {
                 captures,
                 capture_entry_types,
                 call_multiplicity,
+                call_mutation,
                 params,
                 body,
                 span,
                 ..
             } => self.observe_closure_expr(
-                *call_multiplicity,
+                (*call_multiplicity, *call_mutation),
                 (params, body),
                 CaptureEntries {
                     specs: captures,
@@ -888,6 +898,15 @@ impl<'a> Checker<'a> {
             // when the body returns early.
             self.consume_expr(callee, current_module, state);
         } else {
+            // Calling a `var` function writes the callable, which a `[&f]` capture cannot authorize. Through
+            // a by-value capture it is `var` evidence, and the closure's own capability is judged where the
+            // literal is built (legality-30).
+            if matches!(
+                callee.ty(),
+                Type::Fun(_, _, _, _, crate::data::types::CallMutation::Mutating)
+            ) {
+                self.check_write_through_shared_capture_only(callee, state);
+            }
             self.observe_expr(callee, current_module, state);
         }
         self.observe_remaining_call_args(args, order, parameters, current_module, state);
@@ -990,6 +1009,28 @@ impl<'a> Checker<'a> {
     /// An exclusive use of a place whose root is a `[&x]` capture: the capture cannot authorize it
     /// at any capability, because writing needs `[&var x]` (closures legality-25).
     fn check_write_through_shared_capture(&mut self, expr: &TypedExpr, state: &FlowState) {
+        let Some(place) = place_from_expr(expr) else {
+            return;
+        };
+        if state.is_shared_ref_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                expr.span().clone(),
+                type_bucket(expr.ty()),
+                MoveViolationKind::WriteThroughSharedCapture,
+            );
+        } else if state.is_reading_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                expr.span().clone(),
+                type_bucket(expr.ty()),
+                MoveViolationKind::WriteToCaptureWithoutVar,
+            );
+        }
+    }
+
+    /// A write that only a `[&x]` capture refuses: a by-value capture's permission is its closure's.
+    fn check_write_through_shared_capture_only(&mut self, expr: &TypedExpr, state: &FlowState) {
         let Some(place) = place_from_expr(expr) else {
             return;
         };
@@ -1104,7 +1145,10 @@ impl<'a> Checker<'a> {
 
     fn observe_closure_expr(
         &mut self,
-        call_multiplicity: crate::data::types::CallMultiplicity,
+        (call_multiplicity, call_mutation): (
+            crate::data::types::CallMultiplicity,
+            crate::data::types::CallMutation,
+        ),
         (params, body): (&[crate::data::ast::Param], &TypedBlock),
         captures: CaptureEntries<'_>,
         current_module: &[String],
@@ -1126,6 +1170,9 @@ impl<'a> Checker<'a> {
             );
             if by_value && call_multiplicity != crate::data::types::CallMultiplicity::Once {
                 closure_state.mark_reusable_capture(name);
+                if call_mutation != crate::data::types::CallMutation::Mutating {
+                    closure_state.mark_reading_capture(name);
+                }
             }
             if !by_value {
                 closure_state
@@ -1252,6 +1299,33 @@ impl<'a> Checker<'a> {
     /// What must still hold is that the write can be *reached*: `p.f = v`
     /// requires a valid `p`, and `*p = v` a valid `p`, both handled by the
     /// per-variant recursion below.
+    /// An assignment through a by-value capture of a closure that may not write it (legality-25).
+    fn check_write_to_assignment_target(
+        &mut self,
+        target: &TypedPlace,
+        (span, ty): (&Span, &Type),
+        state: &FlowState,
+    ) {
+        let Some(place) = from_typed_place(target) else {
+            return;
+        };
+        if state.is_shared_ref_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                span.clone(),
+                type_bucket(ty),
+                MoveViolationKind::WriteThroughSharedCapture,
+            );
+        } else if state.is_reading_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                span.clone(),
+                type_bucket(ty),
+                MoveViolationKind::WriteToCaptureWithoutVar,
+            );
+        }
+    }
+
     fn observe_assignment_target(
         &mut self,
         typed_place: &TypedPlace,
@@ -2434,6 +2508,11 @@ fn violation_message(violation: &MoveViolation) -> String {
         MoveViolationKind::WriteThroughSharedCapture => format!(
             "`{}` is captured by shared reference; use `&var {}`",
             violation.binding, violation.binding
+        ),
+        MoveViolationKind::WriteToCaptureWithoutVar => format!(
+            "closure writes captured `{0}`; write `var` (the closure then mutates its own copy), stop \
+             mutating it, or share it with `[&var {0}]`",
+            violation.binding
         ),
         MoveViolationKind::ConsumedCaptureWithoutOnce => format!(
             "closure consumes captured `{}`; write `once`",
