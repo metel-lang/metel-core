@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 
 mod bodies;
+mod composition;
 mod flows;
 use flows::{Aspects, Kind, Scope, Table};
 
@@ -48,6 +49,7 @@ pub fn resolve_and_expand(
 ) -> Result<std::rc::Rc<ResolvedNames>, MetelError> {
     let names = crate::pipeline::name_resolution::name_resolver::resolve(graph)?;
     expand(graph, &names)?;
+    composition::lower(graph, &names)?;
     Ok(names)
 }
 

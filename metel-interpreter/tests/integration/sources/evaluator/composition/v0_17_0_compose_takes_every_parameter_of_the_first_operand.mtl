@@ -1,0 +1,15 @@
+fun seven() -> i64 { 7 }
+fun add(x: i64, y: i64) -> i64 { x + y }
+fun dbl(x: i64) -> i64 { x * 2 }
+fun id<T>(x: T) -> T { x }
+
+fun main() {
+    let none := seven >-> dbl;
+    assert(none() == 14);
+    let both := add >-> dbl;
+    assert(both(1, 2) == 6);
+    let generic := id >-> dbl;
+    assert(generic(3) == 6);
+    let typed: fun(i64): i64 := id >-> dbl;
+    assert(typed(5) == 10);
+}

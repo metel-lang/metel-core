@@ -1,0 +1,8 @@
+fun id(n: i64) -> i64 { n }
+
+fun main() {
+    let s := "a".to_string();
+    let step := [s] |n: i64| { s.len() as i64 + n };
+    let g := id >-> step;
+    let h := step;
+}

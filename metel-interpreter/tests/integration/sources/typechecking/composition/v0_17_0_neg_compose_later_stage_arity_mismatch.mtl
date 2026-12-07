@@ -1,0 +1,7 @@
+fun inc(x: i64) -> i64 { x + 1 }
+fun add(x: i64, y: i64) -> i64 { x + y }
+
+fun main() {
+    // A later stage takes one parameter, the result of the stage before it.
+    let f := inc >-> add;
+}

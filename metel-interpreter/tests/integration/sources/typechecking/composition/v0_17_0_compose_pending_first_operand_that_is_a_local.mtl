@@ -1,0 +1,6 @@
+fun id(n: i64) -> i64 { n }
+
+fun main() {
+    let a := id;
+    let g := a >-> id;
+}

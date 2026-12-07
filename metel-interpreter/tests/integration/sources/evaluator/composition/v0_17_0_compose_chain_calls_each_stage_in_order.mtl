@@ -1,0 +1,14 @@
+fun inc(x: i64) -> i64 { x + 1 }
+fun dbl(x: i64) -> i64 { x * 2 }
+
+fun main() {
+    let two := inc >-> dbl;
+    assert(two(3) == 8);
+    assert(two(4) == 10);
+    let three := inc >-> dbl >-> inc;
+    assert(three(3) == 9);
+    // A local that holds a function is an operand too.
+    let triple := |x: i64| { x * 3 };
+    let mixed := inc >-> triple;
+    assert(mixed(1) == 6);
+}
