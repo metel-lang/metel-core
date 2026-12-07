@@ -1031,6 +1031,27 @@ fn element_qualifiers_match(a: &InferType, b: &InferType) -> bool {
     }
 }
 
+/// Whether a function value of type `found` may be passed where `expected` is the parameter type, on the
+/// capability chain alone (closures legality-29). Unification does not decide this while either type still
+/// has a variable in it, so the call site asks it again once the argument's type is known (legality-18).
+/// Both must be function types; anything else fits here and is judged by unification.
+#[must_use]
+pub(in crate::pipeline::type_checking) fn function_capability_fits(
+    expected: &InferType,
+    found: &InferType,
+) -> bool {
+    match (expected, found) {
+        (
+            InferType::Fun(_, _, call, _, mutation),
+            InferType::Fun(_, _, found_call, _, found_mutation),
+        ) => fun_qualifiers_widen(
+            (*found_call, UseMultiplicity::Move, *found_mutation),
+            (*call, UseMultiplicity::Move, *mutation),
+        ),
+        _ => true,
+    }
+}
+
 /// Whether a function type with the `found` qualifiers may be read as one with the `expected` ones: by
 /// dropping `Copy`, a many call to a once one, a reading one to a mutating one (RFC-0232 rule 6).
 fn fun_qualifiers_widen(

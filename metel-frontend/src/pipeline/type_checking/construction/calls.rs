@@ -675,6 +675,23 @@ pub(super) fn construct_call(
     // known.
     if let Type::Fun(params, ..) = fun_ty_for_hints {
         for (arg, param) in typed_args.iter().zip(params.iter()) {
+            // `unify` leaves the capability of a function alone while its result type was still a variable,
+            // so a `var` or `once` function for a slot that asks for less is caught here, where both types
+            // are known (closures legality-18 and legality-29).
+            if !type_engine::function_capability_fits(
+                &type_to_infer(param),
+                &type_to_infer(arg.ty()),
+            ) {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0001,
+                    format!(
+                        "argument type mismatch: expected `{param}`, got `{}`; the argument needs more \
+                         of the capability chain (reusable, `var`, `once`) than the parameter allows",
+                        arg.ty()
+                    ),
+                    arg.span(),
+                ));
+            }
             if let (
                 Type::Fun(.., crate::data::types::UseMultiplicity::Copy, _),
                 Type::Fun(.., crate::data::types::UseMultiplicity::Move, _),
