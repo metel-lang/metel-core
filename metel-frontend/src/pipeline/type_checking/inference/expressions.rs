@@ -2865,7 +2865,8 @@ fn infer_expr_inner(
             }
             // A listed by-value capture consumed in the body (returned, bound, passed on) consumes
             // the environment when its type is not `Copy`; that needs `once` (legality-8).
-            if *call_multiplicity != crate::data::types::CallMultiplicity::Once {
+            let mut call_multiplicity = *call_multiplicity;
+            if call_multiplicity != crate::data::types::CallMultiplicity::Once {
                 let mut consumed = Vec::new();
                 let mut consume_bound: std::collections::BTreeSet<String> =
                     params.iter().map(|p| p.name.clone()).collect();
@@ -2875,7 +2876,24 @@ fn infer_expr_inner(
                     &mut consumed,
                 );
                 if let Some((name, ty)) = first_consumed_capture(captures, &consumed, span, ctx)? {
-                    ctx.record_closure_once_obligation(span.clone(), name, ty);
+                    // Legality-8: a body that consumes a non-`Copy` capture makes the literal `once`
+                    // without writing it. Where the type is not known yet the obligation waits, and a
+                    // slot that asks for less is then reported as before.
+                    let resolved = ctx.solve()?.apply(&ty);
+                    let assumptions = ctx.current_aspect_assumptions();
+                    if super::super::type_engine::free_vars(&resolved).is_empty()
+                        && !super::super::capture_has_copy_grant(
+                            ctx,
+                            &resolved,
+                            ctx.current_module_path(),
+                            &assumptions,
+                        )
+                    {
+                        call_multiplicity = crate::data::types::CallMultiplicity::Once;
+                        ctx.record_closure_inferred_once(span.clone());
+                    } else {
+                        ctx.record_closure_once_obligation(span.clone(), name, ty);
+                    }
                 }
             }
             ctx.pop_loop_depth(saved_loop_depth);
@@ -2887,9 +2905,14 @@ fn infer_expr_inner(
             Ok(InferType::Fun(
                 param_types,
                 Box::new(ret_ty),
-                *call_multiplicity,
+                call_multiplicity,
                 crate::data::types::UseMultiplicity::Move,
-                *call_mutation,
+                // `once var` is `once` (closures legality-29).
+                if call_multiplicity == crate::data::types::CallMultiplicity::Once {
+                    crate::data::types::CallMutation::Reading
+                } else {
+                    *call_mutation
+                },
             ))
         }
         Expr::Match(m) => infer_match(m, ctx, fun_generalizations),

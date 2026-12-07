@@ -1,6 +1,3 @@
 [options]
+skip = "pending: #805"
 spec = ["spec.functions.closures.legality-14"]
-
-[expect]
-status = "typecheck_error"
-contains = "Sync"

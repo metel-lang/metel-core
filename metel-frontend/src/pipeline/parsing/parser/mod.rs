@@ -4191,6 +4191,11 @@ fn parse_type_expr(
                     _ => {}
                 }
             }
+            // `once var` is `once`: the capability chain has three steps, and `once` is the top one
+            // whatever else is written (closures legality-29).
+            if call_multiplicity == CallMultiplicity::Once {
+                call_mutation = CallMutation::Reading;
+            }
             Ok(TypeExpr::Fun {
                 params,
                 return_type,

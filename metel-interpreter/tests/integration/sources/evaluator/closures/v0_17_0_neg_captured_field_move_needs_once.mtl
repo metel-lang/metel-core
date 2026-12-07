@@ -1,3 +1,4 @@
+// RFC-0262 (legality-8): the literal is `once` without being written so, and the second call uses a moved value.
 // metel-core#2295: moving a field out of a capture consumes the environment.
 fun take(s: String) {}
 struct Inner { pub name: String }

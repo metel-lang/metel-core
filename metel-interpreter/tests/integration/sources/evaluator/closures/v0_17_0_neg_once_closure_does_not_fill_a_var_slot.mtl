@@ -1,0 +1,8 @@
+// RFC-0262 (legality-29): a `once` closure fills only a `once` slot, so a `var` slot does not take it.
+fun call_var(f: var fun(): i64) -> i64 { f() }
+
+fun main() {
+    let s := "a".to_string();
+    let c := [s] once || { let u := s; u.len() };
+    assert(call_var(c) == 1);
+}

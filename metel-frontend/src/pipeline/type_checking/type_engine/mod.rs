@@ -1037,9 +1037,15 @@ fn fun_qualifiers_widen(
     (found_call, found_use, found_mutation): (CallMultiplicity, UseMultiplicity, CallMutation),
     (call, use_multiplicity, mutation): (CallMultiplicity, UseMultiplicity, CallMutation),
 ) -> bool {
-    (found_call == call || found_call == CallMultiplicity::Many)
+    // The capability chain, reusable < `var` < `once` (closures legality-29): a closure fits a slot
+    // that asks for as much of it as the closure gives, or more. `once var` is `once`.
+    let rank = |call: CallMultiplicity, mutation: CallMutation| match (call, mutation) {
+        (CallMultiplicity::Once, _) => 2,
+        (_, CallMutation::Mutating) => 1,
+        _ => 0,
+    };
+    rank(found_call, found_mutation) <= rank(call, mutation)
         && (found_use == use_multiplicity || found_use == UseMultiplicity::Copy)
-        && (found_mutation == mutation || found_mutation == CallMutation::Reading)
 }
 
 /// Whether two types that unified take the same kind of reference, and function types the same qualifiers,
@@ -6496,7 +6502,7 @@ impl TypeDefinitionRegistry {
             }
             // `Var` is answered by the assumption lookup above and cannot
             // reach here; `Never` implements nothing.
-            InferType::Fun(_, _, _, use_multiplicity, call_mutation) => {
+            InferType::Fun(_, _, _, use_multiplicity, _) => {
                 if self.function_type_is_callable(current_module, ty, aspect_name) {
                     return true;
                 }
@@ -6504,9 +6510,10 @@ impl TypeDefinitionRegistry {
                 if is_copy || aspect_name == "Clone" {
                     *use_multiplicity == UseMultiplicity::Copy
                 } else {
-                    // RFC-0153 reserves the mutating-closure `!Sync` rule here until
-                    // RFC-0096 owns the wider callable auto-trait model.
-                    aspect_name == "Sync" && *call_mutation != CallMutation::Mutating
+                    // A call of a `var` closure needs `&var self`, which a shared reference cannot
+                    // supply, so the capability is no input to `Sync` (closures legality-14). What the
+                    // captures allow is the closure environment's to say (RFC-0275).
+                    aspect_name == "Sync"
                 }
             }
             InferType::Concrete(other) => {
@@ -8400,6 +8407,9 @@ pub struct InferContext {
     /// keyed by the closure's span (metel-core#1676). Construction joins them with the writes it
     /// finds syntactically, so legality-25's `var` check sees every form.
     closure_capture_writes: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// The closure literals whose body consumes a non-`Copy` capture, so they are `once` without writing it
+    /// (closures legality-8, metel-core#2389).
+    closure_inferred_once: std::collections::HashSet<Span>,
     /// Captures a closure consumes by calling a `once` function held in them. Syntax alone cannot
     /// tell such a call from a call of a reusable function.
     closure_capture_call_consumes: HashMap<Span, std::collections::BTreeSet<String>>,
@@ -8544,6 +8554,7 @@ impl InferContext {
             closure_return_types: HashMap::new(),
             closure_param_types: HashMap::new(),
             closure_capture_writes: HashMap::new(),
+            closure_inferred_once: std::collections::HashSet::new(),
             closure_capture_call_consumes: HashMap::new(),
             closure_capture_receivers: HashMap::new(),
             closure_write_violations: HashMap::new(),
@@ -10948,6 +10959,14 @@ impl InferContext {
     #[must_use]
     pub fn closure_param_types(&self) -> &HashMap<Span, InferType> {
         &self.closure_param_types
+    }
+
+    pub(super) fn record_closure_inferred_once(&mut self, span: Span) {
+        self.closure_inferred_once.insert(span);
+    }
+
+    pub(super) fn closure_inferred_once(&self) -> &std::collections::HashSet<Span> {
+        &self.closure_inferred_once
     }
 
     #[must_use]

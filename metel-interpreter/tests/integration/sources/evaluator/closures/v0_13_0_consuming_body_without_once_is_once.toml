@@ -1,9 +1,3 @@
 [options]
 arch_verifies = ["arch.move-check.requirement-3"]
-error = ["T0027"]
 spec = ["spec.functions.closures.legality-8"]
-
-[expect]
-status = "typecheck_error"
-code = "T0027"
-contains = "once"

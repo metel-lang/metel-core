@@ -1,3 +1,4 @@
+// RFC-0262 (legality-8): the literal is `once`, and the declared result asks for less, so it does not fit.
 // metel-core#2300: a variant payload is taken in a returned closure too.
 fun take(s: String) {}
 enum Message { Text { body: String }, Empty }

@@ -1,3 +1,4 @@
+// RFC-0262 (legality-8): the literal is `once` without being written so, and the second call uses a moved value.
 // metel-core#2300: a struct pattern takes the fields it binds.
 fun take(s: String) {}
 struct Wrapper { pub name: String }

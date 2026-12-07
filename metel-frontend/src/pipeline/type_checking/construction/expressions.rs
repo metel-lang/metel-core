@@ -45,14 +45,14 @@ fn verify_shared_capture_writes(
 /// (the set the `Copy` check walks).
 fn verify_var_for_capture_writes(
     capture_specs: &[crate::data::ast::CaptureSpec],
-    call_mutation: crate::data::types::CallMutation,
+    write_permitted: bool,
     listed: &std::collections::BTreeSet<String>,
     writes: &std::collections::BTreeSet<String>,
     use_site: &dyn Fn(&str) -> Span,
     span: &Span,
     ctx: &ConstructCtx,
 ) -> Result<(), MetelError> {
-    if call_mutation == crate::data::types::CallMutation::Mutating {
+    if write_permitted {
         return Ok(());
     }
     for name in writes {
@@ -128,6 +128,7 @@ fn verify_called_captures(
         ));
     }
     if call_mutation != crate::data::types::CallMutation::Mutating
+        && call_multiplicity != crate::data::types::CallMultiplicity::Once
         && let Some(name) = &called.mutated
     {
         return Err(MetelError::type_error(
@@ -149,7 +150,7 @@ fn verify_closure_capture_list(
     span: &Span,
     ctx: &mut ConstructCtx,
 ) -> Result<Vec<crate::data::ast::CaptureSpec>, MetelError> {
-    verify_capture_specs(capture_specs, call_mutation, ctx)?;
+    verify_capture_specs(capture_specs, call_multiplicity, call_mutation, ctx)?;
     let mut bound: std::collections::BTreeSet<String> =
         params.iter().map(|param| param.name.clone()).collect();
     let mut reads = std::collections::BTreeSet::new();
@@ -229,9 +230,13 @@ fn verify_closure_capture_list(
         }
     }
 
+    // A written `var` or `once`, or a `var` or `once` slot, permits a write to a by-value capture
+    // (legality-25): `once` is above `var` on the capability chain.
+    let write_permitted = call_mutation == crate::data::types::CallMutation::Mutating
+        || call_multiplicity == crate::data::types::CallMultiplicity::Once;
     verify_var_for_capture_writes(
         capture_specs,
-        call_mutation,
+        write_permitted,
         &listed,
         &writes,
         &use_site,
@@ -275,6 +280,7 @@ fn verify_closure_capture_list(
 // arch-implements: ["arch.move-check.requirement-3"]
 fn verify_capture_specs(
     capture_specs: &[crate::data::ast::CaptureSpec],
+    call_multiplicity: crate::data::types::CallMultiplicity,
     call_mutation: crate::data::types::CallMutation,
     ctx: &ConstructCtx,
 ) -> Result<(), MetelError> {
@@ -294,7 +300,10 @@ fn verify_capture_specs(
                     span,
                 ));
             }
-            if call_mutation != crate::data::types::CallMutation::Mutating {
+            // `once` is above `var` on the capability chain, so it satisfies a `&var` capture.
+            if call_mutation != crate::data::types::CallMutation::Mutating
+                && call_multiplicity != crate::data::types::CallMultiplicity::Once
+            {
                 return Err(MetelError::type_error(
                     TypeErrorCode::T0028,
                     "a `&var` capture makes this closure `var`; write the `var` qualifier: `[...] var |...| { ... }`",
@@ -2453,6 +2462,9 @@ fn construct_expr_inner(
                 Some(Type::Fun(_, _, expected_multiplicity, _, expected_mutation)) => {
                     (*expected_multiplicity, *expected_mutation)
                 }
+                _ if ctx.resolved_facts.closure_is_inferred_once(span) => {
+                    (crate::data::types::CallMultiplicity::Once, *call_mutation)
+                }
                 _ => (*call_multiplicity, *call_mutation),
             };
             // For an implicit (no `[...]` list) closure, this also
@@ -2570,7 +2582,12 @@ fn construct_expr_inner(
                 Box::new(ret_ty),
                 effective_multiplicity,
                 use_multiplicity,
-                effective_mutation,
+                // `once var` is `once` (closures legality-29).
+                if effective_multiplicity == crate::data::types::CallMultiplicity::Once {
+                    crate::data::types::CallMutation::Reading
+                } else {
+                    effective_mutation
+                },
             );
             Ok(TypedExpr::Closure {
                 capture_ids: ctx.capture_local_ids(&effective_captures),
