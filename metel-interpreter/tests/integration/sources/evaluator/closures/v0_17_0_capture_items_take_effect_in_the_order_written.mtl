@@ -1,0 +1,15 @@
+// RFC-0273 dynamics-15: a bare `[n]` copies `n` at its own position, so it sees the value before a later item's effect.
+fun bump(n: &var i64) -> i64 {
+    *n = *n + 1;
+    *n
+}
+
+fun main() {
+    var n := 0;
+    let before := [a = n, b = bump(&var n)] || { a * 10 + b };
+    assert(before() == 1);
+
+    var m := 0;
+    let after := [b = bump(&var m), a = m] || { a * 10 + b };
+    assert(after() == 11);
+}

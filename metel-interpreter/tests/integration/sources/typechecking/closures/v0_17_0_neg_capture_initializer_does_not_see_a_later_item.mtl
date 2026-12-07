@@ -1,0 +1,4 @@
+// RFC-0273 legality-33: nor a later item.
+fun main() {
+    let f := [a = b, b = 1] || { a }; // ERROR[T0003]
+}

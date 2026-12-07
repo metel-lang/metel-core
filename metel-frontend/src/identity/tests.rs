@@ -533,15 +533,36 @@ fn let_and_mut_rhs_do_not_see_their_own_bindings() {
 
 #[test]
 fn nested_closure_capture_uses_resolve_to_the_enclosing_binding() {
-    let a = Fixture::build(
-        "fun main() { var x := 1; let f := [x, &x, &var x, x.clone()] var |p| { x + p }; }",
-    );
+    let a =
+        Fixture::build("fun main() { var x := 1; let f := [x, &x, &var x] var |p| { x + p }; }");
     let x = a.binding_named("x");
     assert_eq!(
         a.map().references_to(x).count(),
-        5,
-        "four capture specifications and the closure-body use resolve to outer x"
+        4,
+        "three capture specifications and the closure-body use resolve to outer x"
     );
+}
+
+#[test]
+fn clone_capture_introduces_its_own_binding_and_reads_the_outer_one() {
+    // RFC-0273 section 3: `[x.clone()]` is `[x = x.clone()]`, so the body sees the introduced `x`.
+    let a = Fixture::build("fun main() { let x := 1; let f := [x.clone()] |p| { x + p }; }");
+    let x = a.bindings_named("x");
+    assert_eq!(
+        x.len(),
+        2,
+        "the outer `x` and the one the capture introduces"
+    );
+    let uses: Vec<usize> = x
+        .iter()
+        .map(|binding| a.map().references_to(*binding).count())
+        .collect();
+    assert_eq!(
+        uses.iter().sum::<usize>(),
+        2,
+        "the receiver reads one, the body the other"
+    );
+    assert!(uses.iter().all(|count| *count == 1), "{uses:?}");
 }
 
 #[test]

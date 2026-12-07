@@ -559,6 +559,9 @@ pub enum TypedExpr {
         capture_ids: Vec<Option<LocalId>>,
         /// Current types at closure creation, parallel to `captures`.
         capture_entry_types: Vec<Option<Type>>,
+        /// RFC-0273: the typed initializer of each `[name = expression]` item, parallel to `captures`, `None` for
+        /// every other form. Evaluated in the enclosing scope, in order, when the closure is created.
+        capture_inits: Vec<Option<TypedExpr>>,
         call_multiplicity: CallMultiplicity,
         call_mutation: CallMutation,
         params: Vec<Param>,

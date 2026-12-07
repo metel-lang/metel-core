@@ -1,0 +1,7 @@
+// RFC-0273 legality-33: initializers see the enclosing scope, so `a` in `b = a` is the outer one; the closure's own
+// parameters shadow an introduced name.
+fun main() {
+    let a := 7;
+    let f := [a = 1, b = a] |a: i64| { a * 10 + b };
+    assert(f(9) == 97);
+}

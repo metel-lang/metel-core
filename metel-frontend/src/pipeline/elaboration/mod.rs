@@ -369,6 +369,20 @@ fn elaborate_place(place: &mut TypedPlace, cx: &ElabCtx<'_>) {
     }
 }
 
+/// A closure's initializers (RFC-0273) are enclosing code evaluated when it is created, and its body is the code it runs.
+fn elaborate_closure(
+    body: &mut TypedBlock,
+    capture_inits: &mut [Option<TypedExpr>],
+    cx: &ElabCtx<'_>,
+) {
+    for init in capture_inits.iter_mut().flatten() {
+        elaborate_expr(init, cx);
+    }
+    elaborate_block(body, cx);
+}
+
+// One arm per expression form; splitting it would scatter a single dispatch table.
+#[allow(clippy::too_many_lines)]
 fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
     match expr {
         TypedExpr::MethodCall {
@@ -450,9 +464,12 @@ fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
                 elaborate_block(b, cx);
             }
         }
-        TypedExpr::Loop { body, .. } | TypedExpr::Closure { body, .. } => {
-            elaborate_block(body, cx);
-        }
+        TypedExpr::Loop { body, .. } => elaborate_block(body, cx),
+        TypedExpr::Closure {
+            body,
+            capture_inits,
+            ..
+        } => elaborate_closure(body, capture_inits, cx),
         TypedExpr::Match(m) => elaborate_match(m, cx),
         TypedExpr::StructLiteral { fields, .. } => {
             for (_, e) in fields.iter_mut() {

@@ -1,0 +1,14 @@
+// RFC-0273 dynamics-15: an initializer is evaluated once, when the closure is created, never by a call.
+fun tick(counter: &var i64) -> i64 {
+    *counter = *counter + 1;
+    *counter
+}
+
+fun main() {
+    var counter := 0;
+    let f := [stamp = tick(&var counter)] || { stamp };
+    assert(counter == 1);
+    assert(f() == 1);
+    assert(f() == 1);
+    assert(counter == 1);
+}

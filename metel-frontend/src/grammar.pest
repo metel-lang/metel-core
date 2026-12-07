@@ -383,7 +383,8 @@ loop_expr   = { "loop" ~ block }
 // RFC-0219: `copy` is not a closure-literal qualifier; the parser rejects it with an explanation.
 closure_expr = { capture_list? ~ copy_kw? ~ once_kw? ~ mut_kw? ~ "|" ~ param_list? ~ "|" ~ ("->" ~ type_expr)? ~ block }
 capture_list = { "[" ~ (capture_item ~ ("," ~ capture_item)* ~ ","?)? ~ "]" }
-capture_item = { "&" ~ mut_kw ~ ident | "&" ~ ident | ident ~ "." ~ clone_kw ~ "(" ~ ")" | ident }
+// RFC-0273: `name = expression` captures the value of an expression of the enclosing scope.
+capture_item = { "&" ~ mut_kw ~ ident | "&" ~ ident | ident ~ "=" ~ !"=" ~ expr | ident ~ "." ~ clone_kw ~ "(" ~ ")" | ident }
 
 struct_literal = { type_path ~ "{" ~ (struct_field_init ~ ("," ~ struct_field_init)* ~ ","?)? ~ "}" }
 struct_field_init = { ident ~ ("=" ~ expr)? }

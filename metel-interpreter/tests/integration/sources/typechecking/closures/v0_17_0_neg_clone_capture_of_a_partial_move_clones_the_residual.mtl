@@ -1,0 +1,11 @@
+// RFC-0273 section 3: `[q.clone()]` is `[q = q.clone()]`. After `q.a` is moved out, `q` is the residual `.{ .b }`, so
+// the capture holds a clone of the residual and has no field `a` to restore. (The owned `[q]` capture, which moves the
+// residual itself, can restore it: see `restore_partially_moved_capture_in_polymorphic_closure`.)
+fun main() {
+    var q := .{ .a = "x".to_string(), .b = "y".to_string() };
+    let a := q.a;
+    let f := [q.clone()] once var || -> .{ .a: String, .b: String } {
+        q.a = "restored".to_string(); // ERROR[T0003]
+        q
+    };
+}

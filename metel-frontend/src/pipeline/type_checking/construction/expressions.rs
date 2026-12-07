@@ -84,6 +84,7 @@ fn called_captures_of(
         };
         match capture {
             crate::data::ast::CaptureSpec::Owned { .. }
+            | crate::data::ast::CaptureSpec::Init { .. }
             | crate::data::ast::CaptureSpec::Clone { .. } => called.by_value.insert(binding),
             crate::data::ast::CaptureSpec::SharedRef { .. } => {
                 called.by_shared_reference.insert(binding)
@@ -152,6 +153,7 @@ fn by_value_capture_names(
             matches!(
                 capture,
                 crate::data::ast::CaptureSpec::Owned { .. }
+                    | crate::data::ast::CaptureSpec::Init { .. }
                     | crate::data::ast::CaptureSpec::Clone { .. }
             )
         })
@@ -2554,6 +2556,41 @@ fn construct_expr_inner(
                 span,
                 ctx,
             )?;
+            // RFC-0273: initializers are expressions of the enclosing scope, typed in the written order with no
+            // expected type, before the closure's own scope opens. Their moves stay in the enclosing flow.
+            let mut capture_inits: Vec<Option<TypedExpr>> = Vec::with_capacity(captures.len());
+            for capture in captures {
+                capture_inits.push(match capture {
+                    crate::data::ast::CaptureSpec::Init { value, .. } => {
+                        Some(construct_expr(value, None, ctx)?)
+                    }
+                    _ => None,
+                });
+            }
+            // `copy` asserts that every capture is `Copy` (RFC-0219), and an initializer's type is only known here.
+            if *asserts_copy {
+                for (capture, init) in captures.iter().zip(&capture_inits) {
+                    if let (
+                        crate::data::ast::CaptureSpec::Init {
+                            name, span: item, ..
+                        },
+                        Some(init),
+                    ) = (capture, init)
+                        && !ctx.registry.type_is_copy(ctx.current_module, init.ty())
+                    {
+                        return Err(MetelError::type_error(
+                            TypeErrorCode::T0001,
+                            format!(
+                                "this closure is written `copy`, but its capture `{name}` is not copyable: `{name}` has \
+                                 type `{}`, which is not `Copy`. A `copy` closure's captures must all be `Copy`; drop \
+                                 `copy` to let the closure be move-only",
+                                init.ty()
+                            ),
+                            item,
+                        ));
+                    }
+                }
+            }
             let param_types: Vec<Type> = params
                 .iter()
                 .map(|p| {
@@ -2593,27 +2630,50 @@ fn construct_expr_inner(
                     .map(|ann| resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, span))
                     .transpose()?
             };
-            let use_multiplicity = if captures.iter().all(|capture| match capture {
-                crate::data::ast::CaptureSpec::SharedRef { .. } => true,
-                crate::data::ast::CaptureSpec::MutRef { .. } => false,
-                crate::data::ast::CaptureSpec::Owned { span, .. }
-                | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx
-                    .lookup_at(span)
-                    .is_some_and(|ty| ctx.registry.type_is_copy(ctx.current_module, ty)),
-            }) {
-                crate::data::types::UseMultiplicity::Copy
-            } else {
-                crate::data::types::UseMultiplicity::Move
-            };
-            let capture_entry_types = ctx.capture_entry_types(&effective_captures);
+            let use_multiplicity =
+                if captures
+                    .iter()
+                    .zip(&capture_inits)
+                    .all(|(capture, init)| match capture {
+                        crate::data::ast::CaptureSpec::SharedRef { .. } => true,
+                        crate::data::ast::CaptureSpec::MutRef { .. } => false,
+                        crate::data::ast::CaptureSpec::Init { .. } => {
+                            init.as_ref().is_some_and(|init| {
+                                ctx.registry.type_is_copy(ctx.current_module, init.ty())
+                            })
+                        }
+                        crate::data::ast::CaptureSpec::Owned { span, .. }
+                        | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx
+                            .lookup_at(span)
+                            .is_some_and(|ty| ctx.registry.type_is_copy(ctx.current_module, ty)),
+                    })
+                {
+                    crate::data::types::UseMultiplicity::Copy
+                } else {
+                    crate::data::types::UseMultiplicity::Move
+                };
+            let mut capture_entry_types = ctx.capture_entry_types(&effective_captures);
+            for (entry, init) in capture_entry_types.iter_mut().zip(&capture_inits) {
+                if let Some(init) = init {
+                    *entry = Some(init.ty().clone());
+                }
+            }
             // Construct with the entry row state. Writes and moves in the closure
             // affect its environment when called, so they cannot escape this pass.
             let entry_flow = ctx.flow.clone();
             ctx.push_scope();
+            for (capture, init) in captures.iter().zip(&capture_inits) {
+                if let (crate::data::ast::CaptureSpec::Init { name, span, .. }, Some(init)) =
+                    (capture, init)
+                {
+                    ctx.bind(name, span, init.ty().clone());
+                }
+            }
             let owned_captures = captures
                 .iter()
                 .filter_map(|capture| match capture {
                     crate::data::ast::CaptureSpec::Owned { span, .. }
+                    | crate::data::ast::CaptureSpec::Init { span, .. }
                     | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx.binding_id_at(span),
                     crate::data::ast::CaptureSpec::SharedRef { .. }
                     | crate::data::ast::CaptureSpec::MutRef { .. } => None,
@@ -2663,6 +2723,7 @@ fn construct_expr_inner(
             Ok(TypedExpr::Closure {
                 capture_ids: ctx.capture_local_ids(&effective_captures),
                 capture_entry_types,
+                capture_inits,
                 captures: effective_captures,
                 call_multiplicity: effective_multiplicity,
                 call_mutation: effective_mutation,

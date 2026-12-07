@@ -5,6 +5,7 @@ pub(super) fn capture_name(capture: &crate::data::ast::CaptureSpec) -> &str {
         crate::data::ast::CaptureSpec::Owned { name, .. }
         | crate::data::ast::CaptureSpec::SharedRef { name, .. }
         | crate::data::ast::CaptureSpec::MutRef { name, .. }
+        | crate::data::ast::CaptureSpec::Init { name, .. }
         | crate::data::ast::CaptureSpec::Clone { name, .. } => name,
     }
 }
@@ -309,6 +310,11 @@ fn collect_closure_expr_uses(
                 collect_closure_body_uses(inner_body, &mut inner_bound, reads, writes, spans);
             } else {
                 for capture in inner_captures {
+                    // RFC-0273: an initializer is evaluated in this closure's body, so what it uses is used here.
+                    if let crate::data::ast::CaptureSpec::Init { value, .. } = capture {
+                        collect_closure_expr_uses(value, bound, reads, writes, spans);
+                        continue;
+                    }
                     let name = capture_name(capture);
                     if !bound.contains(name) {
                         reads.insert(name.to_string());
@@ -689,6 +695,11 @@ fn inner_consumed_names(
         // The nested body consumes from its own environment; building it moves what it lists.
         Expr::Closure { captures, .. } => {
             for capture in captures {
+                // RFC-0273: an initializer is evaluated in this body, in a consuming position.
+                if let crate::data::ast::CaptureSpec::Init { value, .. } = capture {
+                    consume(value, bound, out);
+                    continue;
+                }
                 if let crate::data::ast::CaptureSpec::Owned { name, span } = capture
                     && !bound.contains(name)
                 {
@@ -745,11 +756,35 @@ fn collect_pattern_bindings(
     }
 }
 
+/// RFC-0273 section 3: the span of `x` when the item is `x = x.clone()`, which is also how `[x.clone()]` parses. The
+/// generic-body analysis keeps modelling it as a clone of the enclosing `x`, as it did before the form was sugar.
+pub(super) fn clone_sugar_source(capture: &crate::data::ast::CaptureSpec) -> Option<&Span> {
+    let crate::data::ast::CaptureSpec::Init { name, value, .. } = capture else {
+        return None;
+    };
+    let Expr::MethodCall {
+        receiver,
+        method,
+        args,
+        ..
+    } = value.as_ref()
+    else {
+        return None;
+    };
+    match receiver.as_ref() {
+        Expr::Ident(source, span) if method == "clone" && args.is_empty() && source == name => {
+            Some(span)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn capture_span(capture: &crate::data::ast::CaptureSpec) -> &Span {
     match capture {
         crate::data::ast::CaptureSpec::Owned { span, .. }
         | crate::data::ast::CaptureSpec::SharedRef { span, .. }
         | crate::data::ast::CaptureSpec::MutRef { span, .. }
+        | crate::data::ast::CaptureSpec::Init { span, .. }
         | crate::data::ast::CaptureSpec::Clone { span, .. } => span,
     }
 }

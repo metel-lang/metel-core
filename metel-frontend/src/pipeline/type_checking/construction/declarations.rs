@@ -128,6 +128,17 @@ pub(super) fn construct_decl(decl: &Decl, ctx: &mut ConstructCtx) -> Result<Type
                 {
                     return Err(err);
                 }
+                if let Some(crate::data::ast::CaptureSpec::Init { span, .. }) = captures
+                    .iter()
+                    .find(|capture| matches!(capture, crate::data::ast::CaptureSpec::Init { .. }))
+                {
+                    return Err(MetelError::type_error(
+                        TypeErrorCode::T0026,
+                        "a closure that is generic cannot have a capture initializer yet (RFC-0273); \
+                         annotate the parameters so that the closure has one type",
+                        span,
+                    ));
+                }
                 let definition =
                     closure_definition(ld, params, return_type.as_ref(), body, cls_span, ctx)?;
                 return Ok(TypedDecl::Let(TypedLetDecl {

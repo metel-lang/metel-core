@@ -188,6 +188,11 @@ impl Walker<'_, '_> {
                 | CaptureSpec::SharedRef { name, span }
                 | CaptureSpec::MutRef { name, span }
                 | CaptureSpec::Clone { name, span } => (name, span),
+                // RFC-0273: an expression of the enclosing scope, resolved before the names it introduces.
+                CaptureSpec::Init { value, .. } => {
+                    self.resolve_expr(value);
+                    continue;
+                }
             };
             self.record_ref(name, span);
         }
@@ -196,6 +201,11 @@ impl Walker<'_, '_> {
     fn resolve_closure(&mut self, captures: &[CaptureSpec], params: &[Param], body: &Block) {
         self.resolve_capture_refs(captures);
         self.push_scope();
+        for capture in captures {
+            if let CaptureSpec::Init { name, .. } = capture {
+                self.bind_local(name);
+            }
+        }
         for param in params {
             self.bind_local(&param.name);
         }

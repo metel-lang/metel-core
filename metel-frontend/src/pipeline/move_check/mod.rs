@@ -123,6 +123,8 @@ pub struct MoveCheckReport {
 struct CaptureEntries<'a> {
     specs: &'a [CaptureSpec],
     types: &'a [Option<Type>],
+    /// RFC-0273: the typed initializer of each `name = expression` item, parallel to `specs` (empty when none).
+    inits: &'a [Option<TypedExpr>],
     span: &'a Span,
 }
 
@@ -783,6 +785,7 @@ impl<'a> Checker<'a> {
             TypedExpr::Closure {
                 captures,
                 capture_entry_types,
+                capture_inits,
                 call_multiplicity,
                 call_mutation,
                 params,
@@ -795,6 +798,7 @@ impl<'a> Checker<'a> {
                 CaptureEntries {
                     specs: captures,
                     types: capture_entry_types,
+                    inits: capture_inits,
                     span,
                 },
                 current_module,
@@ -812,6 +816,7 @@ impl<'a> Checker<'a> {
                     captures: CaptureEntries {
                         specs: captures,
                         types: capture_entry_types,
+                        inits: &[],
                         span,
                     },
                     definition: definition.as_deref(),
@@ -1187,14 +1192,18 @@ impl<'a> Checker<'a> {
         for capture in captures.specs {
             let name = match capture {
                 CaptureSpec::Owned { name, .. }
+                | CaptureSpec::Init { name, .. }
                 | CaptureSpec::Clone { name, .. }
                 | CaptureSpec::SharedRef { name, .. }
                 | CaptureSpec::MutRef { name, .. } => name,
             };
-            closure_state.inherit_capture_moves(state, name);
+            // An introduced name is no binding of the enclosing scope, so there is no moved state to inherit.
+            if !matches!(capture, CaptureSpec::Init { .. }) {
+                closure_state.inherit_capture_moves(state, name);
+            }
             let by_value = matches!(
                 capture,
-                CaptureSpec::Owned { .. } | CaptureSpec::Clone { .. }
+                CaptureSpec::Owned { .. } | CaptureSpec::Init { .. } | CaptureSpec::Clone { .. }
             );
             if by_value && call_multiplicity != crate::data::types::CallMultiplicity::Once {
                 closure_state.mark_reusable_capture(name);
@@ -1813,9 +1822,17 @@ impl<'a> Checker<'a> {
         current_module: &[String],
         state: &mut FlowState,
     ) {
-        for (capture, ty) in captures.specs.iter().zip(captures.types) {
+        for (index, (capture, ty)) in captures.specs.iter().zip(captures.types).enumerate() {
+            // RFC-0273: the initializer is ordinary enclosing code, observed at its own position in the list.
+            if matches!(capture, CaptureSpec::Init { .. }) {
+                if let Some(Some(init)) = captures.inits.get(index) {
+                    self.consume_expr(init, current_module, state);
+                }
+                continue;
+            }
             let Some(ty) = ty else { continue };
             let (name, owned) = match capture {
+                CaptureSpec::Init { .. } => continue,
                 CaptureSpec::Owned { name, .. } => (name, true),
                 CaptureSpec::Clone { name, .. }
                 | CaptureSpec::SharedRef { name, .. }

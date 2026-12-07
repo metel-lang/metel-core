@@ -881,6 +881,7 @@ impl<'a> ConstructCtx<'a> {
                     CaptureSpec::Owned { span, .. }
                     | CaptureSpec::SharedRef { span, .. }
                     | CaptureSpec::MutRef { span, .. }
+                    | CaptureSpec::Init { span, .. }
                     | CaptureSpec::Clone { span, .. } => span,
                 };
                 self.local_binding_at(span)
@@ -909,6 +910,8 @@ impl<'a> ConstructCtx<'a> {
                     CaptureSpec::Owned { span, .. } | CaptureSpec::Clone { span, .. } => {
                         (span, true)
                     }
+                    // A generic closure with an initializer is rejected before this is asked.
+                    CaptureSpec::Init { .. } => return None,
                     CaptureSpec::SharedRef { span, .. } | CaptureSpec::MutRef { span, .. } => {
                         (span, false)
                     }
@@ -2743,7 +2746,8 @@ fn closure_copy_assertion_error(
     use crate::data::ast::CaptureSpec;
     for capture in captures {
         let (name, span, why) = match capture {
-            CaptureSpec::SharedRef { .. } => continue,
+            // An initializer's type is not known here; the assertion is checked on the typed closure.
+            CaptureSpec::SharedRef { .. } | CaptureSpec::Init { .. } => continue,
             CaptureSpec::MutRef { name, span } => (
                 name,
                 span,

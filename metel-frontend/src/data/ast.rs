@@ -993,10 +993,29 @@ pub enum Expr {
 
 #[derive(Debug, Clone)]
 pub enum CaptureSpec {
-    Owned { name: String, span: Span },
-    SharedRef { name: String, span: Span },
-    MutRef { name: String, span: Span },
-    Clone { name: String, span: Span },
+    Owned {
+        name: String,
+        span: Span,
+    },
+    /// RFC-0273: `name = expression`. The expression is of the enclosing scope and is evaluated once, when the
+    /// closure is created; `name` is an owned capture holding its value.
+    Init {
+        name: String,
+        value: Box<Expr>,
+        span: Span,
+    },
+    SharedRef {
+        name: String,
+        span: Span,
+    },
+    MutRef {
+        name: String,
+        span: Span,
+    },
+    Clone {
+        name: String,
+        span: Span,
+    },
 }
 
 impl Expr {

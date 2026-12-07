@@ -331,6 +331,8 @@ pub enum DefinitionKind {
     Param,
     /// A closure parameter.
     ClosureParam,
+    /// A capture introduced by an initializer, `[name = expression]` (RFC-0273).
+    CaptureInit,
     /// A `let` binding.
     Let,
     /// A `mut` binding.

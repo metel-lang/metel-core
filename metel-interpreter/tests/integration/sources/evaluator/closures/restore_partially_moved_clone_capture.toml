@@ -1,3 +1,0 @@
-[options]
-move_check = true
-spec = ["spec.ownership.widening.dynamics-1", "spec.functions.closures.dynamics-5"]

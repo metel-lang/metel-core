@@ -318,9 +318,16 @@ fn expr_at_expr<'a>(
                     .as_ref()
                     .and_then(|branch| block_expr_at(branch, filename, byte_offset))
             }),
-        TypedExpr::Loop { body, .. } | TypedExpr::Closure { body, .. } => {
-            block_expr_at(body, filename, byte_offset)
-        }
+        TypedExpr::Loop { body, .. } => block_expr_at(body, filename, byte_offset),
+        TypedExpr::Closure {
+            body,
+            capture_inits,
+            ..
+        } => capture_inits
+            .iter()
+            .flatten()
+            .find_map(|init| expr_at_expr(init, filename, byte_offset))
+            .or_else(|| block_expr_at(body, filename, byte_offset)),
         TypedExpr::Return(return_expr) => return_expr
             .value
             .as_deref()

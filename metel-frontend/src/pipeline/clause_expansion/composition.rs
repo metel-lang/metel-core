@@ -371,6 +371,7 @@ fn capture_name(capture: &CaptureSpec) -> &str {
         CaptureSpec::Owned { name, .. }
         | CaptureSpec::SharedRef { name, .. }
         | CaptureSpec::MutRef { name, .. }
+        | CaptureSpec::Init { name, .. }
         | CaptureSpec::Clone { name, .. } => name,
     }
 }

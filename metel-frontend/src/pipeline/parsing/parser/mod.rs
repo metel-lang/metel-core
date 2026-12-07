@@ -2769,19 +2769,45 @@ fn parse_capture_list(
         .map(|item| {
             let span = Span::of(&item, filename);
             let spelling = item.as_str().trim();
-            let name = item
+            let ident = item
                 .clone()
                 .into_inner()
                 .find(|p| p.as_rule() == Rule::ident)
-                .ok_or_else(|| MetelError::internal("capture_item: expected identifier"))?
-                .as_str()
-                .to_string();
+                .ok_or_else(|| MetelError::internal("capture_item: expected identifier"))?;
+            let name = ident.as_str().to_string();
+            // An item is classified from its grammar node, not its text: `[a = b.clone()]` ends in `.clone()`.
+            if let Some(initializer) = item
+                .clone()
+                .into_inner()
+                .find(|p| p.as_rule() == Rule::expr)
+            {
+                return Ok(CaptureSpec::Init {
+                    name,
+                    value: Box::new(parse_expr(initializer, filename)?),
+                    span,
+                });
+            }
             Ok(if spelling.starts_with("&var") {
                 CaptureSpec::MutRef { name, span }
             } else if spelling.starts_with('&') {
                 CaptureSpec::SharedRef { name, span }
             } else if spelling.ends_with(".clone()") {
-                CaptureSpec::Clone { name, span }
+                // RFC-0273 section 3: `[x.clone()]` is `[x = x.clone()]`. The call and the name it reads get spans
+                // of their own, because spans key the facts about a node.
+                let mut call_span = span.clone();
+                call_span.end += 1;
+                CaptureSpec::Init {
+                    value: Box::new(Expr::MethodCall {
+                        receiver: Box::new(Expr::Ident(name.clone(), Span::of(&ident, filename))),
+                        input_first: false,
+                        method: "clone".to_string(),
+                        type_args: vec![],
+                        args: vec![],
+                        span: call_span,
+                    }),
+                    name,
+                    span,
+                }
             } else {
                 CaptureSpec::Owned { name, span }
             })

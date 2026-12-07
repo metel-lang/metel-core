@@ -1,0 +1,17 @@
+// RFC-0273 section 3: `[x.clone()]` is `[x = x.clone()]`, so a type's own `Clone` impl runs.
+struct Counted {
+    n: i64,
+}
+
+extend Counted: Clone {
+    fun clone(&self) -> Self {
+        return Counted(n = self.n + 100);
+    }
+}
+
+fun main() {
+    let c := Counted(n = 1);
+    let f := [c.clone()] || { c.n };
+    assert(f() == 101);
+    assert(c.n == 1);
+}

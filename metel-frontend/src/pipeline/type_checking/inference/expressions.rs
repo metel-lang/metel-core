@@ -2819,6 +2819,18 @@ fn infer_expr_inner(
             span,
             ..
         } => {
+            // Closures legality-5: a binding appears once in a capture list, under any combination of forms.
+            let mut listed: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            for capture in captures {
+                let name = super::super::closure_uses::capture_name(capture);
+                if !listed.insert(name) {
+                    return Err(MetelError::type_error(
+                        TypeErrorCode::T0026,
+                        format!("`{name}` appears more than once in the capture list"),
+                        super::super::closure_uses::capture_span(capture),
+                    ));
+                }
+            }
             check_explicit_closure_captures(captures, params, body, span, ctx)?;
             if captures.is_empty() {
                 record_implicit_closure_captures(params, body, span, ctx);
@@ -2846,14 +2858,37 @@ fn infer_expr_inner(
                 Some(ann) => ann_to_infer(ann, ctx),
                 None => ctx.fresh_var(),
             };
+            // RFC-0273: initializers are expressions of the enclosing scope, evaluated in the written order before
+            // the closure exists, so they are inferred here, outside the closure's scope and before its entry flow.
+            let mut init_types: HashMap<String, InferType> = HashMap::new();
+            for capture in captures {
+                if let crate::data::ast::CaptureSpec::Init { name, value, .. } = capture {
+                    let ty = infer_expr(value, ctx, fun_generalizations)?;
+                    // The clone form is modelled in a generic body as a clone of the enclosing `x`.
+                    if let Some(source) = super::super::closure_uses::clone_sugar_source(capture)
+                        && let Some(entry) =
+                            ctx.narrowed_infertype(name).or_else(|| ctx.lookup(name))
+                    {
+                        ctx.record_definition_capture_type(source.clone(), entry);
+                    }
+                    init_types.insert(name.clone(), ty);
+                }
+            }
             let entry_flow = ctx.flow_ref().clone();
             ctx.push_scope();
             for capture in captures {
+                if let crate::data::ast::CaptureSpec::Init { name, .. } = capture {
+                    if let Some(ty) = init_types.remove(name) {
+                        ctx.bind_owned_capture(name, ty);
+                    }
+                    continue;
+                }
                 let (name, span, owned) = match capture {
                     crate::data::ast::CaptureSpec::Owned { name, span }
                     | crate::data::ast::CaptureSpec::Clone { name, span } => (name, span, true),
                     crate::data::ast::CaptureSpec::SharedRef { name, span }
                     | crate::data::ast::CaptureSpec::MutRef { name, span } => (name, span, false),
+                    crate::data::ast::CaptureSpec::Init { .. } => continue,
                 };
                 // Legality-7: only a local binding is a capture item. A module-level function or value is
                 // resolved by name and needs none, and a name that is nothing is undefined.
@@ -3737,6 +3772,7 @@ fn first_consumed_capture(
             matches!(
                 capture,
                 crate::data::ast::CaptureSpec::Owned { name: n, .. }
+                | crate::data::ast::CaptureSpec::Init { name: n, .. }
                 | crate::data::ast::CaptureSpec::Clone { name: n, .. } if n == name
             )
         })
