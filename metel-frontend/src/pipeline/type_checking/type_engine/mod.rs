@@ -8433,6 +8433,13 @@ pub struct InferContext {
     closure_inferred_once: std::collections::HashSet<Span>,
     /// The held callable that a direct call `f(..)` is being checked as `f.call_mut(..)` for.
     implicit_callable_receiver: Option<String>,
+    /// Why a closure literal was given `once` or `var` without either being written: the capture, and
+    /// whether it is `once`.
+    closure_capability_reasons: HashMap<Span, (String, bool)>,
+    /// The `let` bindings initialized with a closure literal: the declaration's span, the name, the literal.
+    let_literals: Vec<(Span, String, Span)>,
+    /// The names passed as arguments of each call, by the call's span.
+    call_ident_arguments: Vec<(Span, Span)>,
     /// Captures a closure consumes by calling a `once` function held in them. Syntax alone cannot
     /// tell such a call from a call of a reusable function.
     closure_capture_call_consumes: HashMap<Span, std::collections::BTreeSet<String>>,
@@ -8583,6 +8590,9 @@ impl InferContext {
             closure_capture_writes: HashMap::new(),
             closure_inferred_once: std::collections::HashSet::new(),
             implicit_callable_receiver: None,
+            closure_capability_reasons: HashMap::new(),
+            let_literals: Vec::new(),
+            call_ident_arguments: Vec::new(),
             closure_capture_call_consumes: HashMap::new(),
             closure_capture_call_mutates: HashMap::new(),
             closure_inferred_var: std::collections::HashSet::new(),
@@ -11037,6 +11047,59 @@ impl InferContext {
         name: Option<String>,
     ) -> Option<String> {
         std::mem::replace(&mut self.implicit_callable_receiver, name)
+    }
+
+    pub(super) fn record_closure_capability_reason(
+        &mut self,
+        span: Span,
+        name: String,
+        once: bool,
+    ) {
+        self.closure_capability_reasons.insert(span, (name, once));
+    }
+
+    pub(super) fn record_call_ident_argument(&mut self, call: Span, ident: Span) {
+        self.call_ident_arguments.push((call, ident));
+    }
+
+    /// The names passed as arguments of the call at `call`.
+    pub(super) fn call_ident_arguments_of<'a>(
+        &'a self,
+        call: &'a Span,
+    ) -> impl Iterator<Item = &'a Span> {
+        self.call_ident_arguments
+            .iter()
+            .filter(move |(at, _)| at == call)
+            .map(|(_, ident)| ident)
+    }
+
+    pub(super) fn record_let_literal(&mut self, declaration: Span, name: String, literal: Span) {
+        self.let_literals.push((declaration, name, literal));
+    }
+
+    /// The binding declared at `declaration` when it holds a literal whose capability was inferred: its
+    /// name, the capture that decided it, and whether that is `once`.
+    pub(super) fn inferred_capability_of_let(
+        &self,
+        declaration: &Span,
+    ) -> Option<(&str, &str, bool)> {
+        let (_, name, literal) = self
+            .let_literals
+            .iter()
+            .find(|(span, ..)| span == declaration)?;
+        let (capture, once) = self.closure_capability_reasons.get(literal)?;
+        Some((name.as_str(), capture.as_str(), *once))
+    }
+
+    /// The capture that decided the capability of the closure literal at `literal`, and whether it is `once`.
+    pub(super) fn capability_reason_of_literal(&self, literal: &Span) -> Option<(&str, bool)> {
+        self.closure_capability_reasons
+            .get(literal)
+            .map(|(capture, once)| (capture.as_str(), *once))
+    }
+
+    pub(super) fn let_literal_declarations(&self) -> impl Iterator<Item = &Span> {
+        self.let_literals.iter().map(|(span, ..)| span)
     }
 
     pub(super) fn record_closure_inferred_once(&mut self, span: Span) {

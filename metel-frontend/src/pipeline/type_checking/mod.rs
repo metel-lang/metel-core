@@ -1415,7 +1415,8 @@ fn check_impl_with_report(
     let started = Instant::now();
     let mut fun_generalizations: Vec<FunGeneralization> = vec![];
     inference::infer_program(program, &mut ctx, &mut fun_generalizations)
-        .map_err(|e| with_rename_hint(e, ctx.registry(), current_module_path))?;
+        .map_err(|e| with_rename_hint(e, ctx.registry(), current_module_path))
+        .map_err(|e| name_inferred_capability(e, &ctx, identity.binding_spans))?;
     let infer_total_ns = elapsed_ns(started);
     let solve_after_inference = ctx.solve_stats();
 
@@ -1630,6 +1631,72 @@ fn check_deferred_closure_checks(
         }
     }
     Ok(())
+}
+
+/// A function value that inference gave `once` or `var` flows into a slot that asks for less: the mismatch
+/// names the capture that decided it and the two ways out (closures legality-8 and legality-25). The use is
+/// found through the binding it names, so a shadowing `let` of the same name is not mistaken for it.
+fn name_inferred_capability(
+    mut err: MetelError,
+    ctx: &InferContext,
+    binding_spans: &crate::identity::BindingSpans,
+) -> MetelError {
+    let MetelError::TypeError {
+        code: TypeErrorCode::T0001,
+        message,
+        start,
+        end,
+        filename,
+        line,
+        col,
+    } = &mut err
+    else {
+        return err;
+    };
+    if !(message.contains("once fun") || message.contains("var fun")) {
+        return err;
+    }
+    let used = crate::data::ast::Span {
+        start: *start,
+        end: *end,
+        filename: filename.clone(),
+        line: *line,
+        col: *col,
+    };
+    // The mismatch is at the name that was used, or at the call it was passed to.
+    let named = |site: &crate::data::ast::Span| {
+        if let Some((capture, once)) = ctx.capability_reason_of_literal(site) {
+            return Some(("this closure", capture, once));
+        }
+        let used_binding = binding_spans.get(site)?;
+        ctx.let_literal_declarations()
+            .find(|declaration| binding_spans.get(declaration) == Some(used_binding))
+            .and_then(|declaration| ctx.inferred_capability_of_let(declaration))
+    };
+    let Some((name, capture, once)) =
+        named(&used).or_else(|| ctx.call_ident_arguments_of(&used).find_map(named))
+    else {
+        return err;
+    };
+    let subject = if name == "this closure" {
+        name.to_string()
+    } else {
+        format!("`{name}`")
+    };
+    let note = if once {
+        format!(
+            "{subject} is `once` because it consumes captured `{capture}`, and the type it flows into asks \
+             for less; write that type as `once fun(..)`, or stop consuming `{capture}`"
+        )
+    } else {
+        format!(
+            "{subject} is `var` because it writes through captured `{capture}`, and the type it flows into asks \
+             for less; write that type as `var fun(..)`, or stop writing `{capture}`"
+        )
+    };
+    message.push_str(": ");
+    message.push_str(&note);
+    err
 }
 
 fn check_unresolved_variant_deferrals(

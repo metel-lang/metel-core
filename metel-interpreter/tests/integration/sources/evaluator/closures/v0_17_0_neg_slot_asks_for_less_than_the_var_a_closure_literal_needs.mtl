@@ -1,0 +1,8 @@
+// RFC-0262 (legality-25): a closure literal that writes through a `[&var x]` capture is `var`. Where the slot asks for
+// less, the error names the capture.
+fun call(f: fun(): ()) { f(); }
+
+fun main() {
+    var count := 0;
+    call([&var count] || { count = count + 1; });
+}
