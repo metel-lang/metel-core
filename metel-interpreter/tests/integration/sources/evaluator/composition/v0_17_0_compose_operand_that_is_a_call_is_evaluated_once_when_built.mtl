@@ -1,0 +1,17 @@
+// RFC-0258 section 3 / RFC-0273 section 4: an operand that is not a name is evaluated once, when the chain is built, in
+// the order written. Applying the chain calls the value it produced and never evaluates the operand again.
+fun double(x: i64) -> i64 { x * 2 }
+
+fun adder(built: &var i64, n: i64) -> fun(i64): i64 {
+    *built = *built + 1;
+    return [n] |x: i64| -> i64 { x + n };
+}
+
+fun main() {
+    var built := 0;
+    let f := double >-> adder(&var built, 10);
+    assert(built == 1);
+    assert(f(1) == 12);
+    assert(f(2) == 14);
+    assert(built == 1);
+}
