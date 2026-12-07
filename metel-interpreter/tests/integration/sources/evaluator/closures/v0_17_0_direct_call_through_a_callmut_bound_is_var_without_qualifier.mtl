@@ -1,0 +1,9 @@
+// RFC-0262 (legality-30): `f(..)` on a held callable that only `CallMut` provides selects `call_mut`, which writes
+// through it, so it is `var` evidence for the closure that owns it and needs no `var` written.
+fun run<F: CallMut<(), ()>>(f: F) {
+    let g := [f] || { f(); };
+    g();
+    g();
+}
+
+fun main() {}

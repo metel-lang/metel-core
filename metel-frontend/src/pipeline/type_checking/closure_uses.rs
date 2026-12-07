@@ -324,6 +324,13 @@ fn collect_closure_expr_uses(
 }
 
 /// A free name, or a field of one, that a closure body takes by value.
+/// Where a name stands as a bare argument: the call it is an argument of, and its position.
+#[derive(Clone, Debug)]
+pub(super) struct ArgumentSlot {
+    pub call: Option<crate::data::ast::Span>,
+    pub index: usize,
+}
+
 pub(super) struct ConsumedUse {
     pub name: String,
     /// Where the name itself is written.
@@ -335,8 +342,10 @@ pub(super) struct ConsumedUse {
     /// The last field comes from a pattern that may instead be a variant's: if what holds it has
     /// no such field, that whole value is what is taken.
     pub shorthand: bool,
-    /// The whole name passed as a bare argument of a call, where an `&var` value is reborrowed and not moved.
-    pub bare_argument: bool,
+    /// The whole name passed as a bare argument of a call, where an `&var` value is reborrowed or moved
+    /// according to the parameter it meets. `call` is the span of a function call, which says which
+    /// parameter that is, and is `None` for a method call.
+    pub bare_argument: Option<ArgumentSlot>,
 }
 
 /// The free names, and fields of them, a closure body consumes by value: a name or field chain in a
@@ -435,6 +444,7 @@ fn consume(expr: &Expr, bound: &std::collections::BTreeSet<String>, out: &mut Ve
 /// reborrowed when the parameter takes `&var`, and that is a write use of what it refers to (legality-31).
 fn consume_argument(
     expr: &Expr,
+    slot: &ArgumentSlot,
     bound: &std::collections::BTreeSet<String>,
     out: &mut Vec<ConsumedUse>,
 ) {
@@ -446,7 +456,7 @@ fn consume_argument(
     };
     if plain {
         for used in &mut out[start..] {
-            used.bare_argument = used.fields.is_empty();
+            used.bare_argument = used.fields.is_empty().then(|| slot.clone());
         }
     }
 }
@@ -469,7 +479,7 @@ fn free_place(expr: &Expr, bound: &std::collections::BTreeSet<String>) -> Option
         fields,
         destructured: false,
         shorthand: false,
-        bare_argument: false,
+        bare_argument: None,
     })
 }
 
@@ -600,16 +610,22 @@ fn inner_consumed_names(
                 consume(value, bound, out);
             }
         }
-        Expr::Call { callee, args, .. } => {
+        Expr::Call {
+            callee, args, span, ..
+        } => {
             inner_consumed_names(callee, bound, out);
-            for arg in args {
-                consume_argument(arg, bound, out);
+            for (index, arg) in args.iter().enumerate() {
+                let slot = ArgumentSlot {
+                    call: Some(span.clone()),
+                    index,
+                };
+                consume_argument(arg, &slot, bound, out);
             }
         }
         Expr::MethodCall { receiver, args, .. } => {
             inner_consumed_names(receiver, bound, out);
-            for arg in args {
-                consume_argument(arg, bound, out);
+            for (index, arg) in args.iter().enumerate() {
+                consume_argument(arg, &ArgumentSlot { call: None, index }, bound, out);
             }
         }
         // `r?` takes `r` by value: it either yields the success value or returns the error.
@@ -665,7 +681,7 @@ fn inner_consumed_names(
                         fields: Vec::new(),
                         destructured: false,
                         shorthand: false,
-                        bare_argument: false,
+                        bare_argument: None,
                     });
                 }
             }
