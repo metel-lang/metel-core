@@ -1,0 +1,13 @@
+struct P {
+    name: String,
+    n: i64,
+}
+
+fun eat(p: P) -> i64 { p.n }
+
+// RFC-0262: a move of the whole capture out of a reference is an error, and `once` does not authorize it.
+fun main() {
+    let p := P(name = "a".to_string(), n = 1);
+    let c := [&p] once || { eat(p) };
+    assert(c() == 1);
+}

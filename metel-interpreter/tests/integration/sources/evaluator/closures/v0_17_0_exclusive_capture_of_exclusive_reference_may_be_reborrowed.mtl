@@ -1,0 +1,13 @@
+fun inc(p: &var i64) { *p += 1; }
+fun get(p: &i64) -> i64 { *p }
+
+// RFC-0262: `[&var p]` authorizes the write, and a shared read through `[&p]` needs nothing.
+fun main() {
+    var n := 0;
+    var p := &var n;
+    let f := [&var p] var || { inc(p); };
+    f();
+    f();
+    let h := [&p] || { get(p) };
+    assert(h() == 2);
+}

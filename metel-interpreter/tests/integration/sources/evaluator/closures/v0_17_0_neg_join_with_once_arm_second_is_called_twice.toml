@@ -1,5 +1,4 @@
 [options]
-skip = "pending: #2388"
 move_check = true
 error = ["T0019"]
 spec = ["spec.functions.closures.legality-32"]

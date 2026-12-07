@@ -1,0 +1,11 @@
+// RFC-0262: a conditional of bound closure values has the strongest capability of its arms, not that of the first.
+fun main() {
+    let b := false;
+    let s := "a".to_string();
+    let t := "bb".to_string();
+    let a := [s] || { s.len() };
+    let c := [t] once || { let u := t; u.len() };
+    let f := if (b) { a } else { c };
+    assert(f() == 2);
+    assert(f() == 2);
+}
