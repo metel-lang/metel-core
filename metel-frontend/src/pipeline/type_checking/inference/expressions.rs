@@ -2907,9 +2907,15 @@ fn infer_expr_inner(
                 Box::new(ret_ty),
                 call_multiplicity,
                 crate::data::types::UseMultiplicity::Move,
-                // `once var` is `once` (closures legality-29).
+                // `once var` is `once` (closures legality-29), and a `[&var x]` capture is `var` evidence
+                // (legality-25).
                 if call_multiplicity == crate::data::types::CallMultiplicity::Once {
                     crate::data::types::CallMutation::Reading
+                } else if captures
+                    .iter()
+                    .any(|capture| matches!(capture, crate::data::ast::CaptureSpec::MutRef { .. }))
+                {
+                    crate::data::types::CallMutation::Mutating
                 } else {
                     *call_mutation
                 },

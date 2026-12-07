@@ -1,8 +1,8 @@
 [options]
-error = ["T0028"]
+error = ["T0001"]
 spec = ["spec.functions.closures.legality-25"]
 
 [expect]
 status = "typecheck_error"
-code = "T0028"
-contains = "var |...| { ... }"
+code = "T0001"
+contains = "var fun"

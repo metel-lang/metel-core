@@ -150,7 +150,7 @@ fn verify_closure_capture_list(
     span: &Span,
     ctx: &mut ConstructCtx,
 ) -> Result<Vec<crate::data::ast::CaptureSpec>, MetelError> {
-    verify_capture_specs(capture_specs, call_multiplicity, call_mutation, ctx)?;
+    verify_capture_specs(capture_specs, ctx)?;
     let mut bound: std::collections::BTreeSet<String> =
         params.iter().map(|param| param.name.clone()).collect();
     let mut reads = std::collections::BTreeSet::new();
@@ -234,10 +234,24 @@ fn verify_closure_capture_list(
     // (legality-25): `once` is above `var` on the capability chain.
     let write_permitted = call_mutation == crate::data::types::CallMutation::Mutating
         || call_multiplicity == crate::data::types::CallMultiplicity::Once;
+    // A write through a `[&var x]` capture is the capture's own business: only a by-value capture
+    // needs the permission.
+    let by_value_listed: std::collections::BTreeSet<_> = capture_specs
+        .iter()
+        .filter(|capture| {
+            matches!(
+                capture,
+                crate::data::ast::CaptureSpec::Owned { .. }
+                    | crate::data::ast::CaptureSpec::Clone { .. }
+            )
+        })
+        .map(capture_name)
+        .map(str::to_string)
+        .collect();
     verify_var_for_capture_writes(
         capture_specs,
         write_permitted,
-        &listed,
+        &by_value_listed,
         &writes,
         &use_site,
         span,
@@ -280,8 +294,6 @@ fn verify_closure_capture_list(
 // arch-implements: ["arch.move-check.requirement-3"]
 fn verify_capture_specs(
     capture_specs: &[crate::data::ast::CaptureSpec],
-    call_multiplicity: crate::data::types::CallMultiplicity,
-    call_mutation: crate::data::types::CallMutation,
     ctx: &ConstructCtx,
 ) -> Result<(), MetelError> {
     for capture in capture_specs {
@@ -297,16 +309,6 @@ fn verify_capture_specs(
                 return Err(MetelError::type_error(
                     TypeErrorCode::T0028,
                     format!("`{name}` must be a `var` binding for a `&var` capture"),
-                    span,
-                ));
-            }
-            // `once` is above `var` on the capability chain, so it satisfies a `&var` capture.
-            if call_mutation != crate::data::types::CallMutation::Mutating
-                && call_multiplicity != crate::data::types::CallMultiplicity::Once
-            {
-                return Err(MetelError::type_error(
-                    TypeErrorCode::T0028,
-                    "a `&var` capture makes this closure `var`; write the `var` qualifier: `[...] var |...| { ... }`",
                     span,
                 ));
             }
@@ -2467,6 +2469,29 @@ fn construct_expr_inner(
                 }
                 _ => (*call_multiplicity, *call_mutation),
             };
+            // A `[&var x]` capture writes through the capture, which is `var` evidence (legality-25). A
+            // slot that asks for less than `var` is an error naming the capture; with no slot the literal
+            // is `var` without writing it.
+            let exclusive_capture = captures
+                .iter()
+                .find(|capture| matches!(capture, crate::data::ast::CaptureSpec::MutRef { .. }));
+            if let Some(capture) = exclusive_capture
+                && let Some(Type::Fun(..)) = expected_ty
+                && effective_mutation != crate::data::types::CallMutation::Mutating
+                && effective_multiplicity != crate::data::types::CallMultiplicity::Once
+            {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0028,
+                    "a `&var` capture makes this closure `var`, and the slot it fills asks for less: \
+                     take it by `[&var ...]` into a `var` or `once` function type, or capture by value",
+                    capture_span(capture),
+                ));
+            }
+            let type_mutation = if exclusive_capture.is_some() {
+                crate::data::types::CallMutation::Mutating
+            } else {
+                effective_mutation
+            };
             // For an implicit (no `[...]` list) closure, this also
             // materializes the body's free Copy-typed variables as
             // `CaptureSpec::Clone` entries, each resolvable to its enclosing
@@ -2586,7 +2611,7 @@ fn construct_expr_inner(
                 if effective_multiplicity == crate::data::types::CallMultiplicity::Once {
                     crate::data::types::CallMutation::Reading
                 } else {
-                    effective_mutation
+                    type_mutation
                 },
             );
             Ok(TypedExpr::Closure {
