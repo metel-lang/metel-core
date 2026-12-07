@@ -1726,6 +1726,7 @@ fn parse_expr(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Expr,
         | Rule::range_expr
         | Rule::add_expr
         | Rule::mul_expr => parse_lr_binary(pair, filename),
+        Rule::compose_expr => parse_compose_expr(pair, filename),
         Rule::cast_expr => parse_cast_expr(pair, filename),
         Rule::asc_expr => parse_asc_expr(pair, filename),
         Rule::unary_expr => parse_unary_expr(pair, filename),
@@ -3188,6 +3189,49 @@ fn parse_pipeline_expr(
         .ok_or_else(|| MetelError::internal("pipeline_expr: expected input"))?;
     parts.try_fold(parse_expr(input, filename)?, |input, stage| {
         parse_pipeline_stage(input, stage, filename)
+    })
+}
+
+/// RFC-0258: a chain `f >-> g?` is written here as a call to the marker name
+/// [`crate::data::ast::COMPOSE_MARKER`] whose arguments are the operands. A stage that ends in an
+/// unparenthesized `?` carries it as a [`Expr::NamedArg`] named `?`, because grouping leaves no node to tell
+/// `(f()?)` from `f()?`. Name resolution runs next; the chain is then lowered to the closure it means
+/// (`clause_expansion::composition`), so nothing after that pass sees the marker.
+fn parse_compose_expr(
+    pair: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<Expr, MetelError> {
+    let span = Span::of(&pair, filename);
+    let mut operands: Vec<_> = pair.into_inner().collect();
+    if operands.len() == 1 {
+        let only = operands
+            .pop()
+            .ok_or_else(|| MetelError::internal("compose_expr: missing operand"))?;
+        return parse_expr(only, filename);
+    }
+    let mut args = Vec::new();
+    for operand in operands {
+        let propagates = operand.as_str().trim_end().ends_with('?');
+        let operand_span = Span::of(&operand, filename);
+        let parsed = parse_expr(operand, filename)?;
+        args.push(match parsed {
+            Expr::PropagateError { expr, .. } if propagates => Expr::NamedArg {
+                name: "?".to_string(),
+                value: expr,
+                span: operand_span,
+            },
+            other => other,
+        });
+    }
+    Ok(Expr::Call {
+        callee: Box::new(Expr::Ident(
+            crate::data::ast::COMPOSE_MARKER.to_string(),
+            span.clone(),
+        )),
+        input_first: false,
+        type_args: Vec::new(),
+        args,
+        span,
     })
 }
 

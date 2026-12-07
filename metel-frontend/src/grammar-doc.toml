@@ -543,6 +543,11 @@ section = "Expressions"
 pest = "range_op"
 mode = "inline"
 [[rule]]
+pest = "compose_expr"
+mode = "named"
+name = "CompositionExpression"
+section = "Expressions"
+[[rule]]
 pest = "add_expr"
 mode = "named"
 name = "TermExpression"

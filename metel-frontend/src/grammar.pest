@@ -271,8 +271,11 @@ and_op           = { "&&" }
 cmp_expr         = { range_expr ~ (cmp_op ~ range_expr)? }
 cmp_op           = { "==" | "!=" | "<=" | ">=" | "<" | ">" }
 
-range_expr       = { add_expr ~ (range_op ~ add_expr)? }
+range_expr       = { compose_expr ~ (range_op ~ compose_expr)? }
 range_op         = { "..=" | ".." }
+
+// RFC-0258: `f >-> g` is one closure. Left-associative, between the range and additive levels.
+compose_expr     = { add_expr ~ (">->" ~ add_expr)* }
 
 add_expr         = { mul_expr ~ (add_op ~ mul_expr)* }
 add_op           = { "+" | "-" }

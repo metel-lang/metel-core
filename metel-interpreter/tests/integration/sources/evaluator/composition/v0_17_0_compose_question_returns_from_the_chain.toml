@@ -1,0 +1,2 @@
+[options]
+spec = ["spec.expressions.composition.legality-4", "spec.expressions.composition.dynamics-2"]

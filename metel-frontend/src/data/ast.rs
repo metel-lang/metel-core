@@ -1,6 +1,10 @@
 use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
 use crate::identity::symbols::SymbolId;
 
+/// The callee name that stands for a `>->` chain between parsing and the composition lowering (RFC-0258). No
+/// program can write it as a name.
+pub const COMPOSE_MARKER: &str = ">->";
+
 // ── Span ──────────────────────────────────────────────────────────────────────
 
 /// Source location (byte offsets + resolved line/col into the original source string).
