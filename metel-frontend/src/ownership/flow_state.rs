@@ -67,7 +67,21 @@ struct ShadowedBinding {
     binding_type: Option<Type>,
     borrowed_array: bool,
     reusable_capture: bool,
+    reading_capture: bool,
     borrowed_capture: Option<bool>,
+}
+
+/// Whether a write to `place` changes what a by-value capture holds, which is what legality-25 asks `var` for:
+/// the capture itself, a part of it, or what a reference it holds points at directly. A write through a second
+/// dereference goes through references the closure only reads.
+pub(crate) fn writes_capture_memory(place: &Place) -> bool {
+    use crate::ownership::place::Projection;
+    let derefs = place
+        .projections()
+        .iter()
+        .filter(|projection| matches!(projection, Projection::Deref))
+        .count();
+    derefs == 0 || (derefs == 1 && matches!(place.projections().first(), Some(Projection::Deref)))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -80,6 +94,9 @@ pub(crate) struct FlowState {
     /// The by-value captures of a closure that may be called again, which nothing may be moved
     /// out of (closures legality-8).
     reusable_captures: HashSet<String>,
+    /// The by-value captures of a closure that is neither `var` nor `once`, which nothing may write
+    /// (closures legality-25).
+    reading_captures: HashSet<String>,
     /// The captures a closure holds by reference (`[&x]`, `[&var x]`): inside the body the
     /// name is the referent, but ownership of it is not the closure's, so nothing may be
     /// moved out of it.
@@ -111,6 +128,7 @@ impl FlowState {
                 binding_type,
                 borrowed_array,
                 reusable_capture,
+                reading_capture,
                 borrowed_capture,
             } = shadowed;
             match moved {
@@ -125,6 +143,11 @@ impl FlowState {
                 self.reusable_captures.insert(name.clone());
             } else {
                 self.reusable_captures.remove(&name);
+            }
+            if reading_capture {
+                self.reading_captures.insert(name.clone());
+            } else {
+                self.reading_captures.remove(&name);
             }
             match borrowed_capture {
                 Some(exclusive) => self.borrowed_captures.insert(name.clone(), exclusive),
@@ -152,6 +175,7 @@ impl FlowState {
             binding_type: self.binding_types.remove(name),
             borrowed_array: self.borrowed_array_bindings.remove(name),
             reusable_capture: self.reusable_captures.remove(name),
+            reading_capture: self.reading_captures.remove(name),
             borrowed_capture: self.borrowed_captures.remove(name),
         };
         if let Some(scope) = self.scopes.last_mut() {
@@ -179,6 +203,15 @@ impl FlowState {
 
     pub(crate) fn mark_reusable_capture(&mut self, name: &str) {
         self.reusable_captures.insert(name.to_string());
+    }
+
+    pub(crate) fn mark_reading_capture(&mut self, name: &str) {
+        self.reading_captures.insert(name.to_string());
+    }
+
+    /// Whether the place is rooted at a by-value capture of a closure that may not write it.
+    pub(crate) fn is_reading_capture(&self, place: &Place) -> bool {
+        self.reading_captures.contains(place.root()) && writes_capture_memory(place)
     }
 
     /// Record `name` as a capture held by reference; `exclusive` is `[&var name]`.

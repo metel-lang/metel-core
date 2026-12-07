@@ -93,6 +93,8 @@ fn run_typecheck(path: &Path, config: &FixtureConfig) -> Result<(), MetelError> 
     assert_warnings(path, &typed.warnings, config.expect.warnings.as_deref());
     if config.options.move_check {
         metel::pipeline::move_check::check_graph(&typed.graph)?;
+    } else if let Some(error) = typed.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
     Ok(())
 }
@@ -158,6 +160,8 @@ fn run_full_pipeline(path: &Path, config: &FixtureConfig) -> Result<(), MetelErr
     assert_warnings(path, &typed.warnings, config.expect.warnings.as_deref());
     if config.options.move_check {
         metel::pipeline::move_check::check_graph(&typed.graph)?;
+    } else if let Some(error) = typed.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
     let elaborated = elaboration::elaborate(typed.graph)?;
     let runtime_identity = evaluator::RuntimeIdentity {

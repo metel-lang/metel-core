@@ -3036,6 +3036,10 @@ impl BodyFreezer<'_, '_> {
                 let mut value = value;
                 if let AbstractExprKind::Closure(closure) = &mut value.kind {
                     closure.used_once |= *expected_call == CallMultiplicity::Once;
+                    // A literal passed where `var` is asked for is `var` (legality-9, legality-25).
+                    if *expected_mutation == CallMutation::Mutating {
+                        closure.mutation = CallMutation::Mutating;
+                    }
                 }
                 return Ok(AbstractExpr {
                     ty: result.clone(),
