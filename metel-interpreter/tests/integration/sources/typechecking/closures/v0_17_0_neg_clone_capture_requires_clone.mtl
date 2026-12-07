@@ -1,9 +1,9 @@
-// RFC-0273 section 3: `[x.clone()]` is `[x = x.clone()]`, so a type with no `Clone` is the ordinary missing-method error.
+// RFC-0273 section 3: `v.clone()` in an initializer is the ordinary method call, so a type with no `Clone` is the ordinary missing-method error.
 struct NoClone {
     n: i64,
 }
 
 fun main() {
     let v := NoClone(n = 1);
-    let f := [v.clone()] || { v.n }; // ERROR[T0003]
+    let f := [v = v.clone()] || { v.n }; // ERROR[T0003]
 }

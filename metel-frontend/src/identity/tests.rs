@@ -545,8 +545,8 @@ fn nested_closure_capture_uses_resolve_to_the_enclosing_binding() {
 
 #[test]
 fn clone_capture_introduces_its_own_binding_and_reads_the_outer_one() {
-    // RFC-0273 section 3: `[x.clone()]` is `[x = x.clone()]`, so the body sees the introduced `x`.
-    let a = Fixture::build("fun main() { let x := 1; let f := [x.clone()] |p| { x + p }; }");
+    // RFC-0273 section 3: `[x = x.clone()]` introduces its own `x` and reads the outer one.
+    let a = Fixture::build("fun main() { let x := 1; let f := [x = x.clone()] |p| { x + p }; }");
     let x = a.bindings_named("x");
     assert_eq!(
         x.len(),

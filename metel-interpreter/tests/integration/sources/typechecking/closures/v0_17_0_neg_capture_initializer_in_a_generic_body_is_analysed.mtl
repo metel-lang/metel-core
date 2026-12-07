@@ -1,0 +1,9 @@
+// RFC-0273 legality-34: an initializer in a generic function body is ordinary code too. Here it moves `x` into a `once`
+// closure, which the call consumes, so the second call is a use after move.
+fun twice<T>(x: T) {
+    let g := [held = x] once || { held };
+    let a := g();
+    let b := g(); // ERROR[T0019]
+}
+
+fun main() {}

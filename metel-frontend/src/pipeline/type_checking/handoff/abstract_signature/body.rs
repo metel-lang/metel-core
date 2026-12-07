@@ -2367,19 +2367,6 @@ impl BodyFreezer<'_, '_> {
     }
 
     fn capture(&self, capture: &crate::data::ast::CaptureSpec) -> Result<AbstractCapture, String> {
-        if let (Some(source), crate::data::ast::CaptureSpec::Init { name, .. }) = (
-            crate::pipeline::type_checking::closure_uses::clone_sugar_source(capture),
-            capture,
-        ) {
-            return self.capture_entry(
-                name,
-                source,
-                AbstractCaptureMode::Clone,
-                self.facts
-                    .definition_capture_type(source)
-                    .ok_or("closure capture has no retained entry type")?,
-            );
-        }
         let (name, span, mode) = match capture {
             crate::data::ast::CaptureSpec::Owned { name, span } => {
                 (name, span, AbstractCaptureMode::Owned)
@@ -2393,9 +2380,22 @@ impl BodyFreezer<'_, '_> {
             crate::data::ast::CaptureSpec::Clone { name, span } => {
                 (name, span, AbstractCaptureMode::Clone)
             }
-            // The abstract body keeps no initializer expression yet (RFC-0273), so the body is reported as skipped.
-            crate::data::ast::CaptureSpec::Init { .. } => {
-                return Err("a capture initializer is not retained in a generic body".to_string());
+            // RFC-0273: the initializer is an expression of the enclosing scope, frozen where the closure is.
+            crate::data::ast::CaptureSpec::Init { name, value, span } => {
+                let value = self.expression(value)?;
+                let binding = self
+                    .identity
+                    .binding_spans
+                    .get(span)
+                    .ok_or("closure capture has no frozen binding identity")?;
+                return Ok(AbstractCapture {
+                    binding,
+                    name: name.clone(),
+                    span: span.clone(),
+                    mode: AbstractCaptureMode::Owned,
+                    ty: value.ty.clone(),
+                    init: Some(Box::new(value)),
+                });
             }
         };
         self.capture_entry(
@@ -2438,6 +2438,7 @@ impl BodyFreezer<'_, '_> {
             span: span.clone(),
             mode,
             ty,
+            init: None,
         })
     }
 

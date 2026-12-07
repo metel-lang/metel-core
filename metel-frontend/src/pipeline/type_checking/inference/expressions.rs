@@ -2864,13 +2864,6 @@ fn infer_expr_inner(
             for capture in captures {
                 if let crate::data::ast::CaptureSpec::Init { name, value, .. } = capture {
                     let ty = infer_expr(value, ctx, fun_generalizations)?;
-                    // The clone form is modelled in a generic body as a clone of the enclosing `x`.
-                    if let Some(source) = super::super::closure_uses::clone_sugar_source(capture)
-                        && let Some(entry) =
-                            ctx.narrowed_infertype(name).or_else(|| ctx.lookup(name))
-                    {
-                        ctx.record_definition_capture_type(source.clone(), entry);
-                    }
                     init_types.insert(name.clone(), ty);
                 }
             }

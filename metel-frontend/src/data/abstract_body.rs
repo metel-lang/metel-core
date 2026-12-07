@@ -505,6 +505,8 @@ pub struct AbstractCapture {
     /// The captured value's type at closure entry, before the closure body can
     /// narrow or reassign the enclosing binding.
     pub ty: AbstractType,
+    /// RFC-0273: the initializer of a `name = expression` capture, an expression of the enclosing scope.
+    pub init: Option<Box<AbstractExpr>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

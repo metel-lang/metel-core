@@ -756,29 +756,6 @@ fn collect_pattern_bindings(
     }
 }
 
-/// RFC-0273 section 3: the span of `x` when the item is `x = x.clone()`, which is also how `[x.clone()]` parses. The
-/// generic-body analysis keeps modelling it as a clone of the enclosing `x`, as it did before the form was sugar.
-pub(super) fn clone_sugar_source(capture: &crate::data::ast::CaptureSpec) -> Option<&Span> {
-    let crate::data::ast::CaptureSpec::Init { name, value, .. } = capture else {
-        return None;
-    };
-    let Expr::MethodCall {
-        receiver,
-        method,
-        args,
-        ..
-    } = value.as_ref()
-    else {
-        return None;
-    };
-    match receiver.as_ref() {
-        Expr::Ident(source, span) if method == "clone" && args.is_empty() && source == name => {
-            Some(span)
-        }
-        _ => None,
-    }
-}
-
 pub(super) fn capture_span(capture: &crate::data::ast::CaptureSpec) -> &Span {
     match capture {
         crate::data::ast::CaptureSpec::Owned { span, .. }

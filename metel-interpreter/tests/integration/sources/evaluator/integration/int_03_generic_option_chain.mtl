@@ -127,7 +127,7 @@ fun safe_get_int(arr: [i64], i: i64) -> Option<i64> {
 fun table_get(table: [Pair<String, i64>], key: String) -> Option<i64> {
     let entry := find_first(
         table,
-        [key.clone()] |p: &Pair<String, i64>| -> boolean { (*p).first == key },
+        [key = key.clone()] |p: &Pair<String, i64>| -> boolean { (*p).first == key },
     );
     option_map(entry, |p: Pair<String, i64>| -> i64 { p.second })
 }

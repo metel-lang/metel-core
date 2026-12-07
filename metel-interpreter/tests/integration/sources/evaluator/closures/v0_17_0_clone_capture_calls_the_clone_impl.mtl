@@ -1,4 +1,4 @@
-// RFC-0273 section 3: `[x.clone()]` is `[x = x.clone()]`, so a type's own `Clone` impl runs.
+// RFC-0273 section 3: `x.clone()` in an initializer is the ordinary method call, so a type's own `Clone` impl runs.
 struct Counted {
     n: i64,
 }
@@ -11,7 +11,7 @@ extend Counted: Clone {
 
 fun main() {
     let c := Counted(n = 1);
-    let f := [c.clone()] || { c.n };
+    let f := [c = c.clone()] || { c.n };
     assert(f() == 101);
     assert(c.n == 1);
 }

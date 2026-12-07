@@ -2791,23 +2791,6 @@ fn parse_capture_list(
                 CaptureSpec::MutRef { name, span }
             } else if spelling.starts_with('&') {
                 CaptureSpec::SharedRef { name, span }
-            } else if spelling.ends_with(".clone()") {
-                // RFC-0273 section 3: `[x.clone()]` is `[x = x.clone()]`. The call and the name it reads get spans
-                // of their own, because spans key the facts about a node.
-                let mut call_span = span.clone();
-                call_span.end += 1;
-                CaptureSpec::Init {
-                    value: Box::new(Expr::MethodCall {
-                        receiver: Box::new(Expr::Ident(name.clone(), Span::of(&ident, filename))),
-                        input_first: false,
-                        method: "clone".to_string(),
-                        type_args: vec![],
-                        args: vec![],
-                        span: call_span,
-                    }),
-                    name,
-                    span,
-                }
             } else {
                 CaptureSpec::Owned { name, span }
             })
