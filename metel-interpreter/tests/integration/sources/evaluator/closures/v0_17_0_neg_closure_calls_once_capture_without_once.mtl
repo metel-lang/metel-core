@@ -1,3 +1,4 @@
+// RFC-0262 (legality-8): calling a captured `once` function makes the literal `once`, and the declared result asks for less, so it does not fit.
 // metel-core#2293 (legality-8): calling a captured `once` function consumes it.
 fun make() -> once fun(i32): String {
     let s := "x".to_string();

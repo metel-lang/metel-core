@@ -1,0 +1,8 @@
+// RFC-0262 (legality-29): the chain is reusable < `var` < `once`, so a `var` closure fills a `once` slot.
+fun call_once(f: once fun(): i64) -> i64 { f() }
+
+fun main() {
+    var n := 1;
+    let c := [n] var || { n += 1; n };
+    assert(call_once(c) == 2);
+}

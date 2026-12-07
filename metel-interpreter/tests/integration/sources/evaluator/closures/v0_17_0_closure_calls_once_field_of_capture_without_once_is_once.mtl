@@ -1,3 +1,4 @@
+// RFC-0262 (legality-8): no `once` is written, and the body consumes a capture, so the literal is `once` and one call is fine.
 // metel-core#2293 (legality-8): the called function may be held in a field of the capture.
 fun make() -> once fun(i32): String {
     let s := "x".to_string();

@@ -1,3 +1,4 @@
+// RFC-0262 (legality-8): no `once` is written, and the body consumes a capture, so the literal is `once` and one call is fine.
 // v0.13.0 closure cluster (RFC 0134 legality-8): a closure whose body moves
 // a non-Copy capture out must be written `once`; omitting it is a compile
 // error at the definition site.

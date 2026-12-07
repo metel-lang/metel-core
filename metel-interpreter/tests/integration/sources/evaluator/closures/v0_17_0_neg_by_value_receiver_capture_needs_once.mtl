@@ -1,3 +1,4 @@
+// RFC-0262 (legality-8): the literal is `once` without being written so, and the second call uses a moved value.
 // metel-core#2300: a by-value method takes its receiver.
 struct Wrapper { pub name: String }
 extend Wrapper { fun eat(self) {} }

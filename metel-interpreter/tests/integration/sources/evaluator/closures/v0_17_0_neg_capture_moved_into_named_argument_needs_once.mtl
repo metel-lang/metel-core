@@ -1,3 +1,4 @@
+// RFC-0262 (legality-8): the literal is `once` without being written so, and the second call uses a moved value.
 // metel-core#2295: a keyword argument takes its value like a positional one.
 struct Wrapper { pub name: String }
 

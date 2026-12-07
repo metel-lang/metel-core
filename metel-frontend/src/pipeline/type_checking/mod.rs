@@ -1497,7 +1497,7 @@ fn check_impl_with_report(
 /// value is `Copy` by its real captured environment, which inference's provisional
 /// use axis does not know (ADR-0063), so it is judged where that environment is
 /// built, by construction, and never rejected here.
-fn capture_has_copy_grant(
+pub(super) fn capture_has_copy_grant(
     ctx: &InferContext,
     ty: &InferType,
     current_module: &[String],
@@ -1578,9 +1578,11 @@ fn check_deferred_closure_checks(
         // checks below apply to the closure as written only where that type does not supply them.
         let (expected_once, expected_var) = match check.expected.as_ref().map(|ty| subst.apply(ty))
         {
+            // `once` is above `var` on the capability chain, so a `once` slot permits a write too.
             Some(InferType::Fun(_, _, call, _, mutation)) => (
                 call == crate::data::types::CallMultiplicity::Once,
-                mutation == crate::data::types::CallMutation::Mutating,
+                call == crate::data::types::CallMultiplicity::Once
+                    || mutation == crate::data::types::CallMutation::Mutating,
             ),
             _ => (false, false),
         };
