@@ -1,0 +1,12 @@
+// RFC-0273 legality-34: an initializer of a closure written in another closure's body is a use in that body, so moving a
+// field there consumes the enclosing closure's environment, whether or not the inner closure is ever called.
+struct Req {
+    title: String,
+}
+
+fun main() {
+    let r := Req(title = "t".to_string());
+    let outer := [r] || { [title = r.title] || { title.len() } };
+    let first := outer();
+    let second := outer(); // ERROR[T0019]
+}

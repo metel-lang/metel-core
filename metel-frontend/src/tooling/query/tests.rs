@@ -183,3 +183,70 @@ fn definition_resolves_a_module_path_segment_to_the_module_not_the_item() {
     );
     assert_eq!(item_site.span.filename, "alpha.mtl");
 }
+
+// ── capture initializers (RFC-0273) ─────────────────────────────────────
+
+const INITIALIZER_SOURCE: &str =
+    "fun main() -> i64 { let base := 10; let f := [snap = base * 2] |x: i64| { x + snap }; f(1) }";
+
+#[test]
+fn definition_resolves_a_use_of_an_introduced_capture_to_its_item() {
+    let analysis = analysis(INITIALIZER_SOURCE);
+    let item_at = INITIALIZER_SOURCE.find("snap =").expect("capture item");
+    let use_at = INITIALIZER_SOURCE.rfind("snap").expect("use in the body");
+
+    let site = analysis
+        .definition_at("editor.mtl", use_at + 1)
+        .expect("a use of an introduced capture resolves");
+    assert!(matches!(site.binding(), Some(BindingId::Local(_))));
+    assert!(
+        site.span.start <= item_at && item_at < site.span.end,
+        "the definition is the capture item `snap = base * 2`"
+    );
+}
+
+#[test]
+fn an_initializer_resolves_its_names_in_the_enclosing_scope() {
+    let analysis = analysis(INITIALIZER_SOURCE);
+    let let_at = INITIALIZER_SOURCE.find("base").expect("let base");
+    let use_at = INITIALIZER_SOURCE
+        .find("base *")
+        .expect("use in the initializer");
+
+    let site = analysis
+        .definition_at("editor.mtl", use_at + 1)
+        .expect("a name in an initializer resolves");
+    assert!(
+        site.span.start <= let_at && let_at < site.span.end,
+        "`base` in the initializer is the enclosing `let base`"
+    );
+    assert_eq!(
+        analysis.references_at("editor.mtl", use_at).len(),
+        1,
+        "the initializer's use is the only use of `base`"
+    );
+}
+
+#[test]
+fn hover_reaches_the_initializer_and_the_introduced_name() {
+    let analysis = analysis(INITIALIZER_SOURCE);
+    let in_initializer = INITIALIZER_SOURCE
+        .find("base *")
+        .expect("use in the initializer");
+    let in_body = INITIALIZER_SOURCE.rfind("snap").expect("use in the body");
+
+    let expr = analysis
+        .hover_at("editor.mtl", in_initializer)
+        .expect("hover inside an initializer");
+    assert!(
+        matches!(expr, TypedExpr::Ident(name, ..) if name == "base"),
+        "{expr:?}"
+    );
+    let expr = analysis
+        .hover_at("editor.mtl", in_body)
+        .expect("hover on the introduced name");
+    assert!(
+        matches!(expr, TypedExpr::Ident(name, _, ty, _) if name == "snap" && ty.to_string() == "i64"),
+        "{expr:?}"
+    );
+}

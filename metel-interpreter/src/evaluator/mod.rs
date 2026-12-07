@@ -5082,6 +5082,7 @@ pub fn eval_expr(
             captures,
             capture_ids,
             capture_types,
+            capture_inits,
             call_mutation,
             params,
             param_ids,
@@ -5089,7 +5090,15 @@ pub fn eval_expr(
             span,
             ..
         } => {
-            let captured = env.capture_closure(captures, capture_ids, span)?;
+            let captured = if capture_inits.iter().any(Option::is_some) {
+                match capture_closure_in_order(env, captures, capture_ids, capture_inits, runtime)?
+                {
+                    ControlFlow::Continue(captured) => captured,
+                    ControlFlow::Break(signal) => return Ok(signal),
+                }
+            } else {
+                env.capture_closure(captures, capture_ids, span)?
+            };
             Ok(Signal::Value(Value::Callable(RuntimeCallable::Closure(
                 Rc::new(ClosureValue {
                     name: name.clone(),

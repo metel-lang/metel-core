@@ -489,8 +489,12 @@ fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
                 elaborate_expr(v, cx);
             }
         }
-        TypedExpr::GenericClosure { .. }
-        | TypedExpr::Continue(_)
+        TypedExpr::GenericClosure { capture_inits, .. } => {
+            for init in capture_inits.iter_mut().flatten() {
+                elaborate_expr(init, cx);
+            }
+        }
+        TypedExpr::Continue(_)
         | TypedExpr::Literal(..)
         | TypedExpr::Ident(..)
         | TypedExpr::Path { .. } => {}

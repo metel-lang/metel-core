@@ -807,6 +807,7 @@ impl<'a> Checker<'a> {
             TypedExpr::GenericClosure {
                 captures,
                 capture_entry_types,
+                capture_inits,
                 span,
                 definition,
                 is_function_alias,
@@ -816,7 +817,7 @@ impl<'a> Checker<'a> {
                     captures: CaptureEntries {
                         specs: captures,
                         types: capture_entry_types,
-                        inits: &[],
+                        inits: capture_inits,
                         span,
                     },
                     definition: definition.as_deref(),

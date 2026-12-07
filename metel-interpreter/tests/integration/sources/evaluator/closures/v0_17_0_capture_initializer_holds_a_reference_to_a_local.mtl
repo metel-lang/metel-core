@@ -1,0 +1,10 @@
+// Closures legality-35: a reference that does not come from an enclosing closure's environment is an ordinary value to
+// capture, as `[r]` of a local that holds one is.
+fun main() {
+    let x := 1;
+    let r := &x;
+    let by_local := [r] || -> i64 { *r };
+    let by_initializer := [held = &x] || -> i64 { *held };
+    assert(by_local() == 1);
+    assert(by_initializer() == 1);
+}

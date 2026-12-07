@@ -336,10 +336,13 @@ fn expr_at_expr<'a>(
             .value
             .as_deref()
             .and_then(|value| expr_at_expr(value, filename, byte_offset)),
+        TypedExpr::GenericClosure { capture_inits, .. } => capture_inits
+            .iter()
+            .flatten()
+            .find_map(|init| expr_at_expr(init, filename, byte_offset)),
         TypedExpr::Literal(..)
         | TypedExpr::Ident(..)
         | TypedExpr::Path { .. }
-        | TypedExpr::GenericClosure { .. }
         | TypedExpr::Continue(_) => None,
     };
 

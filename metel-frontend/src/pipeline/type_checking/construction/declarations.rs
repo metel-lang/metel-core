@@ -103,6 +103,64 @@ fn closure_definition(
     })))
 }
 
+/// A `let` of a closure literal that is generalized over type or row variables, kept as a `GenericClosure` whose body is
+/// rebuilt at each call. Out of line so `construct_decl`'s own frame stays small.
+#[inline(never)]
+fn construct_generic_closure_let(
+    ld: &crate::data::ast::LetDecl,
+    (captures, call_multiplicity, call_mutation, asserts_copy): (
+        &[crate::data::ast::CaptureSpec],
+        crate::data::types::CallMultiplicity,
+        crate::data::types::CallMutation,
+        bool,
+    ),
+    (params, return_type, body, cls_span): (
+        &[crate::data::ast::Param],
+        Option<&crate::data::ast::TypeExpr>,
+        &crate::data::ast::Block,
+        &crate::data::ast::Span,
+    ),
+    ctx: &mut ConstructCtx,
+) -> Result<TypedDecl, MetelError> {
+    if asserts_copy && let Some(err) = super::closure_copy_assertion_error(captures, ctx) {
+        return Err(err);
+    }
+    let capture_inits = super::expressions::construct_capture_inits(captures, asserts_copy, ctx)?;
+    let mut capture_entry_types = ctx.capture_entry_types(captures);
+    for (entry, init) in capture_entry_types.iter_mut().zip(&capture_inits) {
+        if let Some(init) = init {
+            *entry = Some(init.ty().clone());
+        }
+    }
+    let definition = closure_definition(ld, params, return_type, body, cls_span, ctx)?;
+    Ok(TypedDecl::Let(TypedLetDecl {
+        name: ld.name.clone(),
+        type_ann: ld.type_ann.clone(),
+        value: TypedExpr::GenericClosure {
+            name: Some(ld.name.clone()),
+            scheme_id: ctx.binding_id_at(&ld.span),
+            definition,
+            is_function_alias: false,
+            captures: captures.to_vec(),
+            capture_ids: ctx.capture_local_ids(captures),
+            capture_types: ctx.capture_types(captures, &capture_inits),
+            capture_entry_types,
+            capture_inits,
+            call_multiplicity,
+            call_mutation,
+            params: params.to_vec(),
+            param_ids: ctx.param_local_ids(params),
+            return_type: return_type.cloned(),
+            body: body.clone(),
+            ty: Type::unit(),
+            span: cls_span.clone(),
+        },
+        def_id: None,
+        local_id: ctx.local_binding_at(&ld.span),
+        span: ld.span.clone(),
+    }))
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) fn construct_decl(decl: &Decl, ctx: &mut ConstructCtx) -> Result<TypedDecl, MetelError> {
     match decl {
@@ -123,49 +181,12 @@ pub(super) fn construct_decl(decl: &Decl, ctx: &mut ConstructCtx) -> Result<Type
                 && let Some(scheme) = ctx.scheme_at(&ld.span)
                 && !scheme.quantified_vars.is_empty()
             {
-                if *asserts_copy
-                    && let Some(err) = super::closure_copy_assertion_error(captures, ctx)
-                {
-                    return Err(err);
-                }
-                if let Some(crate::data::ast::CaptureSpec::Init { span, .. }) = captures
-                    .iter()
-                    .find(|capture| matches!(capture, crate::data::ast::CaptureSpec::Init { .. }))
-                {
-                    return Err(MetelError::type_error(
-                        TypeErrorCode::T0026,
-                        "a closure that is generic cannot have a capture initializer yet (RFC-0273); \
-                         annotate the parameters so that the closure has one type",
-                        span,
-                    ));
-                }
-                let definition =
-                    closure_definition(ld, params, return_type.as_ref(), body, cls_span, ctx)?;
-                return Ok(TypedDecl::Let(TypedLetDecl {
-                    name: ld.name.clone(),
-                    type_ann: ld.type_ann.clone(),
-                    value: TypedExpr::GenericClosure {
-                        name: Some(ld.name.clone()),
-                        scheme_id: ctx.binding_id_at(&ld.span),
-                        definition,
-                        is_function_alias: false,
-                        captures: captures.clone(),
-                        capture_ids: ctx.capture_local_ids(captures),
-                        capture_types: ctx.capture_types(captures),
-                        capture_entry_types: ctx.capture_entry_types(captures),
-                        call_multiplicity: *call_multiplicity,
-                        call_mutation: *call_mutation,
-                        params: params.clone(),
-                        param_ids: ctx.param_local_ids(params),
-                        return_type: return_type.clone(),
-                        body: body.clone(),
-                        ty: Type::unit(),
-                        span: cls_span.clone(),
-                    },
-                    def_id: None,
-                    local_id: ctx.local_binding_at(&ld.span),
-                    span: ld.span.clone(),
-                }));
+                return construct_generic_closure_let(
+                    ld,
+                    (captures, *call_multiplicity, *call_mutation, *asserts_copy),
+                    (params, return_type.as_ref(), body, cls_span),
+                    ctx,
+                );
             }
             // metel-core#736 / RFC-0138: a bare reference to an already-declared
             // generic function (`let alias = identity;`) needs the same treatment
@@ -195,6 +216,7 @@ pub(super) fn construct_decl(decl: &Decl, ctx: &mut ConstructCtx) -> Result<Type
                         capture_ids: vec![],
                         capture_types: vec![],
                         capture_entry_types: vec![],
+                        capture_inits: vec![],
                         call_multiplicity: crate::data::types::CallMultiplicity::Many,
                         call_mutation: crate::data::types::CallMutation::Reading,
                         param_ids: ctx.param_local_ids(&params),
@@ -226,7 +248,11 @@ pub(super) fn construct_decl(decl: &Decl, ctx: &mut ConstructCtx) -> Result<Type
             };
             ctx.note_consumed(&value);
             let ty = expected_ty.unwrap_or_else(|| value.ty().clone());
+            let into_environment = ctx.refers_into_enclosing_environment(&value);
             ctx.bind(&ld.name, &ld.span, ty);
+            if into_environment && let Some(binding) = ctx.binding_id_at(&ld.span) {
+                ctx.environment_references.insert(binding);
+            }
             Ok(TypedDecl::Let(TypedLetDecl {
                 name: ld.name.clone(),
                 type_ann: ld.type_ann.clone(),

@@ -588,6 +588,8 @@ pub enum TypedExpr {
         capture_types: Vec<CaptureType>,
         /// See `Closure::capture_entry_types`.
         capture_entry_types: Vec<Option<Type>>,
+        /// See `Closure::capture_inits`.
+        capture_inits: Vec<Option<TypedExpr>>,
         call_multiplicity: CallMultiplicity,
         call_mutation: CallMutation,
         params: Vec<Param>,
