@@ -1013,6 +1013,9 @@ impl<'a> Checker<'a> {
         if parameter.is_some_and(|ty| is_reborrow(arg, ty)) {
             self.check_write_through_shared_capture(arg, state);
             self.observe_expr(arg, current_module, state);
+        } else if parameter.is_some_and(|ty| is_shared_reborrow(arg, ty)) {
+            // An `&var` value passed where `&` is asked for is read through, not given away.
+            self.observe_expr(arg, current_module, state);
         } else {
             self.consume_expr(arg, current_module, state);
         }
@@ -2310,6 +2313,10 @@ fn infer_to_type(ty: &crate::pipeline::type_checking::type_engine::InferType) ->
 
 fn is_reborrow(expr: &TypedExpr, param_ty: &Type) -> bool {
     matches!(expr.ty(), Type::MutReference(_)) && matches!(param_ty, Type::MutReference(_))
+}
+
+fn is_shared_reborrow(expr: &TypedExpr, param_ty: &Type) -> bool {
+    matches!(expr.ty(), Type::MutReference(_)) && matches!(param_ty, Type::Reference(_))
 }
 
 fn peel_type_references(ty: &Type) -> &Type {

@@ -1,0 +1,8 @@
+// RFC-0262 (legality-30): an explicit `.call_mut` is an ordinary method call, classified by its receiver. It writes the
+// held callable, which a by-value capture may do only where `var` is written.
+fun run<F: CallMut<(), ()>>(f: F) {
+    let g := [f] || { f.call_mut(()); };
+    g();
+}
+
+fun main() {}

@@ -1,0 +1,11 @@
+// RFC-0262 (legality-31): a bare `&var` argument that meets an `&` parameter is reborrowed as a shared reference, which
+// reads. It needs no `var`, does not move the capture, and the closure stays reusable.
+fun show(p: &i64) -> i64 { *p }
+
+fun main() {
+    var n := 3;
+    let q := &var n;
+    let f := [q] || { show(q) };
+    assert(f() == 3);
+    assert(f() == 3);
+}

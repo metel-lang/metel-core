@@ -1029,7 +1029,24 @@ fn infer_expr_inner(
             if let Some(method) = ctx.callable_method(peeled) {
                 ctx.record_definition_callable_call(span.clone(), method);
                 let call = super::super::callable_call::as_method_call(callee, args, span, method);
-                return infer_expr(&call, ctx, fun_generalizations);
+                // `f(..)` on a held callable that only `CallMut` provides is `var` evidence for the closure
+                // that holds it, as it is for a function type (legality-30); the method call it stands for
+                // would otherwise count as a write that needs `var` written. An explicit `f.call_mut(..)`
+                // is an ordinary method call and does count.
+                let held_by_value = !matches!(
+                    solved_callee,
+                    InferType::Reference(_) | InferType::MutReference(_)
+                );
+                let implicit_receiver = match &**callee {
+                    Expr::Ident(name, _) if method == "call_mut" && held_by_value => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                let saved = ctx.set_implicit_callable_receiver(implicit_receiver);
+                let inferred = infer_expr(&call, ctx, fun_generalizations);
+                ctx.set_implicit_callable_receiver(saved);
+                return inferred;
             }
             if matches!(
                 peeled,
@@ -3693,11 +3710,19 @@ fn first_consumed_capture(
     for used in consumed.iter().filter(|used| owned(&used.name)) {
         // A bare `&var` argument is a reborrow of what the capture refers to, which writes through it, so
         // it is `var` evidence (with the permission legality-25 asks for) and not a move of the capture.
-        if used.bare_argument
+        if let Some(slot) = &used.bare_argument
             && let Some(ty) = ctx.lookup(&used.name)
             && matches!(ctx.solve()?.apply(&ty), InferType::MutReference(_))
         {
-            ctx.note_capture_write_for(closure, &used.name);
+            // An exclusive reference passed on is reborrowed whatever the parameter is. The reborrow reads
+            // where the parameter takes `&`, and writes through the capture otherwise, which is also what
+            // a call whose parameters are not known is read as.
+            if !matches!(
+                bare_argument_parameter(slot, ctx),
+                Some(InferType::Reference(_))
+            ) {
+                ctx.note_capture_write_for(closure, &used.name);
+            }
             continue;
         }
         if let Some(ty) = consumed_infer_type(used, ctx)? {
@@ -3719,6 +3744,19 @@ fn first_consumed_capture(
         .into_iter()
         .filter(|name| owned(name))
         .find_map(|name| ctx.lookup(&name).map(|ty| (name, ty))))
+}
+
+/// The type of the parameter that a bare argument meets.
+fn bare_argument_parameter(
+    slot: &super::super::closure_uses::ArgumentSlot,
+    ctx: &InferContext,
+) -> Option<InferType> {
+    let call = slot.call.as_ref()?;
+    let Some(InferType::Fun(params, ..)) = ctx.definition_call_types().get(call).cloned() else {
+        return None;
+    };
+    // The parameter as the callee declares it, and not as the argument filled it in.
+    params.get(slot.index).cloned()
 }
 
 /// The type of what `used` takes, unless it is reached through a reference, which makes it not the

@@ -2273,7 +2273,21 @@ impl BodyFreezer<'_, '_> {
         ty: &AbstractType,
         span: &Span,
     ) -> Result<AbstractExprKind, String> {
-        let (call, mutation) = axes;
+        // A literal whose capability was inferred, not written, keeps the written axes in its syntax and
+        // the capability the inference gave it in the facts (legality-8, legality-25).
+        let (written_call, written_mutation) = axes;
+        let inferred_once = self.facts.closure_is_inferred_once(span);
+        let inferred_var = self.facts.closure_is_inferred_var(span);
+        let (call, mutation) = if inferred_once {
+            (
+                crate::data::types::CallMultiplicity::Once,
+                crate::data::types::CallMutation::Reading,
+            )
+        } else if inferred_var {
+            (written_call, crate::data::types::CallMutation::Mutating)
+        } else {
+            (written_call, written_mutation)
+        };
         let AbstractType::Function {
             parameters: parameter_types,
             result,
@@ -2284,9 +2298,9 @@ impl BodyFreezer<'_, '_> {
         else {
             return Err("closure has no retained function type".to_string());
         };
+        let inferred = inferred_once || inferred_var;
         if parameter_types.len() != parameters.len()
-            || *inferred_call != call
-            || *inferred_mutation != mutation
+            || (!inferred && (*inferred_call != call || *inferred_mutation != mutation))
         {
             return Err("closure syntax disagrees with its retained function type".to_string());
         }

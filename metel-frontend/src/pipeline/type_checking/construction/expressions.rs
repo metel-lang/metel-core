@@ -174,7 +174,9 @@ fn verify_consumed_captures_are_once(
     let by_value = by_value_capture_names(capture_specs);
     for used in &consumed {
         // A bare `&var` argument is a reborrow, not a move of the capture (legality-31).
-        if used.bare_argument && matches!(ctx.consumed_type(used), Some(Type::MutReference(_))) {
+        if used.bare_argument.is_some()
+            && matches!(ctx.consumed_type(used), Some(Type::MutReference(_)))
+        {
             continue;
         }
         if by_value.contains(&used.name)

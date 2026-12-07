@@ -8431,6 +8431,8 @@ pub struct InferContext {
     /// The closure literals whose body consumes a non-`Copy` capture, so they are `once` without writing it
     /// (closures legality-8, metel-core#2389).
     closure_inferred_once: std::collections::HashSet<Span>,
+    /// The held callable that a direct call `f(..)` is being checked as `f.call_mut(..)` for.
+    implicit_callable_receiver: Option<String>,
     /// Captures a closure consumes by calling a `once` function held in them. Syntax alone cannot
     /// tell such a call from a call of a reusable function.
     closure_capture_call_consumes: HashMap<Span, std::collections::BTreeSet<String>>,
@@ -8580,6 +8582,7 @@ impl InferContext {
             closure_param_types: HashMap::new(),
             closure_capture_writes: HashMap::new(),
             closure_inferred_once: std::collections::HashSet::new(),
+            implicit_callable_receiver: None,
             closure_capture_call_consumes: HashMap::new(),
             closure_capture_call_mutates: HashMap::new(),
             closure_inferred_var: std::collections::HashSet::new(),
@@ -10629,6 +10632,10 @@ impl InferContext {
 
     /// Record that `name` is written, for every enclosing closure that captures it.
     pub(super) fn record_capture_write(&mut self, name: &str) {
+        if self.implicit_callable_receiver.as_deref() == Some(name) {
+            self.record_capture_call_mutate(name);
+            return;
+        }
         for closure in self.closures_capturing(name) {
             self.closure_capture_writes
                 .entry(closure)
@@ -11021,6 +11028,15 @@ impl InferContext {
     #[must_use]
     pub fn closure_param_types(&self) -> &HashMap<Span, InferType> {
         &self.closure_param_types
+    }
+
+    /// Set the held callable whose `call_mut` receiver write counts as `var` evidence, returning the previous
+    /// one.
+    pub(super) fn set_implicit_callable_receiver(
+        &mut self,
+        name: Option<String>,
+    ) -> Option<String> {
+        std::mem::replace(&mut self.implicit_callable_receiver, name)
     }
 
     pub(super) fn record_closure_inferred_once(&mut self, span: Span) {
