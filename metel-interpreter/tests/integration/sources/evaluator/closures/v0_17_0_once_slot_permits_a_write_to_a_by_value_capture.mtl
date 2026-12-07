@@ -1,0 +1,7 @@
+// RFC-0262: a write to a by-value capture is permitted by a `once` slot, and is then `var` evidence.
+fun apply(f: once fun(): i64) -> i64 { f() }
+
+fun main() {
+    var n := 1;
+    assert(apply([n] || { n += 1; n }) == 2);
+}

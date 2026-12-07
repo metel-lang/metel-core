@@ -1,0 +1,9 @@
+// RFC-0262: a conditional takes the strongest capability of its arms, so the second call is a use of a moved value.
+fun main() {
+    let b := true;
+    let s := "a".to_string();
+    let t := "bb".to_string();
+    let f := if (b) { [t] once || { let u := t; u.len() } } else { [s] || { s.len() } };
+    assert(f() == 2);
+    assert(f() == 2);
+}

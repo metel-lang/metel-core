@@ -1,0 +1,13 @@
+struct P {
+    name: String,
+    n: i64,
+}
+
+fun take(s: String) -> i64 { s.len() }
+
+// RFC-0262: a move of a non-`Copy` field on any path makes the literal `once` without being written so.
+fun main() {
+    let p := P(name = "a".to_string(), n = 1);
+    let c := [p] |b: boolean| { if (b) { take(p.name) } else { 0 } };
+    assert(c(true) == 1);
+}

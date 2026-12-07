@@ -1,0 +1,8 @@
+// RFC-0262: one parameter that two closures flow into is solved as the strongest of them, whichever is visited first.
+fun first<F>(a: F, b: F) -> F { a }
+
+fun main() {
+    let s := "a".to_string();
+    let g := first(|| { 1 }, [s] once || { s.len() });
+    assert(g() == 1);
+}

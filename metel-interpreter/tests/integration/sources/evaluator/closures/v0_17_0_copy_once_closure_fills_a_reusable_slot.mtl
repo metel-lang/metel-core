@@ -1,0 +1,6 @@
+// RFC-0262: a `Copy` closure that is `once` is called on a copy, so it fills a reusable slot.
+fun twice(f: fun(): i64) -> i64 { f() + f() }
+
+fun main() {
+    assert(twice(once || { 1 }) == 2);
+}

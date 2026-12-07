@@ -1,0 +1,14 @@
+struct P {
+    name: String,
+    n: i64,
+}
+
+fun take(s: String) -> i64 { s.len() }
+
+// RFC-0262: a read of a `Copy` field is no evidence, so the closure can be called again.
+fun main() {
+    let p := P(name = "a".to_string(), n = 1);
+    let c := [p] || { p.n };
+    assert(c() == 1);
+    assert(c() == 1);
+}
