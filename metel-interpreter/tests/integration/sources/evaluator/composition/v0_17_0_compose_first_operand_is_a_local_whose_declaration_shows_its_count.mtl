@@ -1,0 +1,21 @@
+// RFC-0258 section 1 (metel-core#2401): a local shows its parameter count through a `let` of a closure literal, a `let`
+// written with a function type, an alias of a function, or an earlier chain.
+fun double(x: i64) -> i64 { x * 2 }
+fun make() -> fun(i64): i64 { |n: i64| -> i64 { n + 1 } }
+
+fun main() {
+    let inc := |n: i64| -> i64 { n + 1 };
+    assert((inc >-> double)(3) == 8);
+
+    let written: fun(i64): i64 := make();
+    assert((written >-> double)(3) == 8);
+
+    let alias := double;
+    assert((alias >-> double)(3) == 12);
+
+    let two := double >-> double;
+    assert((two >-> double)(1) == 8);
+
+    let add := |a: i64, b: i64| -> i64 { a + b };
+    assert((add >-> double)(1, 2) == 6);
+}

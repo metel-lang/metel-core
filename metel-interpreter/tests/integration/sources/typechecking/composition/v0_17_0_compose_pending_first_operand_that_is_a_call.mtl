@@ -1,0 +1,6 @@
+fun id(n: i64) -> i64 { n }
+fun make() -> fun(i64): i64 { id }
+
+fun main() {
+    let g := make() >-> id; // ERROR[P0001]
+}

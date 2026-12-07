@@ -1,0 +1,9 @@
+// A name bound by a pattern hides an outer declaration that showed a count.
+fun id(n: i64) -> i64 { n }
+
+fun main() {
+    let inc := |n: i64| -> i64 { n + 1 };
+    let r := match (1) {
+        inc => inc >-> id, // ERROR[P0001]
+    };
+}
