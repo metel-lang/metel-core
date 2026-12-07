@@ -1,0 +1,6 @@
+// RFC-0262: a literal that moves a capture is `once` without writing it, when nothing expects otherwise.
+fun main() {
+    let s := "a".to_string();
+    let c := [s] || { let u := s; u.len() };
+    assert(c() == 1);
+}

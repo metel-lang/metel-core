@@ -1,0 +1,9 @@
+// RFC-0262: the same join with the arms swapped gives the same answer.
+fun main() {
+    let b := false;
+    let s := "a".to_string();
+    let t := "bb".to_string();
+    let f := if (b) { [s] || { s.len() } } else { [t] once || { let u := t; u.len() } };
+    assert(f() == 2);
+    assert(f() == 2);
+}

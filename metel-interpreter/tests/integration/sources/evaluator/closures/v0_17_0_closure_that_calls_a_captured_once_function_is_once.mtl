@@ -1,0 +1,7 @@
+// RFC-0262: calling a captured `once` function consumes it, so the literal is `once` without being written so.
+fun main() {
+    let s := "a".to_string();
+    let f := [s] once || { s.len() };
+    let w := [f] || { f() };
+    assert(w() == 1);
+}

@@ -1,0 +1,9 @@
+[options]
+skip = "pending: #2388"
+move_check = true
+error = ["T0019"]
+spec = ["spec.functions.closures.legality-32"]
+
+[expect]
+status = "typecheck_error"
+code = "T0019"

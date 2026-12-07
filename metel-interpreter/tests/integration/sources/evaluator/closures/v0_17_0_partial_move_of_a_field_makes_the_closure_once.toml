@@ -1,0 +1,3 @@
+[options]
+skip = "pending: #2389"
+spec = ["spec.functions.closures.legality-31"]
