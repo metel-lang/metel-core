@@ -1,8 +1,9 @@
 [options]
-error = ["T0027"]
-spec = ["spec.functions.closures.legality-8"]
+move_check = true
+error = ["T0001"]
+spec = ["spec.functions.closures.legality-18"]
 
 [expect]
 status = "typecheck_error"
-code = "T0027"
-contains = "write `once`"
+code = "T0001"
+contains = "capability chain"

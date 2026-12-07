@@ -12,6 +12,11 @@ pub struct AbstractParameterId {
     pub index: usize,
 }
 
+/// Marks the reason of an abstract body that could not be built because a function value flows to a type that
+/// asks for less of the capability chain than it needs; the line and column of the value follow it
+/// (closures legality-18). The move check reports it as a type error.
+pub const CAPABILITY_MISMATCH: &str = "capability mismatch@";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AbstractType {
     /// The callable signature alone cannot describe environment ownership.

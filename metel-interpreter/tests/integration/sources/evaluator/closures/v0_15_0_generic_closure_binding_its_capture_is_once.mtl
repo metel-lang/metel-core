@@ -1,0 +1,6 @@
+// metel-core#2394 (legality-8): binding a capture of a generic type consumes it, so the literal is `once`
+// without writing it.
+fun keep<T>(x: T) {
+    let f := [x] || { let y := x; };
+}
+fun main() {}

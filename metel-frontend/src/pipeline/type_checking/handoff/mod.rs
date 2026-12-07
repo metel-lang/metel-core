@@ -47,6 +47,8 @@ pub(super) struct ResolvedInferenceFacts {
     closure_inferred_once: std::collections::HashSet<Span>,
     /// Closure literals that Pass 1 found to be `var` from their body (closures legality-25).
     closure_inferred_var: std::collections::HashSet<Span>,
+    /// The capture that decided the capability of each closure literal, and whether it is `once`.
+    closure_capability_reasons: HashMap<Span, (String, bool)>,
     /// Solved definition types awaiting binder-local freezing. This table is a
     /// temporary join, not exposed to analyses or stored in the durable artifact.
     definition_expression_types: HashMap<Span, InferType>,
@@ -86,6 +88,7 @@ impl ResolvedInferenceFacts {
             closure_capture_writes: HashMap::new(),
             closure_inferred_once: std::collections::HashSet::new(),
             closure_inferred_var: std::collections::HashSet::new(),
+            closure_capability_reasons: HashMap::new(),
             definition_expression_types: HashMap::new(),
             definition_call_types: HashMap::new(),
             definition_call_origins: HashMap::new(),
@@ -139,6 +142,7 @@ impl ResolvedInferenceFacts {
             closure_capture_writes: ctx.closure_capture_writes().clone(),
             closure_inferred_once: ctx.closure_inferred_once().clone(),
             closure_inferred_var: ctx.closure_inferred_var().clone(),
+            closure_capability_reasons: ctx.closure_capability_reasons().clone(),
             definition_nominal_fields: ctx.definition_nominal_fields().clone(),
             definition_method_facts: ctx
                 .definition_method_facts()
@@ -311,6 +315,14 @@ impl ResolvedInferenceFacts {
 
     pub(super) fn closure_is_inferred_once(&self, span: &Span) -> bool {
         self.closure_inferred_once.contains(span)
+    }
+
+    /// The capture whose consumption made the closure literal at `span` `once`.
+    pub(super) fn closure_once_reason(&self, span: &Span) -> Option<&str> {
+        self.closure_capability_reasons
+            .get(span)
+            .filter(|(_, once)| *once)
+            .map(|(capture, _)| capture.as_str())
     }
 
     pub(super) fn closure_param_type(&self, span: &Span) -> Option<&Type> {

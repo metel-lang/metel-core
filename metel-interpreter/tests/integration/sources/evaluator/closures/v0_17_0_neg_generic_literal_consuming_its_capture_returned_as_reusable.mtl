@@ -1,0 +1,6 @@
+// metel-core#2394 (legality-8, legality-18): the return type is the slot, and it asks for a reusable
+// function; a literal that hands out a capture of a generic type cannot fill it.
+fun run<T>(x: T) -> fun(): T {
+    [x] || { x }
+}
+fun main() {}

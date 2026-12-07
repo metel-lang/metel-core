@@ -1,4 +1,4 @@
-// metel-core#2295: a field of generic type is judged at the definition.
+// metel-core#2295, #2394: moving a field of generic type out of a capture makes the literal `once`.
 struct Holder<T> { pub value: T }
 
 fun hold<T>(held: Holder<T>) {

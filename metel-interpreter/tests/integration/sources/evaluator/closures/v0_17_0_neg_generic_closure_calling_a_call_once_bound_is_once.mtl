@@ -1,0 +1,8 @@
+// metel-core#2394 (legality-30): a direct call through a `CallOnce` bound consumes the callable, so the
+// literal is `once` without writing it, and a second call of it is a use of a moved value.
+fun hold<F: CallOnce<(), i64>>(g: F) {
+    let h := [g] || { g() };
+    let a := h();
+    let b := h();
+}
+fun main() {}

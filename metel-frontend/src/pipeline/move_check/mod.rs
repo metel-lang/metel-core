@@ -229,6 +229,13 @@ pub fn undecided_ownership_type(reason: &str) -> Option<&str> {
     abstract_bodies::undecided_type(reason)
 }
 
+/// Whether an unchecked body's `reason` is a function value flowing to a type that asks for less of the
+/// capability chain than it needs, which `check_graph` reports as a type error (closures legality-18).
+#[must_use]
+pub fn is_capability_mismatch(reason: &str) -> bool {
+    reason.contains(crate::data::abstract_body::CAPABILITY_MISMATCH)
+}
+
 /// Run the move checker and convert the first violation into a user-facing type error.
 ///
 /// Success means every generic body was analysed and none violates the move rules.
@@ -256,6 +263,27 @@ pub fn check_graph(graph: &TypedModuleGraph) -> Result<(), MetelError> {
         return Err(MetelError::type_error(
             code,
             violation_message(&violation),
+            &span,
+        ));
+    }
+    // A function value that needs more of the capability chain than the type it flows to gives (closures
+    // legality-18) is a type mismatch, found while the generic body was being retained.
+    if let Some((body, location, message)) =
+        report.unchecked_generic_bodies.iter().find_map(|body| {
+            let rest = body
+                .reason
+                .split_once(crate::data::abstract_body::CAPABILITY_MISMATCH)?
+                .1;
+            let (line, rest) = rest.split_once(':')?;
+            let (column, message) = rest.split_once(':')?;
+            Some((body, (line.parse().ok()?, column.parse().ok()?), message))
+        })
+    {
+        let mut span = body.span.clone();
+        (span.line, span.col) = location;
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0001,
+            message.to_string(),
             &span,
         ));
     }

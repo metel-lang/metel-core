@@ -1,6 +1,7 @@
 [options]
+move_check = true
 error = ["T0027"]
-spec = ["spec.functions.closures.legality-8"]
+spec = ["spec.functions.closures.legality-18"]
 
 [expect]
 status = "typecheck_error"

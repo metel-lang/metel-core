@@ -1,0 +1,8 @@
+// metel-core#1684 (RFC 0134, legality-8): returning a by-value capture of a generic type that is not
+// `Copy` consumes the closure's environment, so the literal is `once` without writing it (it was `T0027`
+// before metel-core#2394).
+fun run<T>(x: T) {
+    let f := [x] || { x };
+}
+
+fun main() { }

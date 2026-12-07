@@ -1574,6 +1574,13 @@ impl BodyFreezer<'_, '_> {
         span: &Span,
     ) -> Result<AbstractExpr, String> {
         if let AbstractExprKind::Closure(closure) = &kind {
+            // The type the typechecker kept for the literal does not carry a `once` inferred from its body
+            // (the unifier leaves the capability alone while a type variable is in it): the value does.
+            if closure.call == crate::data::types::CallMultiplicity::Once
+                && let AbstractType::Function { call, .. } = &mut ty
+            {
+                *call = crate::data::types::CallMultiplicity::Once;
+            }
             ty = AbstractType::Closure {
                 signature: Box::new(ty),
                 owned_captures: closure
@@ -2642,6 +2649,7 @@ impl BodyFreezer<'_, '_> {
         } else {
             callable
         };
+        let signature = Self::callee_own_capability(callable, signature);
         if dereferences > 1 || *callable != signature {
             return Err("call target coercion facts are not fully retained".to_string());
         }
@@ -2655,6 +2663,34 @@ impl BodyFreezer<'_, '_> {
             },
             supplied,
         ))
+    }
+
+    /// A closure inferred `once` is typed so here, while the call's contract was solved without it: the call
+    /// is of the closure's own capability, which consumes it (legality-8).
+    fn callee_own_capability(callable: &AbstractType, signature: AbstractType) -> AbstractType {
+        use crate::data::types::CallMultiplicity;
+        let (
+            AbstractType::Function {
+                call: CallMultiplicity::Once,
+                ..
+            },
+            AbstractType::Function {
+                call: CallMultiplicity::Many,
+                ..
+            },
+        ) = (callable, &signature)
+        else {
+            return signature;
+        };
+        let mut held = callable.clone();
+        if let AbstractType::Function { call, .. } = &mut held {
+            *call = CallMultiplicity::Many;
+        }
+        if held == signature {
+            callable.clone()
+        } else {
+            signature
+        }
     }
 
     /// The type of a call to a named generic function when an argument holds a closure: the callee's declared
@@ -2990,7 +3026,48 @@ impl BodyFreezer<'_, '_> {
         }
     }
 
-    fn coerce_callable(value: AbstractExpr, result: &AbstractType) -> Result<AbstractExpr, String> {
+    /// A closure literal takes the capability of the slot it fills (legality-18): one that consumes its
+    /// environment, put where a reusable function is asked for, is a reusable closure whose body the move
+    /// check then finds consuming a capture without `once` (legality-8).
+    fn take_slot_capability(value: &mut AbstractExpr, slot: &AbstractType) {
+        let AbstractType::Function {
+            parameters: slot_parameters,
+            result: slot_result,
+            call: slot_call,
+            ..
+        } = slot
+        else {
+            return;
+        };
+        let (AbstractExprKind::Closure(closure), AbstractType::Closure { signature, .. }) =
+            (&mut value.kind, &mut value.ty)
+        else {
+            return;
+        };
+        let AbstractType::Function {
+            parameters,
+            result,
+            call,
+            ..
+        } = signature.as_mut()
+        else {
+            return;
+        };
+        if parameters == slot_parameters
+            && result == slot_result
+            && *call == crate::data::types::CallMultiplicity::Once
+            && *slot_call == crate::data::types::CallMultiplicity::Many
+        {
+            *call = crate::data::types::CallMultiplicity::Many;
+            closure.call = crate::data::types::CallMultiplicity::Many;
+        }
+    }
+
+    fn coerce_callable(
+        mut value: AbstractExpr,
+        result: &AbstractType,
+    ) -> Result<AbstractExpr, String> {
+        Self::take_slot_capability(&mut value, result);
         if value.ty == *result || value.ty == AbstractType::Never {
             return Ok(value);
         }
@@ -3047,6 +3124,29 @@ impl BodyFreezer<'_, '_> {
                     kind: AbstractExprKind::CallableView(Box::new(value)),
                 });
             }
+        }
+        if let (
+            AbstractType::Function {
+                parameters,
+                result: returned,
+                ..
+            },
+            AbstractType::Function {
+                parameters: expected_parameters,
+                result: expected_result,
+                ..
+            },
+        ) = (source, result)
+            && parameters == expected_parameters
+            && returned == expected_result
+        {
+            return Err(format!(
+                "{}{}:{}:this function value needs more of the capability chain (reusable, `var`, `once`) \
+                 than the type it flows to allows",
+                crate::data::abstract_body::CAPABILITY_MISMATCH,
+                value.span.line,
+                value.span.col,
+            ));
         }
         Self::check_value_type(&value.ty, result)?;
         Ok(value)
