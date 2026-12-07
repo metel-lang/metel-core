@@ -45,6 +45,8 @@ pub(super) struct ResolvedInferenceFacts {
     closure_capture_writes: HashMap<Span, std::collections::BTreeSet<String>>,
     /// Closure literals that Pass 1 found to be `once` from their body (closures legality-8).
     closure_inferred_once: std::collections::HashSet<Span>,
+    /// Closure literals that Pass 1 found to be `var` from their body (closures legality-25).
+    closure_inferred_var: std::collections::HashSet<Span>,
     /// Solved definition types awaiting binder-local freezing. This table is a
     /// temporary join, not exposed to analyses or stored in the durable artifact.
     definition_expression_types: HashMap<Span, InferType>,
@@ -83,6 +85,7 @@ impl ResolvedInferenceFacts {
             closure_param_types: HashMap::new(),
             closure_capture_writes: HashMap::new(),
             closure_inferred_once: std::collections::HashSet::new(),
+            closure_inferred_var: std::collections::HashSet::new(),
             definition_expression_types: HashMap::new(),
             definition_call_types: HashMap::new(),
             definition_call_origins: HashMap::new(),
@@ -135,6 +138,7 @@ impl ResolvedInferenceFacts {
             closure_param_types,
             closure_capture_writes: ctx.closure_capture_writes().clone(),
             closure_inferred_once: ctx.closure_inferred_once().clone(),
+            closure_inferred_var: ctx.closure_inferred_var().clone(),
             definition_nominal_fields: ctx.definition_nominal_fields().clone(),
             definition_method_facts: ctx
                 .definition_method_facts()
@@ -299,6 +303,10 @@ impl ResolvedInferenceFacts {
         span: &Span,
     ) -> Option<&std::collections::BTreeSet<String>> {
         self.closure_capture_writes.get(span)
+    }
+
+    pub(super) fn closure_is_inferred_var(&self, span: &Span) -> bool {
+        self.closure_inferred_var.contains(span)
     }
 
     pub(super) fn closure_is_inferred_once(&self, span: &Span) -> bool {

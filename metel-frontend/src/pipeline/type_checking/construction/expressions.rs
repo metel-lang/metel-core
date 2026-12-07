@@ -140,6 +140,58 @@ fn verify_called_captures(
     Ok(())
 }
 
+/// The names the closure holds by value, which are the ones a write needs permission for.
+fn by_value_capture_names(
+    capture_specs: &[crate::data::ast::CaptureSpec],
+) -> std::collections::BTreeSet<String> {
+    capture_specs
+        .iter()
+        .filter(|capture| {
+            matches!(
+                capture,
+                crate::data::ast::CaptureSpec::Owned { .. }
+                    | crate::data::ast::CaptureSpec::Clone { .. }
+            )
+        })
+        .map(capture_name)
+        .map(str::to_string)
+        .collect()
+}
+
+/// A by-value use of an owned non-Copy capture (returned, bound, passed on) consumes the environment field,
+/// which makes the literal `once`. Where nothing infers that, the literal has to say so (legality-8).
+fn verify_consumed_captures_are_once(
+    capture_specs: &[crate::data::ast::CaptureSpec],
+    params: &[Param],
+    body: &crate::data::ast::Block,
+    span: &Span,
+    ctx: &ConstructCtx,
+) -> Result<(), MetelError> {
+    let mut consumed = Vec::new();
+    let mut consume_bound: std::collections::BTreeSet<String> =
+        params.iter().map(|param| param.name.clone()).collect();
+    super::super::closure_uses::collect_consumed_names(body, &mut consume_bound, &mut consumed);
+    let by_value = by_value_capture_names(capture_specs);
+    for used in &consumed {
+        // A bare `&var` argument is a reborrow, not a move of the capture (legality-31).
+        if used.bare_argument && matches!(ctx.consumed_type(used), Some(Type::MutReference(_))) {
+            continue;
+        }
+        if by_value.contains(&used.name)
+            && ctx
+                .consumed_type(used)
+                .is_some_and(|ty| !ctx.registry.type_is_copy(ctx.current_module, &ty))
+        {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0027,
+                super::super::closure_uses::once_required_message(&used.name),
+                span,
+            ));
+        }
+    }
+    Ok(())
+}
+
 // arch-implements: ["arch.move-check.requirement-3"]
 fn verify_closure_capture_list(
     capture_specs: &[crate::data::ast::CaptureSpec],
@@ -210,24 +262,7 @@ fn verify_closure_capture_list(
     // environment field. RFC-0134 requires that capability to be written as `once`; reads in
     // non-consuming positions stay many.
     if call_multiplicity != crate::data::types::CallMultiplicity::Once {
-        let mut consumed = Vec::new();
-        let mut consume_bound: std::collections::BTreeSet<String> =
-            params.iter().map(|param| param.name.clone()).collect();
-        super::super::closure_uses::collect_consumed_names(body, &mut consume_bound, &mut consumed);
-        for used in &consumed {
-            let name = &used.name;
-            if capture_specs.iter().any(|capture| {
-                matches!(capture, crate::data::ast::CaptureSpec::Owned { name: captured, .. } if captured == name)
-            }) && ctx.consumed_type(used).is_some_and(|ty| {
-                !ctx.registry.type_is_copy(ctx.current_module, &ty)
-            }) {
-                return Err(MetelError::type_error(
-                    TypeErrorCode::T0027,
-                    super::super::closure_uses::once_required_message(name),
-                    span,
-                ));
-            }
-        }
+        verify_consumed_captures_are_once(capture_specs, params, body, span, ctx)?;
     }
 
     // A written `var` or `once`, or a `var` or `once` slot, permits a write to a by-value capture
@@ -236,18 +271,7 @@ fn verify_closure_capture_list(
         || call_multiplicity == crate::data::types::CallMultiplicity::Once;
     // A write through a `[&var x]` capture is the capture's own business: only a by-value capture
     // needs the permission.
-    let by_value_listed: std::collections::BTreeSet<_> = capture_specs
-        .iter()
-        .filter(|capture| {
-            matches!(
-                capture,
-                crate::data::ast::CaptureSpec::Owned { .. }
-                    | crate::data::ast::CaptureSpec::Clone { .. }
-            )
-        })
-        .map(capture_name)
-        .map(str::to_string)
-        .collect();
+    let by_value_listed = by_value_capture_names(capture_specs);
     verify_var_for_capture_writes(
         capture_specs,
         write_permitted,
@@ -2467,6 +2491,10 @@ fn construct_expr_inner(
                 _ if ctx.resolved_facts.closure_is_inferred_once(span) => {
                     (crate::data::types::CallMultiplicity::Once, *call_mutation)
                 }
+                _ if ctx.resolved_facts.closure_is_inferred_var(span) => (
+                    *call_multiplicity,
+                    crate::data::types::CallMutation::Mutating,
+                ),
                 _ => (*call_multiplicity, *call_mutation),
             };
             // A `[&var x]` capture writes through the capture, which is `var` evidence (legality-25). A

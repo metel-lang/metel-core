@@ -2858,6 +2858,24 @@ fn infer_expr_inner(
             let body_ty = infer_block(body, ctx, fun_generalizations)?;
             ctx.exit_closure_writes();
             check_reference_captures_not_consumed(captures, span, ctx)?;
+            // Calling a `var` function that the literal holds by value is `var` evidence (legality-30); through
+            // a shared reference it is a write through it, and through `[&var f]` it is the capture's own.
+            let mut calls_held_var = false;
+            for name in ctx.closure_capture_call_mutates(span) {
+                match captures
+                    .iter()
+                    .find(|capture| super::super::closure_uses::capture_name(capture) == name)
+                {
+                    Some(crate::data::ast::CaptureSpec::SharedRef { .. }) => {
+                        ctx.note_capture_write_for(span, &name);
+                    }
+                    Some(crate::data::ast::CaptureSpec::MutRef { .. }) => {}
+                    _ => calls_held_var = true,
+                }
+            }
+            if calls_held_var && *call_mutation != crate::data::types::CallMutation::Mutating {
+                ctx.record_closure_inferred_var(span.clone());
+            }
             if let Some(violation) =
                 closure_capture_write_violation(captures, params, body, *call_mutation, span, ctx)
             {
@@ -2911,9 +2929,10 @@ fn infer_expr_inner(
                 // (legality-25).
                 if call_multiplicity == crate::data::types::CallMultiplicity::Once {
                     crate::data::types::CallMutation::Reading
-                } else if captures
-                    .iter()
-                    .any(|capture| matches!(capture, crate::data::ast::CaptureSpec::MutRef { .. }))
+                } else if calls_held_var
+                    || captures.iter().any(|capture| {
+                        matches!(capture, crate::data::ast::CaptureSpec::MutRef { .. })
+                    })
                 {
                     crate::data::types::CallMutation::Mutating
                 } else {
@@ -3664,10 +3683,23 @@ fn first_consumed_capture(
 ) -> Result<Option<(String, InferType)>, MetelError> {
     let owned = |name: &str| {
         captures.iter().any(|capture| {
-            matches!(capture, crate::data::ast::CaptureSpec::Owned { name: n, .. } if n == name)
+            matches!(
+                capture,
+                crate::data::ast::CaptureSpec::Owned { name: n, .. }
+                | crate::data::ast::CaptureSpec::Clone { name: n, .. } if n == name
+            )
         })
     };
     for used in consumed.iter().filter(|used| owned(&used.name)) {
+        // A bare `&var` argument is a reborrow of what the capture refers to, which writes through it, so
+        // it is `var` evidence (with the permission legality-25 asks for) and not a move of the capture.
+        if used.bare_argument
+            && let Some(ty) = ctx.lookup(&used.name)
+            && matches!(ctx.solve()?.apply(&ty), InferType::MutReference(_))
+        {
+            ctx.note_capture_write_for(closure, &used.name);
+            continue;
+        }
         if let Some(ty) = consumed_infer_type(used, ctx)? {
             return Ok(Some((used.name.clone(), ty)));
         }
@@ -3830,7 +3862,7 @@ fn note_captured_callee_use(
                     ctx.record_capture_call_consume(name);
                 }
                 if mutates {
-                    ctx.record_capture_write(name);
+                    ctx.record_capture_call_mutate(name);
                 }
                 return Ok(());
             }

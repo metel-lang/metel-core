@@ -1,4 +1,4 @@
-// metel-core#2303: a returned closure is held to it too.
+// metel-core#2303: the returned closure is `once` (RFC-0262 legality-8), and the declared result asks for less.
 fun take(s: String) {}
 fun make() -> Result<String, String> { Result::Ok(value = "a".to_string()) }
 fun done() -> Result<i64, String> { Result::Ok(value = 1) }

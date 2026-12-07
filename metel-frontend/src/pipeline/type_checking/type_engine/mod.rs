@@ -8413,6 +8413,10 @@ pub struct InferContext {
     /// Captures a closure consumes by calling a `once` function held in them. Syntax alone cannot
     /// tell such a call from a call of a reusable function.
     closure_capture_call_consumes: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// The captures each closure holds a `var` function in and calls (closures legality-30).
+    closure_capture_call_mutates: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// The closure literals that are `var` from their body (closures legality-25, metel-core#2389).
+    closure_inferred_var: std::collections::HashSet<Span>,
     /// What a closure takes from its captures as the receiver of a by-value method, with the type
     /// taken. Which methods take their receiver is known only once the call is resolved.
     closure_capture_receivers: HashMap<Span, Vec<(String, InferType)>>,
@@ -8556,6 +8560,8 @@ impl InferContext {
             closure_capture_writes: HashMap::new(),
             closure_inferred_once: std::collections::HashSet::new(),
             closure_capture_call_consumes: HashMap::new(),
+            closure_capture_call_mutates: HashMap::new(),
+            closure_inferred_var: std::collections::HashSet::new(),
             closure_capture_receivers: HashMap::new(),
             closure_write_violations: HashMap::new(),
             closure_once_obligations: HashMap::new(),
@@ -10618,6 +10624,41 @@ impl InferContext {
                 .or_default()
                 .insert(name.to_string());
         }
+    }
+
+    /// Record that a call mutates the `var` function `name`, for every enclosing closure that captures it.
+    pub(super) fn record_capture_call_mutate(&mut self, name: &str) {
+        for closure in self.closures_capturing(name) {
+            self.closure_capture_call_mutates
+                .entry(closure)
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
+
+    pub(super) fn closure_capture_call_mutates(&self, closure: &Span) -> Vec<String> {
+        self.closure_capture_call_mutates
+            .get(closure)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// A call of a `var` function held through a shared reference is a write through it.
+    pub(super) fn note_capture_write_for(&mut self, closure: &Span, name: &str) {
+        self.closure_capture_writes
+            .entry(closure.clone())
+            .or_default()
+            .insert(name.to_string());
+    }
+
+    pub(super) fn record_closure_inferred_var(&mut self, span: Span) {
+        self.closure_inferred_var.insert(span);
+    }
+
+    pub(super) fn closure_inferred_var(&self) -> &std::collections::HashSet<Span> {
+        &self.closure_inferred_var
     }
 
     /// Record that a by-value method takes `ty` out of `name`, for every enclosing closure that

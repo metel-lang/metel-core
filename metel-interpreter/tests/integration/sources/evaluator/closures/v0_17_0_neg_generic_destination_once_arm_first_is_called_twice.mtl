@@ -1,0 +1,9 @@
+// RFC-0262 (legality-18): the destination takes the strongest capability whichever argument comes first.
+fun first<F>(a: F, b: F) -> F { a }
+
+fun main() {
+    let s := "a".to_string();
+    let g := first([s] once || { s.len() }, || { 1 });
+    assert(g() == 1);
+    assert(g() == 1);
+}

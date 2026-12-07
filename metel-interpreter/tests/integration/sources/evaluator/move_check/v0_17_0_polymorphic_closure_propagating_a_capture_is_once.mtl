@@ -1,4 +1,4 @@
-// metel-core#2303: and in a closure that is itself generic.
+// metel-core#2303: and in a closure that is itself generic, which is `once` (RFC-0262 legality-8) and is called once.
 fun take(s: String) {}
 fun make() -> Result<String, String> { Result::Ok(value = "a".to_string()) }
 fun done() -> Result<i64, String> { Result::Ok(value = 1) }
