@@ -1986,8 +1986,8 @@ struct SignatureEnv {
     self_ty: InferType,
 }
 
-/// A `dyn` type in a signature. Its `+` list may add `Copy` (RFC-0232 rule 9); the projection pass has already
-/// refused any other marker.
+/// A `dyn` type in a signature. Its `+` list may add `Copy` (RFC-0232 rule 9): the projection pass refuses any other
+/// marker (`T0025`), so a non-empty list is `+ Copy`.
 fn signature_dyn_type(bound: &TypeExpr, markers: &[TypeExpr], env: &SignatureEnv) -> InferType {
     let TypeExpr::Named(aspect, args, _) = bound else {
         unreachable!("dyn_type grammar only ever produces a named_type bound")
@@ -1999,9 +1999,7 @@ fn signature_dyn_type(bound: &TypeExpr, markers: &[TypeExpr], env: &SignatureEnv
             .iter()
             .map(|ty| signature_type_expr_to_infer(ty, env))
             .collect(),
-        copy: markers.iter().any(
-            |marker| matches!(marker, TypeExpr::Named(name, args, _) if name == "Copy" && args.is_empty()),
-        ),
+        copy: !markers.is_empty(),
     }
 }
 
