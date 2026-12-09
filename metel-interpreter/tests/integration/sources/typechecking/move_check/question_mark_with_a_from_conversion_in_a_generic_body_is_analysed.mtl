@@ -1,0 +1,15 @@
+// metel-core#1770: `?` whose error converts through `From` is analysed in a generic body: the failure arm calls the
+// target's `from` on the error it bound, as an explicit `E2::from(error)` would.
+struct E1 { msg: String }
+struct E2 { msg: String }
+extend E2: From<E1> { fun from(value: E1) -> E2 { return E2(msg = value.msg); } }
+fun conv<T>(a: Result<T, E1>) -> Result<T, E2> {
+    let x := a?;
+    return Result::Ok(value = x);
+}
+fun main() {
+    let bad: Result<String, E1> := Result::Err(error = E1(msg = "no"));
+    match (conv(bad)) { Result::Ok { value } => assert(false), Result::Err { error } => assert(error.msg == "no") }
+    let good: Result<String, E1> := Result::Ok(value = "yes");
+    match (conv(good)) { Result::Ok { value } => assert(value == "yes"), Result::Err { error } => assert(false) }
+}
