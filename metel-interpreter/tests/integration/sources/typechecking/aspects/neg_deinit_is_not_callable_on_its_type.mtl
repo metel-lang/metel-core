@@ -1,4 +1,4 @@
-// metel-core#2414 (RFC-0284): `deinit` is never called by name; it runs when the value ends.
+// metel-core#2414: `deinit` is never called by name; it runs when the value ends.
 struct File { fd: i64 }
 
 extend File: Deinit { fun deinit(self) { } }

@@ -1,4 +1,4 @@
-// metel-core#2414 (RFC-0284): `dyn Deinit` is object-safe (RFC-0285), and its `deinit` is still not
+// metel-core#2414: `dyn Deinit` is object-safe (metel-core#2418), and its `deinit` is still not
 // callable by name: an object's ending runs it.
 struct File { fd: i64 }
 
