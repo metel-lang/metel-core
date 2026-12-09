@@ -124,15 +124,21 @@ fun main() {}
     let negative = &forward.facts.as_ref().unwrap()[0].negative;
     assert!(matches!(&negative[0], AbstractBound::Aspect(aspect) if aspect.name == "Clone"));
     assert!(forward.facts.as_ref().unwrap()[0].positive.is_empty());
-    assert!(
-        find("nominal")
-            .abstract_signature
-            .as_ref()
-            .unwrap()
-            .facts
-            .is_none(),
-        "unresolved nominal identity cannot be complete facts"
-    );
+    // A nominal aspect argument is resolved in the declaring module, so the facts are complete (metel-core#2310).
+    let nominal = find("nominal").abstract_signature.as_ref().unwrap();
+    let AbstractBound::Aspect(sink) = &nominal
+        .facts
+        .as_ref()
+        .expect("a nominal aspect argument keeps its declaration")[0]
+        .positive[0]
+    else {
+        panic!("aspect grant")
+    };
+    assert!(matches!(
+        &sink.arguments[0],
+        AbstractType::Named { identity, .. }
+            if identity.0 == typed.graph.type_registry.resolve_type_id(&[], "Token")
+    ));
 }
 
 #[test]

@@ -136,7 +136,7 @@ impl FactFreezer<'_> {
             })
             .map(|args| {
                 args.iter()
-                    .map(|arg| self.fact_type(arg))
+                    .map(|arg| self.fact_type(&self.with_nominal_identities(arg)))
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?
@@ -177,6 +177,47 @@ impl FactFreezer<'_> {
         self.fact_type(&type_expr_to_infer_with_assoc_ctx(
             annotation, &generics, None, &context,
         ))
+    }
+
+    /// `ty` with each nominal type that has no identity resolved in the declaring module. A bound's aspect arguments
+    /// are read from its written types without the registry, so `F: Op<B<i64>>` names `B` without its declaration
+    /// (metel-core#2310); a name that does not resolve stays unresolved, and [`Self::fact_type`] refuses it.
+    fn with_nominal_identities(&self, ty: &InferType) -> InferType {
+        let inner = |ty: &InferType| Box::new(self.with_nominal_identities(ty));
+        match ty {
+            InferType::Named(name, arguments, identity) => {
+                let identity = if identity.0.is_some() {
+                    identity.clone()
+                } else {
+                    self.registry
+                        .resolve_type_id(self.module, name)
+                        .map_or(identity.clone(), |id| {
+                            crate::data::types::NominalId(Some(id))
+                        })
+                };
+                InferType::Named(
+                    name.clone(),
+                    arguments
+                        .iter()
+                        .map(|argument| self.with_nominal_identities(argument))
+                        .collect(),
+                    identity,
+                )
+            }
+            InferType::Array(element) => InferType::Array(inner(element)),
+            InferType::SizedArray(element, length) => {
+                InferType::SizedArray(inner(element), *length)
+            }
+            InferType::Reference(target) => InferType::Reference(inner(target)),
+            InferType::MutReference(target) => InferType::MutReference(inner(target)),
+            InferType::Record(fields) => InferType::Record(
+                fields
+                    .iter()
+                    .map(|(label, ty)| (label.clone(), self.with_nominal_identities(ty)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
     }
 
     fn fact_type(
