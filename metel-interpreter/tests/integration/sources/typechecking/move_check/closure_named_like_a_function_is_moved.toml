@@ -5,4 +5,4 @@ contains = "use of moved value `inc`"
 [options]
 move_check = true
 error = ["T0019"]
-spec = ["spec.functions.callable-types.legality-4"]
+spec = ["spec.functions.first-class-functions.legality-2"]
