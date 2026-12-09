@@ -1,4 +1,4 @@
-// metel-core#2418 (RFC-0285): a by-value method called through a reference to an object moves
+// metel-core#2418: a by-value method called through a reference to an object moves
 // out of the reference, which is rejected as it is for a type the program can name (T0019).
 aspect Consumer { fun consume(self) -> i64; }
 

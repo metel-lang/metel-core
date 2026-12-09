@@ -1,4 +1,4 @@
-// metel-core#2418 (RFC-0285): a method that takes `self` by value is object-safe. On an owned
+// metel-core#2418: a method that takes `self` by value is object-safe. On an owned
 // object it is callable, through a generic bound too, and from a super-aspect; the call consumes
 // the object and the implementation owns the value.
 aspect Consumer { fun consume(self) -> i64; fun peek(&self) -> i64; }

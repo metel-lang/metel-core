@@ -1,4 +1,4 @@
-// metel-core#2418 (RFC-0285): a by-value method call moves the owned object, so a second call
+// metel-core#2418: a by-value method call moves the owned object, so a second call
 // uses a moved value.
 aspect Consumer { fun consume(self) -> i64; }
 
