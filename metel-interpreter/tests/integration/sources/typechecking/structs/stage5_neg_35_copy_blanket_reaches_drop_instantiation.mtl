@@ -1,8 +1,8 @@
-// RFC-0071 §4 where a `Copy` blanket and a concrete `Drop` impl meet at one
+// RFC-0071 §4 where a `Copy` blanket and a concrete `Deinit` impl meet at one
 // instantiation (issue #302).
 //
 // `i64` is `Copy`, so the blanket reaches `Reach<i64>` — the exact type the
-// `Drop` impl targets. Contrast the accepted case in
+// `Deinit` impl targets. Contrast the accepted case in
 // `evaluator/structs/95_copy_and_drop_non_overlapping_impls.mtl`, which is
 // this program with `String` in place of `i64`: the rejection turns on
 // whether the concrete argument satisfies the blanket's bound, not on the
@@ -12,8 +12,8 @@ struct Reach<T> derives Clone(..), Copy(..) {
     val: T,
 }
 
-extend Reach<i64>: Drop {
-    fun drop(&var self) {}
+extend Reach<i64>: Deinit {
+    fun deinit(self) {}
 }
 
 fun main() {}

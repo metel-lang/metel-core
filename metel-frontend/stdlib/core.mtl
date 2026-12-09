@@ -206,13 +206,15 @@ pub derivable aspect Clone {
 }
 
 // `Copy` is `declared` (granted in a type's declaration: `copy struct`, `derives Clone, Copy`), `implicit` (a by-value
-// use copies), brings the `Clone` the compiler provides, and excludes `Drop` (RFC-0206 section 2, RFC-0212,
+// use copies), brings the `Clone` the compiler provides, and excludes `Deinit` (RFC-0206 section 2, RFC-0212,
 // RFC-0213).
-pub declared derivable implicit aspect Copy requires derived Clone, !Drop {
+pub declared derivable implicit aspect Copy requires derived Clone, !Deinit {
 }
 
-pub aspect Drop {
-    fun drop(&var self);
+// A type's destructor (RFC-0284). `deinit` takes the value by value and is never called by name: it runs when a
+// value of the type ends.
+pub aspect Deinit {
+    fun deinit(self);
 }
 
 pub aspect Eq {

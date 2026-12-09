@@ -1,0 +1,10 @@
+// metel-core#2414 (RFC-0284): `dyn Deinit` is object-safe (RFC-0285), and its `deinit` is still not
+// callable by name: an object's ending runs it.
+struct File { fd: i64 }
+
+extend File: Deinit { fun deinit(self) { } }
+
+fun main() {
+    let d: dyn Deinit := File(fd = 1);
+    d.deinit();
+}

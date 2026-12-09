@@ -1476,7 +1476,7 @@ struct Owned<T> { value: T }
 copy struct Ticket { count: i64 }
 enum Choice<T> { Some { value: T }, None }
 struct Handle { name: String }
-extend Handle: Drop { fun drop(&var self) {} }
+extend Handle: Deinit { fun deinit(self) {} }
 fun repeated<T>(value: Owned<T>) { let first := value; let again := value; }
 fun copied<T>(value: Ticket, unused: T) { let first := value; let again := value; }
 fun payload<T>(value: Choice<T>) -> T {
@@ -1565,7 +1565,7 @@ fn abstract_ownership_keeps_unknown_conjuncts_distinct_from_disproved_candidates
 aspect Marker {}
 aspect Other {}
 struct Guard<A, B> { name: String }
-extend<A, B> Guard<A, B>: Drop where A: Marker, B: Other { fun drop(&var self) {} }
+extend<A, B> Guard<A, B>: Deinit where A: Marker, B: Other { fun deinit(self) {} }
 struct Token<T> derives Clone(..), Copy(..) { value: T }
 fun extract<A: !Marker, B>(value: Guard<A, B>) -> String { value.name }
 fun unknown_drop<A: Marker, B>(value: Guard<A, B>) -> String { value.name }
@@ -1594,7 +1594,7 @@ fn abstract_ownership_proves_where_conditions_and_destructor_disjointness() {
 aspect Marker {}
 struct Wrapper<T> derives Clone(..), Copy(..) { value: T }
 struct Guard<T> { name: String, tag: T }
-extend<T> Guard<T>: Drop where T: Marker { fun drop(&var self) {} }
+extend<T> Guard<T>: Deinit where T: Marker { fun deinit(self) {} }
 fun copied<T: Copy>(value: Wrapper<T>) { let first := value; let again := value; }
 fun allowed<T: !Marker>(value: Guard<T>) -> String { value.name }
 fun denied<T: Marker>(value: Guard<T>) -> String { value.name }
@@ -1650,7 +1650,7 @@ fn abstract_ownership_retains_unrestricted_generic_nominal_impls() {
 copy struct Witness<T> { count: i64 }
 copy enum Mark<T> { Only }
 struct Guardian<T> { value: T }
-extend<T> Guardian<T>: Drop { fun drop(&var self) {} }
+extend<T> Guardian<T>: Deinit { fun deinit(self) {} }
 fun copied<T>(value: Witness<T>) { let first := value; let again := value; }
 fun enum_copied<T>(value: Mark<T>) { let first := value; let again := value; }
 fun partial<T>(value: Guardian<T>) { let field := value.value; }
@@ -1708,12 +1708,12 @@ fn abstract_ownership_preserves_aliased_ownership_aspects() {
     let report = move_report_for_source_with(
         r#"
 import std::core::Copy as Repeatable;
-import std::core::Drop as Finalize;
+import std::core::Deinit as Finalize;
 struct Witness<T> derives Clone, Repeatable { count: i64 }
 struct Guardian<T> { value: T }
-extend<T> Guardian<T>: Finalize { fun drop(&var self) {} }
+extend<T> Guardian<T>: Finalize { fun deinit(self) {} }
 struct Conditional<T> { value: T }
-extend<T: Copy> Conditional<T>: Finalize { fun drop(&var self) {} }
+extend<T: Copy> Conditional<T>: Finalize { fun deinit(self) {} }
 fun copied<T>(value: Witness<T>) { let first := value; let again := value; }
 fun partial<T>(value: Guardian<T>) { let field := value.value; }
 fun unknown<T>(value: Conditional<T>) { let field := value.value; }
@@ -1754,7 +1754,7 @@ fn abstract_ownership_does_not_assume_conditional_destructor_absent() {
     let report = move_report_for_source_with(
         r#"
 struct Guard<T> { value: T }
-extend<T: Copy> Guard<T>: Drop { fun drop(&var self) {} }
+extend<T: Copy> Guard<T>: Deinit { fun deinit(self) {} }
 fun take<T>(value: Guard<T>) -> T { value.value }
 fun main() {}
 "#,
@@ -2533,7 +2533,7 @@ fn abstract_ownership_checks_explicit_call_bound_forwarding() {
         "[T0012]",
     );
     let report = move_report_for_source_with(
-        "fun no_drop<T: !Drop>(value: T) -> T { value } fun copied<T: Copy>(value: T) -> T { no_drop::<T>(value) } fun main() {}",
+        "fun no_drop<T: !Deinit>(value: T) -> T { value } fun copied<T: Copy>(value: T) -> T { no_drop::<T>(value) } fun main() {}",
         |graph| {
             for module in &mut graph.modules {
                 module.scheme_ids.clear();
@@ -3713,8 +3713,8 @@ name: String,
 fd: i64,
 }
 
-extend Handle: Drop {
-fun drop(&var self) { }
+extend Handle: Deinit {
+fun deinit(self) { }
 }
 
 fun main() {
@@ -3735,8 +3735,8 @@ name: String,
 fd: i64,
 }
 
-extend Handle: Drop {
-fun drop(&var self) { }
+extend Handle: Deinit {
+fun deinit(self) { }
 }
 
 fun main() {
@@ -3753,10 +3753,10 @@ let n := match (handle.name) {
 /// A record pattern moves at field granularity, like a struct field access:
 /// the moved field is gone, and the record may no longer be used as a whole.
 ///
-/// The `Drop` variant of this test is deliberately absent rather than
-/// overlooked. An anonymous record can never implement `Drop` (RFC-0116 §3,
-/// enforced in `coherence`: "anonymous records cannot implement `Drop`"), so
-/// a record pattern partially moving a `Drop` value is unrepresentable. An
+/// The `Deinit` variant of this test is deliberately absent rather than
+/// overlooked. An anonymous record can never implement `Deinit` (RFC-0116 §3,
+/// enforced in `coherence`: "anonymous records cannot implement `Deinit`"), so
+/// a record pattern partially moving a `Deinit` value is unrepresentable. An
 /// earlier revision tried to write it by destructuring a *nominal* struct
 /// with a record pattern, which the typechecker rejects outright — the test
 /// was failing on its own fixture, not on the checker.
@@ -3802,8 +3802,8 @@ struct Wrapper {
 pair: (String, i64),
 }
 
-extend Wrapper: Drop {
-fun drop(&var self) { }
+extend Wrapper: Deinit {
+fun deinit(self) { }
 }
 
 fun main() {
@@ -3830,8 +3830,8 @@ struct Wrapper {
 payload: MaybeText,
 }
 
-extend Wrapper: Drop {
-fun drop(&var self) { }
+extend Wrapper: Deinit {
+fun deinit(self) { }
 }
 
 fun main() {
@@ -3856,8 +3856,8 @@ struct Wrapper {
 pair: (String, i64),
 }
 
-extend Wrapper: Drop {
-fun drop(&var self) { }
+extend Wrapper: Deinit {
+fun deinit(self) { }
 }
 
 fun main() {
@@ -4096,8 +4096,8 @@ name: String,
 fd: i64,
 }
 
-extend Handle: Drop {
-fun drop(&var self) { }
+extend Handle: Deinit {
+fun deinit(self) { }
 }
 
 fun main() {

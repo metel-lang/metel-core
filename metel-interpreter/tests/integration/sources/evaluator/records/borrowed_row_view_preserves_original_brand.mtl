@@ -5,8 +5,8 @@ struct P { pub x: String }
 extend P {
     fun brand(&self) -> i64 { 7 }
 }
-extend P: Drop {
-    fun drop(&var self) { }
+extend P: Deinit {
+    fun deinit(self) { }
 }
 fun read<T: .{ .x: String, .. }>(p: &T) -> i64 {
     p.x.len() as i64

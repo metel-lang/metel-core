@@ -1302,7 +1302,7 @@ impl<'a> Checker<'a> {
         // A tuple or array literal takes ownership of its elements, so building
         // one *consumes* them. `observe_expr`'s arm only reads them, which let a
         // banned move slip past every guard `consume_place` applies —
-        // `(h.name, 1)` out of a `Drop` type, `(xs[0], 1)` out of an array —
+        // `(h.name, 1)` out of a `Deinit` type, `(xs[0], 1)` out of an array —
         // and also lost the move itself, so the element stayed usable
         // afterwards. Record and struct literals already consumed their fields;
         // these two were the outliers.
@@ -1505,7 +1505,7 @@ impl<'a> Checker<'a> {
     /// borrows. Rejected outright rather than recorded as a move — this is not
     /// about *prior* move history, so under `--move-check` the value is never
     /// legally observed even once, the same as `illegal_move_kind`'s other
-    /// unconditional bans (an array element, a partial move of a `Drop`
+    /// unconditional bans (an array element, a partial move of a `Deinit`
     /// type).
     ///
     /// The receiver is still observed first, so a non-identifier receiver
@@ -1559,11 +1559,11 @@ impl<'a> Checker<'a> {
     ) {
         if let Some(place) = place_from_expr(scrutinee) {
             // The *root's* type, not the scrutinee's. `illegal_move_kind` walks
-            // the projection chain from the root looking for a `Drop` ancestor,
+            // the projection chain from the root looking for a `Deinit` ancestor,
             // so handing it `h.name`'s type for the place `h.name` starts the
             // walk one level too deep and never sees `Handle`. The array-element
             // rule is purely syntactic on projections and so survived that,
-            // which is why only the `Drop` half was reachable through a pattern.
+            // which is why only the `Deinit` half was reachable through a pattern.
             let root_ty = root_place_ty_from_expr(scrutinee).unwrap_or_else(|| scrutinee.ty());
             self.apply_pattern_place_move(
                 pattern,
@@ -2100,7 +2100,7 @@ impl<'a> Checker<'a> {
     }
 
     fn is_drop(&self, current_module: &[String], ty: &Type) -> bool {
-        self.type_satisfies_aspect(current_module, ty, "Drop")
+        self.type_satisfies_aspect(current_module, ty, "Deinit")
     }
 
     fn type_satisfies_aspect(
@@ -2530,7 +2530,7 @@ fn violation_message(violation: &MoveViolation) -> String {
         // expression *is* the diagnostic's own span, so citing it again only
         // repeats the location the reader is already looking at.
         MoveViolationKind::PartialMoveOfDropType => format!(
-            "cannot partially move value `{}`: `{}` belongs to a `Drop` type",
+            "cannot partially move value `{}`: `{}` belongs to a `Deinit` type",
             violation.binding,
             format_place(&violation.use_place),
         ),

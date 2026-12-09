@@ -8,7 +8,7 @@ struct Handle {
     fd: i64,
 }
 
-extend Handle: !Drop;
+extend Handle: !Deinit;
 
 aspect Greet {
     fun greet(&self) -> String;

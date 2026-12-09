@@ -343,7 +343,7 @@ fn check_explicit_negative_bounds(
             GenericBound::Aspect(aspect) => {
                 negative_available.iter().any(
                     |bound| matches!(bound, GenericBound::Aspect(available) if available == aspect),
-                ) || (aspect == "Drop" && ctx.bounds_for_type_var(*arg_var).unwrap_or_default().iter().any(
+                ) || (aspect == "Deinit" && ctx.bounds_for_type_var(*arg_var).unwrap_or_default().iter().any(
                     |bound| matches!(bound, GenericBound::Aspect(available) if ctx.registry().is_copy_aspect(ctx.current_module_path(), available)),
                 ))
             }
@@ -358,6 +358,44 @@ fn check_explicit_negative_bounds(
                 span,
             ));
         }
+    }
+    Ok(())
+}
+
+/// `deinit` is never called by name (RFC-0284, `spec.ownership.drop.legality-3`): it runs when a value
+/// ends. The receiver's type implements `std::core::Deinit` when it is a type with that impl, a `dyn Deinit`
+/// object or a parameter bounded by it. A program that declares an aspect of its own named `Deinit` shadows
+/// the standard one, and a `deinit` of that aspect is an ordinary method.
+fn reject_destructor_call(
+    method: &str,
+    receiver: &InferType,
+    span: &crate::data::ast::Span,
+    ctx: &InferContext,
+) -> Result<(), MetelError> {
+    if method != "deinit" {
+        return Ok(());
+    }
+    let registry = ctx.registry();
+    let std_core = ["std".to_string(), "core".to_string()];
+    let standard = registry.resolve_type_id(&std_core, "Deinit");
+    if standard.is_none()
+        || registry.resolve_type_id(ctx.current_module_path(), "Deinit") != standard
+    {
+        return Ok(());
+    }
+    if registry.infer_type_satisfies_aspect(
+        ctx.current_module_path(),
+        &peel_all_references(receiver),
+        "Deinit",
+        &ctx.current_aspect_assumptions(),
+    ) {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0050,
+            "`deinit` cannot be called: a type's destructor runs when its value ends. Move the \
+             cleanup into an ordinary method the caller invokes"
+                .to_string(),
+            span,
+        ));
     }
     Ok(())
 }
@@ -1510,6 +1548,7 @@ fn infer_expr_inner(
                 };
             let method: &String = &method;
             let args = bound_args.as_ref();
+            reject_destructor_call(method, &recv_ty, span, ctx)?;
             let start = usize::from(input_ty.is_some());
             let mut arg_tys = Vec::with_capacity(args.len());
             arg_tys.extend(input_ty);

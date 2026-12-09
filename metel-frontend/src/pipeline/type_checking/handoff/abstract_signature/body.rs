@@ -233,7 +233,7 @@ impl BodyFreezer<'_, '_> {
                     retained.push(crate::data::abstract_body::AbstractNominalOwnership {
                         ty: ty.clone(),
                         copy: decide(self.registry.implicit_aspect_name()),
-                        drop: decide("Drop"),
+                        drop: decide("Deinit"),
                     });
                 }
                 drop(retained);

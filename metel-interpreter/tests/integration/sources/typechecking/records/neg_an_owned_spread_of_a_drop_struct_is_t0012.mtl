@@ -1,9 +1,9 @@
-// RFC-0254 (open-rows legality-7): an owned spread of a `Drop` type would break up the value its
+// RFC-0254 (open-rows legality-7): an owned spread of a `Deinit` type would break up the value its
 // destructor needs.
 struct File { fd: i64 }
 
-extend File: Drop {
-    fun drop(&var self) {}
+extend File: Deinit {
+    fun deinit(self) {}
 }
 
 fun main() {

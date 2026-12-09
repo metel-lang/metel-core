@@ -1,9 +1,9 @@
-// RFC-0179 section 1.5: only a nominal `Drop` brand is rejected. A plain record that merely
-// contains a `Drop` value in its remainder is dropped whole, which is ordinary.
+// RFC-0179 section 1.5: only a nominal `Deinit` brand is rejected. A plain record that merely
+// contains a `Deinit` value in its remainder is dropped whole, which is ordinary.
 struct Handle { fd: i64 }
 
-extend Handle: Drop {
-    fun drop(&var self) { }
+extend Handle: Deinit {
+    fun deinit(self) { }
 }
 
 fun get_x<..R>(p: .{ .x: i64, R }) -> i64 { p.x }

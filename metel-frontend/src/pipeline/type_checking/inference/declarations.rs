@@ -292,10 +292,10 @@ pub(super) fn infer_decl(
                     ));
                 }
                 if let Some(aspect_name) = &ib.aspect_name {
-                    if aspect_name == "Drop" {
+                    if aspect_name == "Deinit" {
                         return Err(MetelError::type_error(
                             TypeErrorCode::T0001,
-                            "anonymous records cannot implement `Drop`; teardown logic requires a nominal type",
+                            "anonymous records cannot implement `Deinit`; teardown logic requires a nominal type",
                             &ib.span,
                         ));
                     }

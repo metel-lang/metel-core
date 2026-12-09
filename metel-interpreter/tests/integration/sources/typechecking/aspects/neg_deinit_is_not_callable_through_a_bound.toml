@@ -1,0 +1,8 @@
+[expect]
+status = "typecheck_error"
+code = "T0050"
+contains = "`deinit` cannot be called"
+
+[options]
+error = ["T0050"]
+spec = ["spec.ownership.drop.legality-3"]

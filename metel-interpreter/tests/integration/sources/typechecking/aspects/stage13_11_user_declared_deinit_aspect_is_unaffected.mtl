@@ -1,0 +1,21 @@
+// The restriction on `deinit` bodies (metel-core#601) and the ban on calling `deinit`
+// (metel-core#2414) apply to `std::core::Deinit`, not to the name, so a user module's own
+// unrelated `Deinit` aspect keeps working: a non-empty body, and a call by name.
+aspect Deinit {
+    fun deinit(self) -> i64;
+}
+
+struct Mine {
+    v: i64,
+}
+
+extend Mine: Deinit {
+    fun deinit(self) -> i64 {
+        return self.v + 1;
+    }
+}
+
+fun main() {
+    let m := Mine(v = 41);
+    assert(m.deinit() == 42);
+}

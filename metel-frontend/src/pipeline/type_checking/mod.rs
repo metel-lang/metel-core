@@ -1048,7 +1048,7 @@ fn record_target_mentions_type_param(ib: &crate::data::ast::ImplBlock) -> bool {
 ///
 /// All of it is an error rather than silent acceptance. A declaration that
 /// compiles and does nothing is the failure mode RFC-0071 §9c exists to prevent,
-/// and the same judgement was applied to inert `Drop` impls in metel-core#601.
+/// and the same judgement was applied to inert `Deinit` impls in metel-core#601.
 /// Rejecting the generic tuple/record form costs nothing: nobody can depend on
 /// the current behaviour, because the current behaviour is that the impl has no
 /// effect.
@@ -1163,7 +1163,7 @@ pub(crate) fn reject_unregisterable_impl_target(
     };
     // T0001, not T0003 — T0003 is "undefined name", and nothing here is
     // undefined. T0001 is what `coherence.rs` already uses for the structurally
-    // identical "anonymous records cannot implement `Drop`" rejection, and what
+    // identical "anonymous records cannot implement `Deinit`" rejection, and what
     // metel-core#601 used for an inert `drop` body: this impl is not allowed.
     //
     // Deliberately no issue-number/tracking-link suffix in the message text

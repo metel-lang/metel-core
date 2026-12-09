@@ -639,7 +639,7 @@ impl Checker<'_> {
         }
         let drop = self
             .registry
-            .resolve_type_id(&["std".to_string(), "core".to_string()], "Drop");
+            .resolve_type_id(&["std".to_string(), "core".to_string()], "Deinit");
         if self.abstract_is_copy(ty, env)? || facts.iter().any(|fact| fact.negative.iter().any(|bound| matches!(bound, AbstractBound::Aspect(aspect) if Some(aspect.identity) == drop))) {
             return Ok(());
         }
@@ -1330,7 +1330,7 @@ impl Checker<'_> {
         {
             return Ok(Some(MoveViolationKind::MoveOutOfBoundedParameter));
         }
-        if self.abstract_has_aspect(&object.ty, env, "Drop")? {
+        if self.abstract_has_aspect(&object.ty, env, "Deinit")? {
             return Ok(Some(MoveViolationKind::PartialMoveOfDropType));
         }
         self.abstract_illegal_move(object, env)
@@ -1753,7 +1753,7 @@ impl Checker<'_> {
                         }
                         crate::data::abstract_body::AbstractNominalAspect::Conditional => None,
                     },
-                    "Drop" => match fact.drop {
+                    "Deinit" => match fact.drop {
                         crate::data::abstract_body::AbstractNominalAspect::Proven(value) => {
                             Some(value)
                         }
@@ -1762,10 +1762,10 @@ impl Checker<'_> {
                     _ => None,
                 })
                 .ok_or_else(|| undecided(UNDECIDED_NOMINAL, &describe(ty))),
-            // A residual exists only after a partial move, and partially moving a `Drop`
-            // type is itself rejected, so a residual never carries `Drop`. Drop dispatch
+            // A residual exists only after a partial move, and partially moving a `Deinit`
+            // type is itself rejected, so a residual never carries `Deinit`. Drop dispatch
             // against a narrowed residual is specified as not implemented.
-            AbstractType::Residual { .. } if name == "Drop" => Ok(false),
+            AbstractType::Residual { .. } if name == "Deinit" => Ok(false),
             AbstractType::Residual { .. } | AbstractType::Dyn { .. } => {
                 Err(undecided(UNDECIDED_RESIDUAL, &describe(ty)))
             }

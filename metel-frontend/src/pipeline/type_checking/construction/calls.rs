@@ -863,10 +863,10 @@ pub(super) fn check_fun_call_bounds(
 /// may move, return or drop them, so nothing is forgotten at the call and the remainder needs
 /// no `Copy` bound (this replaces RFC-0121 §4's width-subtyping rule).
 ///
-/// The one thing left to check is a nominal argument whose type has a `Drop` impl: dropping
+/// The one thing left to check is a nominal argument whose type has a `Deinit` impl: dropping
 /// it inside the callee would need drop dispatch against a narrowed residual, which is not
 /// implemented (RFC-0137 §5, #949), so that case is rejected with its own code. A plain record
-/// that merely contains a `Drop` value is not affected, because dropping a whole value is
+/// that merely contains a `Deinit` value is not affected, because dropping a whole value is
 /// ordinary.
 fn check_width_subtyping(
     concrete: &Type,
@@ -876,7 +876,7 @@ fn check_width_subtyping(
     current_module: &[String],
 ) -> Result<(), MetelError> {
     if matches!(concrete, Type::Named(..))
-        && registry.type_satisfies_aspect(current_module, concrete, "Drop")
+        && registry.type_satisfies_aspect(current_module, concrete, "Deinit")
     {
         return Err(MetelError::type_error(
             TypeErrorCode::T0036,
@@ -2505,7 +2505,7 @@ pub(super) fn check_type_does_not_satisfy_bound(
     };
     for aspect in neg_bounds.iter().filter_map(GenericBound::aspect_name) {
         if registry.type_satisfies_aspect(current_module, concrete, aspect) {
-            if aspect == "Drop" && registry.type_is_copy(current_module, concrete) {
+            if aspect == "Deinit" && registry.type_is_copy(current_module, concrete) {
                 continue;
             }
             return Err(MetelError::type_error(

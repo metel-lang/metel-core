@@ -1,8 +1,8 @@
 // RFC-0254 / RFC-0243 (metel-core#2138): converting a struct to its anonymous row cannot bypass
-// a branded destructor. An owned spread of a `Drop` type is rejected.
+// a branded destructor. An owned spread of a `Deinit` type is rejected.
 struct P { pub x: String }
-extend P: Drop {
-    fun drop(&var self) { }
+extend P: Deinit {
+    fun deinit(self) { }
 }
 fun main() {
     let p := P(x = "owned".to_string());

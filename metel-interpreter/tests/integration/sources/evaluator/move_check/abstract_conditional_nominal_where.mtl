@@ -5,8 +5,8 @@ extend Clear: !Marker;
 struct Wrapper<T> derives Clone(..), Copy(..) { value: T }
 
 struct Guard<T> { name: String, tag: T }
-extend<T> Guard<T>: Drop where T: Marker {
-    fun drop(&var self) {}
+extend<T> Guard<T>: Deinit where T: Marker {
+    fun deinit(self) {}
 }
 
 fun copied<T: Copy>(value: Wrapper<T>) -> T {
