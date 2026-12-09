@@ -200,6 +200,7 @@ pub fn function_object(fun: &Type) -> Option<Type> {
         aspect: (*name).to_owned(),
         aspect_id: Some(builtin.id()),
         type_args: vec![Type::Record(row), ret.as_ref().clone()],
+        copy: false,
     })
 }
 

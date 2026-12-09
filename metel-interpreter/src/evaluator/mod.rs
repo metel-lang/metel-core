@@ -146,6 +146,8 @@ pub enum Value {
         aspect_id: SymbolId,
         aspect_name: String,
         type_args: Vec<crate::data::types::Type>,
+        /// The object's `+ Copy` marker (metel-core#2370), kept so its type survives reconstruction.
+        copy: bool,
     },
 }
 
@@ -1310,6 +1312,7 @@ fn deep_clone_value(v: Value) -> Value {
             aspect_id,
             aspect_name,
             type_args,
+            copy,
         } => Value::DynAspect {
             data: Rc::new(RefCell::new(deep_clone_value(data.borrow().clone()))),
             methods,
@@ -1317,6 +1320,7 @@ fn deep_clone_value(v: Value) -> Value {
             aspect_id,
             aspect_name,
             type_args,
+            copy,
         },
         Value::Record { fields, type_id } => Value::Record {
             fields: fields
@@ -1516,7 +1520,10 @@ fn pack_erased_value(
         peel_static_type_references(ty),
     );
     let Type::Dyn {
-        aspect, type_args, ..
+        aspect,
+        type_args,
+        copy,
+        ..
     } = function_object
         .as_ref()
         .unwrap_or_else(|| peel_static_type_references(ty))
@@ -1568,6 +1575,7 @@ fn pack_erased_value(
         aspect_id,
         aspect_name: aspect.clone(),
         type_args: type_args.clone(),
+        copy: *copy,
     };
     let value = match ty {
         Type::Reference(_) => Value::Reference(Rc::new(RefCell::new(package))),
@@ -5506,6 +5514,7 @@ mod architecture_evidence_tests {
             aspect_id,
             aspect_name: "Counter".to_string(),
             type_args: vec![],
+            copy: false,
         };
         let registry = crate::pipeline::type_checking::type_engine::TypeDefinitionRegistry::new();
         let ty = super::type_of::value_to_type(&value, &registry, &Span::new(0, 0, "t"));
@@ -5514,7 +5523,8 @@ mod architecture_evidence_tests {
             crate::data::types::Type::Dyn {
                 aspect: "Counter".to_string(),
                 aspect_id: Some(aspect_id),
-                type_args: vec![]
+                type_args: vec![],
+                copy: false,
             },
             "a dyn Aspect value's static type must stay `dyn Aspect`, never the wrapped i64"
         );

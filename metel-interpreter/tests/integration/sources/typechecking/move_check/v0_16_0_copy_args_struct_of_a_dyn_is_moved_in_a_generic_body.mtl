@@ -1,0 +1,9 @@
+// v0.16.0 integration: a copy(T) struct instantiated with a `dyn`. The `dyn` adds no `+ Copy`, so the struct is
+// not `Copy` and is moved (metel-core#2370).
+aspect Marker;
+struct W<T> derives Clone(T), Copy(T) { value: T }
+fun reuse<T>(w: W<dyn Marker>, other: T) {
+    let first := w;
+    let again := w; // ERROR[T0019]
+}
+fun main() {}

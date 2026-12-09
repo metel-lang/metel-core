@@ -1,0 +1,9 @@
+// metel-core#2370: a closure that owns a `String` is not `Copy`, so it cannot be stored as an owned callable object
+// that adds `+ Copy`.
+fun once_more<..Args, Ret>(f: dyn Call<Args, Ret> + Copy, a: .{ Args }) -> Ret { f.call(a) }
+
+fun main() {
+    let s := "abc";
+    let c := [s] |x: i64| -> i64 { x + s.len() };
+    assert(once_more(c, .{ .0 = 1 }) == 4); // ERROR[T0012]
+}

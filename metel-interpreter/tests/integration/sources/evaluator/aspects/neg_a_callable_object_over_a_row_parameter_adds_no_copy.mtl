@@ -1,3 +1,0 @@
-fun duplicate<..Args, Ret>(f: dyn Call<Args, Ret> + Copy) {} // ERROR[T0025]
-
-fun main() {}

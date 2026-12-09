@@ -2174,6 +2174,7 @@ pub(super) fn resolve_declaring_nominals(
             aspect,
             aspect_id,
             type_args: items,
+            ..
         } => {
             if aspect_id.is_none() {
                 *aspect_id = registry.resolve_type_id(module, aspect);

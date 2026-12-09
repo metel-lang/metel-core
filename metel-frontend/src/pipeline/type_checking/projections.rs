@@ -1211,16 +1211,8 @@ impl Cx<'_> {
                 ),
                 span,
             )),
-            Some(TypeExpr::Record(_)) => Ok(()),
-            // Over a row parameter the object stays an aspect object, which is never `Copy` (RFC-0008).
-            _ if !markers.is_empty() => Err(MetelError::type_error(
-                TypeErrorCode::T0025,
-                format!(
-                    "`dyn {aspect}` over a row parameter cannot add `+ Copy`: write its row out, as in \
-                     `dyn {aspect}<.{{ .0: T }}, R> + Copy`"
-                ),
-                span,
-            )),
+            // Over a row parameter the object stays an aspect object, and carries its `+ Copy` marker
+            // itself (metel-core#2370).
             _ => Ok(()),
         }
     }

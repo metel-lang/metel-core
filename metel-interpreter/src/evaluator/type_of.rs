@@ -109,11 +109,13 @@ pub(super) fn value_to_type(value: &Value, registry: &TypeDefinitionRegistry, sp
             aspect_name,
             aspect_id,
             type_args,
+            copy,
             ..
         } => Type::Dyn {
             aspect: aspect_name.clone(),
             aspect_id: Some(*aspect_id),
             type_args: type_args.clone(),
+            copy: *copy,
         },
     }
 }

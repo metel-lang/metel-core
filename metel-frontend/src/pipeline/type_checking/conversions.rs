@@ -501,6 +501,7 @@ fn type_expr_to_infer_in_context(
                 aspect_id,
                 aspect,
                 type_args,
+                copy,
             }
         }
         // RFC-0121: a top-level function parameter uses its dedicated path in
@@ -769,19 +770,29 @@ pub(super) fn infer_type_to_type(ty: &InferType, span: &Span) -> Result<Type, Me
                 .map(|(name, ty)| Ok((name.clone(), infer_type_to_type(ty, span)?)))
                 .collect::<Result<Vec<_>, MetelError>>()?,
         }),
-        InferType::Dyn {
-            aspect,
-            type_args,
-            aspect_id,
-        } => Ok(Type::Dyn {
-            aspect_id: *aspect_id,
-            aspect: aspect.clone(),
-            type_args: type_args
-                .iter()
-                .map(|a| infer_type_to_type(a, span))
-                .collect::<Result<Vec<_>, MetelError>>()?,
-        }),
+        InferType::Dyn { .. } => dyn_infer_type_to_type(ty, span),
     }
+}
+
+fn dyn_infer_type_to_type(ty: &InferType, span: &Span) -> Result<Type, MetelError> {
+    let InferType::Dyn {
+        aspect,
+        type_args,
+        aspect_id,
+        copy,
+    } = ty
+    else {
+        unreachable!("called with an aspect object");
+    };
+    Ok(Type::Dyn {
+        aspect_id: *aspect_id,
+        copy: *copy,
+        aspect: aspect.clone(),
+        type_args: type_args
+            .iter()
+            .map(|a| infer_type_to_type(a, span))
+            .collect::<Result<Vec<_>, MetelError>>()?,
+    })
 }
 
 pub(super) fn resolved_to_type(

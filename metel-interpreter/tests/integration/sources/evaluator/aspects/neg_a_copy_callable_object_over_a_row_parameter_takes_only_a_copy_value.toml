@@ -1,0 +1,8 @@
+[expect]
+status = "typecheck_error"
+code = "T0012"
+contains = "`Adder` cannot be stored as `dyn Call<(i64,), i64> + Copy`: it is not `Copy`"
+
+[options]
+error = ["T0012"]
+spec = ["spec.functions.callable-types.legality-3"]

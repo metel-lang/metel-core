@@ -1,0 +1,21 @@
+// metel-core#2370: an owned callable object that adds `+ Copy` takes only a `Copy` value. `Adder` implements `Call`
+// but is not `Copy`.
+struct Adder { n: i64 }
+
+extend Adder: CallOnce<.{ .0: i64 }, i64> {
+    fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+extend Adder: CallMut<.{ .0: i64 }, i64> {
+    fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+extend Adder: Call<.{ .0: i64 }, i64> {
+    fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+fun twice<..Args, Ret>(f: dyn Call<Args, Ret> + Copy, a: .{ Args }) -> Ret { f.call(a) }
+
+fun main() {
+    assert(twice(Adder(n = 1), .{ .0 = 1 }) == 2); // ERROR[T0012]
+}

@@ -1,0 +1,9 @@
+// v0.16.0 integration: a residual after a partial move. Its `dyn` field adds no `+ Copy`, so the residual is
+// moved (metel-core#2370).
+aspect Marker;
+fun reuse<T>(r: .{ .d: dyn Marker, .s: String }, other: T) {
+    let s := r.s;
+    let first := r;
+    let again := r; // ERROR[T0019]
+}
+fun main() {}

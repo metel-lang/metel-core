@@ -2097,6 +2097,7 @@ fn infer_expr_inner(
                 aspect,
                 type_args,
                 aspect_id,
+                ..
             } = &peeled_recv_for_dyn
             {
                 let (method_aspect, entry, method_def) = ctx

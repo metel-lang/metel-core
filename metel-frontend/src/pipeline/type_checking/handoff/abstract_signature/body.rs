@@ -1093,8 +1093,10 @@ impl BodyFreezer<'_, '_> {
                 aspect,
                 type_args,
                 aspect_id,
+                copy,
             } => AbstractType::Dyn {
                 aspect_id: *aspect_id,
+                copy: *copy,
                 aspect: aspect.clone(),
                 arguments: type_args
                     .iter()

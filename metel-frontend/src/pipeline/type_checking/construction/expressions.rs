@@ -1841,6 +1841,7 @@ fn construct_expr_inner(
                 aspect,
                 type_args,
                 aspect_id,
+                ..
             } = peel_type_references(typed_receiver.ty())
             {
                 let aspect = aspect.clone();

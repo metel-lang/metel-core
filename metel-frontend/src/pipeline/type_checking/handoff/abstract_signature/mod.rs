@@ -279,8 +279,10 @@ impl SignatureFreezer<'_> {
                 aspect,
                 type_args,
                 aspect_id,
+                copy,
             } => AbstractType::Dyn {
                 aspect_id: *aspect_id,
+                copy: *copy,
                 aspect: aspect.clone(),
                 arguments: self.items(type_args)?,
             },

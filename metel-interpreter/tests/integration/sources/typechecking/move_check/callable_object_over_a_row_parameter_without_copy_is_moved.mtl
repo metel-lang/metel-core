@@ -1,0 +1,8 @@
+// metel-core#2370: a callable object that adds no `+ Copy` is not `Copy`, so a generic body moves it, and a second
+// use is T0019.
+fun twice<..Args, Ret>(f: dyn Call<Args, Ret>, a: .{ Args }) {
+    let g := f;
+    let h := f; // ERROR[T0019]
+}
+
+fun main() {}

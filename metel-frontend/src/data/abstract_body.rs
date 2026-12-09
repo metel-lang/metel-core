@@ -56,6 +56,8 @@ pub enum AbstractType {
         aspect: String,
         aspect_id: Option<crate::identity::symbols::SymbolId>,
         arguments: Vec<Self>,
+        /// The `+ Copy` marker; see `Type::Dyn`.
+        copy: bool,
     },
 }
 

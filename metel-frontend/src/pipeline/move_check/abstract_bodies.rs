@@ -1038,8 +1038,11 @@ impl Checker<'_> {
             if capture.mode == AbstractCaptureMode::ImplicitCopy
                 && !self.abstract_is_copy(&capture.ty, env)?
             {
-                return Err(
-                    "implicit closure capture lacks a definition-time Copy proof".to_string(),
+                self.report_illegal_move(
+                    &Place::new(capture.name.clone()),
+                    capture.span.clone(),
+                    abstract_type_bucket(&capture.ty),
+                    MoveViolationKind::ImplicitCaptureNotCopy,
                 );
             }
             let owned = matches!(
@@ -1778,9 +1781,17 @@ impl Checker<'_> {
             // type is itself rejected, so a residual never carries `Deinit`. Drop dispatch
             // against a narrowed residual is specified as not implemented.
             AbstractType::Residual { .. } if name == "Deinit" => Ok(false),
-            AbstractType::Residual { .. } | AbstractType::Dyn { .. } => {
-                Err(undecided(UNDECIDED_RESIDUAL, &describe(ty)))
+            // An aspect object is `Copy` exactly when it adds `+ Copy` (RFC-0232 rule 9, metel-core#2370);
+            // whether it is `Deinit` is the same answer the concrete type gets.
+            AbstractType::Dyn { copy, .. } if name == self.registry.implicit_aspect_name() => {
+                Ok(*copy)
             }
+            AbstractType::Dyn {
+                aspect, aspect_id, ..
+            } => Ok(self
+                .registry
+                .erased_aspect_supports_bound(env.module, aspect, *aspect_id, name)),
+            AbstractType::Residual { .. } => Err(undecided(UNDECIDED_RESIDUAL, &describe(ty))),
             _ => Ok(false),
         }
     }

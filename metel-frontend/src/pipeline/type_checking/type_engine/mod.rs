@@ -112,6 +112,8 @@ pub enum InferType {
         aspect: String,
         aspect_id: Option<crate::identity::symbols::SymbolId>,
         type_args: Vec<InferType>,
+        /// The `+ Copy` marker; see `Type::Dyn`.
+        copy: bool,
     },
 }
 
@@ -245,18 +247,15 @@ impl std::fmt::Display for InferType {
                 write_residual_fields(f, brand, fields)
             }
             InferType::Dyn {
-                aspect, type_args, ..
+                aspect,
+                type_args,
+                copy,
+                ..
             } => {
                 write!(f, "dyn {aspect}")?;
-                if !type_args.is_empty() {
-                    write!(f, "<")?;
-                    for (i, a) in type_args.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{a}")?;
-                    }
-                    write!(f, ">")?;
+                write_type_args(f, type_args)?;
+                if *copy {
+                    write!(f, " + Copy")?;
                 }
                 Ok(())
             }
@@ -591,8 +590,10 @@ impl Substitution {
                 aspect,
                 type_args,
                 aspect_id,
+                copy,
             } => InferType::Dyn {
                 aspect_id: *aspect_id,
+                copy: *copy,
                 aspect: aspect.clone(),
                 type_args: type_args.iter().map(|a| self.apply(a)).collect(),
             },
@@ -1335,14 +1336,17 @@ fn nested_fun_axes_match_at(a: &InferType, b: &InferType, fun_depth: usize) -> b
                 aspect: aa,
                 aspect_id: aid,
                 type_args: at,
+                copy: ac,
             },
             InferType::Dyn {
                 aspect: ba,
                 aspect_id: bid,
                 type_args: bt,
+                copy: bc,
             },
         ) => {
-            dyn_heads_match(aa, *aid, ba, *bid)
+            ac == bc
+                && dyn_heads_match(aa, *aid, ba, *bid)
                 && at.len() == bt.len()
                 && at.iter().zip(bt).all(|(a, b)| same(a, b))
         }
@@ -1743,14 +1747,21 @@ fn unify_with_rows(
                 aspect: aspect1,
                 aspect_id: id1,
                 type_args: args1,
+                copy: copy1,
             },
             InferType::Dyn {
                 aspect: aspect2,
                 aspect_id: id2,
                 type_args: args2,
+                copy: copy2,
             },
         ) => {
-            if !dyn_heads_match(aspect1, *id1, aspect2, *id2) || args1.len() != args2.len() {
+            // RFC-0232 rule 9 (metel-core#2370): `+ Copy` is part of the type; no implicit conversion adds or
+            // drops it.
+            if copy1 != copy2
+                || !dyn_heads_match(aspect1, *id1, aspect2, *id2)
+                || args1.len() != args2.len()
+            {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
             let mut subst = Substitution::new();
@@ -3781,9 +3792,11 @@ pub fn type_to_infer(ty: &Type) -> InferType {
             aspect,
             aspect_id,
             type_args,
+            copy,
         } => InferType::Dyn {
             aspect: aspect.clone(),
             aspect_id: *aspect_id,
+            copy: *copy,
             type_args: type_args.iter().map(type_to_infer).collect(),
         },
         other => InferType::Concrete(other.clone()),
@@ -6027,8 +6040,10 @@ impl TypeDefinitionRegistry {
                 aspect,
                 type_args,
                 aspect_id,
+                copy,
             } => InferType::Dyn {
                 aspect_id: *aspect_id,
+                copy: *copy,
                 aspect: aspect.clone(),
                 type_args: type_args.iter().map(resolve).collect(),
             },
@@ -6579,8 +6594,24 @@ impl TypeDefinitionRegistry {
                 self.impl_aspect_env_has(current_module, name, aspect_name)
             }
             InferType::Dyn {
-                aspect, aspect_id, ..
-            } => self.erased_aspect_supports_bound(current_module, aspect, *aspect_id, aspect_name),
+                aspect,
+                aspect_id,
+                copy,
+                ..
+            } => {
+                // RFC-0232 rule 9 (metel-core#2370): an object that adds `+ Copy` is `Copy`, and so `Clone`;
+                // without it an aspect object is never `Copy` (RFC-0008).
+                if is_copy || aspect_name == "Clone" {
+                    *copy
+                } else {
+                    self.erased_aspect_supports_bound(
+                        current_module,
+                        aspect,
+                        *aspect_id,
+                        aspect_name,
+                    )
+                }
+            }
         }
     }
 

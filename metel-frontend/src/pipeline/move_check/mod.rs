@@ -54,6 +54,9 @@ pub enum MoveViolationKind {
     WriteThroughSharedCapture,
     /// Closures legality-25: a write to a by-value capture of a closure that is neither `var` nor `once`.
     WriteToCaptureWithoutVar,
+    /// Closures legality-2: a closure without a capture list captures a value the analysis decided is not
+    /// `Copy`. Construction reports it for a non-generic body; this is the same error for a generic one.
+    ImplicitCaptureNotCopy,
 }
 
 /// Whether a whole-value use of `root`, at a *narrowed* type `ty` (a
@@ -258,6 +261,7 @@ pub fn check_graph(graph: &TypedModuleGraph) -> Result<(), MetelError> {
         let span = violation.use_span.clone();
         let code = match violation.kind {
             MoveViolationKind::ConsumedCaptureWithoutOnce => TypeErrorCode::T0027,
+            MoveViolationKind::ImplicitCaptureNotCopy => TypeErrorCode::T0026,
             MoveViolationKind::WriteThroughSharedCapture
             | MoveViolationKind::WriteToCaptureWithoutVar => TypeErrorCode::T0028,
             _ => TypeErrorCode::T0019,
@@ -2424,8 +2428,10 @@ fn infer_to_type(ty: &crate::pipeline::type_checking::type_engine::InferType) ->
             aspect,
             type_args,
             aspect_id,
+            copy,
         } => Some(Type::Dyn {
             aspect_id: *aspect_id,
+            copy: *copy,
             aspect: aspect.clone(),
             type_args: type_args
                 .iter()
@@ -2567,6 +2573,10 @@ fn violation_message(violation: &MoveViolation) -> String {
         ),
         MoveViolationKind::ConsumedCaptureWithoutOnce => format!(
             "closure consumes captured `{}`; write `once`",
+            violation.binding
+        ),
+        MoveViolationKind::ImplicitCaptureNotCopy => format!(
+            "closure captures non-`Copy` `{}`; add a capture list",
             violation.binding
         ),
         MoveViolationKind::MoveOutOfBoundedParameter => format!(

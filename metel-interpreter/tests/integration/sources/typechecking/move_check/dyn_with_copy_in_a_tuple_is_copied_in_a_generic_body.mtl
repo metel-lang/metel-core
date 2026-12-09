@@ -1,0 +1,11 @@
+// metel-core#2370: a callable object that adds `+ Copy` is `Copy`, so a tuple that holds one beside an `i64` is
+// copied in a generic body.
+fun twice<..Args, Ret>(p: (dyn Call<Args, Ret> + Copy, i64), a: .{ Args }) -> Ret {
+    let first := p;
+    let again := p;
+    again.0.call(a)
+}
+
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun main() { assert(twice((inc, 0), .{ .0 = 1 }) == 2); }

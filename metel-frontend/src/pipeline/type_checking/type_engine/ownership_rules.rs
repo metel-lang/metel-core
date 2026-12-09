@@ -249,9 +249,10 @@ fn ordinary_where_clause(implementation: &ImplBlock) -> bool {
 /// - a nested application reduces through its own stored rule, a concrete type is asked directly;
 /// - a tuple and a record are `Copy` when every component is; a sized array when its element is;
 /// - a shared reference and the borrowed `T[]` view are always `Copy`, `&var T` never;
-/// - a function type is `Copy` when it says so.
+/// - a function type is `Copy` when it says so;
+/// - an aspect object is `Copy` when it adds `+ Copy` (RFC-0232 rule 9).
 ///
-/// `None` is *undecided*: an open row, a residual, a `dyn` value, or a component that is. A component that is
+/// `None` is *undecided*: an open row, a residual, or a component that is. A component that is
 /// definitely not `Copy` decides the whole conjunction.
 fn flow_condition(
     registry: &TypeDefinitionRegistry,
@@ -291,6 +292,8 @@ fn flow_condition(
         AbstractType::Function { usage, .. } => Some(*usage == UseMultiplicity::Copy),
         // A closure is `Copy` when every capture it owns is (RFC-0134), as the move check decides it.
         AbstractType::Closure { owned_captures, .. } => all(&mut owned_captures.iter()),
+        // An aspect object is `Copy` exactly when it adds `+ Copy` (RFC-0232 rule 9, metel-core#2370).
+        AbstractType::Dyn { copy, .. } => Some(*copy),
         _ => None,
     }
 }

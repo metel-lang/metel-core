@@ -2647,6 +2647,7 @@ fn maybe_dyn_coerce(
         aspect,
         aspect_id,
         type_args,
+        copy,
     } = target
     else {
         unreachable!("the erasure target is an aspect object");
@@ -2668,6 +2669,7 @@ fn maybe_dyn_coerce(
     if actual_ty == Type::Never {
         return Ok(actual);
     }
+    copy_object_requirement(expected, &actual_ty, *copy, span, ctx)?;
     // RFC-0232 rule 3: a function value is the callable object of its row as it is; inference has matched
     // the row and checked the level, and a callable aspect's method is called on a function value directly.
     if matches!(actual_ty, Type::Fun(..))
@@ -2708,6 +2710,28 @@ fn maybe_dyn_coerce(
     })
 }
 
+/// RFC-0232 rule 9 (metel-core#2370): an owned object that adds `+ Copy` takes only a `Copy` value; behind `&` the
+/// object shares its owner's value and copying the reference copies nothing.
+fn copy_object_requirement(
+    expected: &Type,
+    actual: &Type,
+    copy: bool,
+    span: &Span,
+    ctx: &ConstructCtx,
+) -> Result<(), MetelError> {
+    if copy
+        && !matches!(expected, Type::Reference(_) | Type::MutReference(_))
+        && !ctx.registry.type_is_copy(ctx.current_module, actual)
+    {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0012,
+            format!("`{actual}` cannot be stored as `{expected}`: it is not `Copy`"),
+            span,
+        ));
+    }
+    Ok(())
+}
+
 /// RFC-0232 rule 5: a value of a type other than a function type, stored in a slot of a written function
 /// type by value or behind `&`, becomes the slot's callable object (rule 1): the evidence is that of the
 /// slot's aspect at the slot's argument row and result, and a `copy` slot takes only a `Copy` value
@@ -2738,6 +2762,7 @@ fn callable_object_evidence(
         aspect,
         aspect_id: Some(aspect_id),
         type_args,
+        ..
     } = &object
     else {
         unreachable!("a function type's object names a builtin callable aspect");

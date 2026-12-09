@@ -1,0 +1,8 @@
+// v0.16.0 integration: tuples as rows. A `dyn` element adds no `+ Copy`, so the tuple is moved
+// (metel-core#2370).
+aspect Marker;
+fun reuse<T>(p: (dyn Marker, i64), other: T) {
+    let first := p;
+    let again := p; // ERROR[T0019]
+}
+fun main() {}

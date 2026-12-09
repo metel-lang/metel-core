@@ -155,6 +155,10 @@ pub enum Type {
         aspect: String,
         aspect_id: Option<crate::identity::symbols::SymbolId>,
         type_args: Vec<Type>,
+        /// RFC-0232 rule 9 (metel-core#2370): the object adds `+ Copy`, so it is `Copy`; without it an aspect
+        /// object is never `Copy` (RFC-0008). Only a callable object over a row parameter carries it: one
+        /// over a written row is the written function type, whose own use axis says `copy`.
+        copy: bool,
     },
 }
 
@@ -349,18 +353,15 @@ impl std::fmt::Display for Type {
                 write!(f, " }}")
             }
             Type::Dyn {
-                aspect, type_args, ..
+                aspect,
+                type_args,
+                copy,
+                ..
             } => {
                 write!(f, "dyn {aspect}")?;
-                if !type_args.is_empty() {
-                    write!(f, "<")?;
-                    for (i, a) in type_args.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{a}")?;
-                    }
-                    write!(f, ">")?;
+                write_type_args(f, type_args)?;
+                if *copy {
+                    write!(f, " + Copy")?;
                 }
                 Ok(())
             }

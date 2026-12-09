@@ -1,0 +1,30 @@
+// metel-core#2370: a callable object over a row parameter may add `+ Copy`. It then takes a function value that is
+// `Copy` or a `Copy` value of a type that implements the aspect, and is itself `Copy`, so a generic body uses it twice.
+struct Step derives Clone, Copy { n: i64 }
+
+extend Step: CallOnce<.{ .0: i64 }, i64> {
+    fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+extend Step: CallMut<.{ .0: i64 }, i64> {
+    fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+extend Step: Call<.{ .0: i64 }, i64> {
+    fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+fun twice<..Args, Ret>(f: dyn Call<Args, Ret> + Copy, a: .{ Args }, b: .{ Args }) -> (Ret, Ret) {
+    let g := f;
+    let h := f;
+    (g.call(a), h.call(b))
+}
+
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun main() {
+    let (x, y) := twice(inc, .{ .0 = 1 }, .{ .0 = 2 });
+    assert(x == 2 && y == 3);
+    let (p, q) := twice(Step(n = 10), .{ .0 = 1 }, .{ .0 = 2 });
+    assert(p == 11 && q == 12);
+}

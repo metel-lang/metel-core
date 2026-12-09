@@ -1,0 +1,9 @@
+// v0.16.0 integration: a closure capture in a generic body. A `dyn` without `+ Copy` is not `Copy`, so a closure
+// without a capture list cannot capture it (metel-core#2370), as in a non-generic body.
+aspect Marker;
+fun reuse<T>(d: dyn Marker, other: T) {
+    let f := || { let x := d; }; // ERROR[T0026]
+    let g := d;
+    let h := d;
+}
+fun main() {}

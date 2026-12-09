@@ -279,6 +279,7 @@ fn freshen_anonymous_row_args(ty: InferType, ctx: &mut InferContext) -> InferTyp
             aspect,
             type_args,
             aspect_id,
+            copy,
         } => InferType::Dyn {
             aspect_id,
             aspect,
@@ -286,6 +287,7 @@ fn freshen_anonymous_row_args(ty: InferType, ctx: &mut InferContext) -> InferTyp
                 .into_iter()
                 .map(|arg| freshen_anonymous_row_args(arg, ctx))
                 .collect(),
+            copy,
         },
         InferType::Residual {
             brand,
@@ -548,12 +550,14 @@ fn infer_type_to_concrete_if_closed(ty: &InferType) -> Option<Type> {
             aspect,
             type_args,
             aspect_id,
+            copy,
         } => type_args
             .iter()
             .map(infer_type_to_concrete_if_closed)
             .collect::<Option<Vec<_>>>()
             .map(|type_args| Type::Dyn {
                 aspect_id: *aspect_id,
+                copy: *copy,
                 aspect: aspect.clone(),
                 type_args,
             }),
@@ -702,8 +706,10 @@ fn substitute_impl_params(
             aspect,
             type_args,
             aspect_id,
+            copy,
         } => InferType::Dyn {
             aspect_id: *aspect_id,
+            copy: *copy,
             aspect: aspect.clone(),
             type_args: type_args.iter().map(go).collect(),
         },
@@ -1980,6 +1986,25 @@ struct SignatureEnv {
     self_ty: InferType,
 }
 
+/// A `dyn` type in a signature. Its `+` list may add `Copy` (RFC-0232 rule 9); the projection pass has already
+/// refused any other marker.
+fn signature_dyn_type(bound: &TypeExpr, markers: &[TypeExpr], env: &SignatureEnv) -> InferType {
+    let TypeExpr::Named(aspect, args, _) = bound else {
+        unreachable!("dyn_type grammar only ever produces a named_type bound")
+    };
+    InferType::Dyn {
+        aspect: aspect.clone(),
+        aspect_id: None,
+        type_args: args
+            .iter()
+            .map(|ty| signature_type_expr_to_infer(ty, env))
+            .collect(),
+        copy: markers.iter().any(
+            |marker| matches!(marker, TypeExpr::Named(name, args, _) if name == "Copy" && args.is_empty()),
+        ),
+    }
+}
+
 fn signature_type_expr_to_infer(te: &TypeExpr, env: &SignatureEnv) -> InferType {
     let go = |ty: &TypeExpr| signature_type_expr_to_infer(ty, env);
     match te {
@@ -2048,16 +2073,7 @@ fn signature_type_expr_to_infer(te: &TypeExpr, env: &SignatureEnv) -> InferType 
             vec![],
             crate::data::types::NominalId::NONE,
         ),
-        TypeExpr::DynAspect { bound, .. } => {
-            let TypeExpr::Named(aspect, args, _) = bound.as_ref() else {
-                unreachable!("dyn_type grammar only ever produces a named_type bound")
-            };
-            InferType::Dyn {
-                aspect: aspect.clone(),
-                aspect_id: None,
-                type_args: args.iter().map(go).collect(),
-            }
-        }
+        TypeExpr::DynAspect { bound, markers, .. } => signature_dyn_type(bound, markers, env),
         // RFC-0121: grammar-legal on a method's parameter too (`fun_decl_param`,
         // via `extend_impl_braced`'s reuse of `fun_decl`), but `parse_fun_decl`
         // itself rejects it there at parse time (LIMIT-TYPES-001) -- a method's
