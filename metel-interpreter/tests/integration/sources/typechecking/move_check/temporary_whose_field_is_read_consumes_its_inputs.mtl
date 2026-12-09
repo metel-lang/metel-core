@@ -1,0 +1,10 @@
+// metel-core#1771: reading a non-`Copy` field out of a temporary in a generic body consumes what built the temporary;
+// a later use is T0019.
+struct C { n: i64, s: String }
+fun mk(c: C) -> C { return c; }
+fun go<T>(x: T, c: C) -> T {
+    let s := mk(c).s;
+    let again := c;
+    return x;
+}
+fun main() {}

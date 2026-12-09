@@ -1232,7 +1232,12 @@ impl Checker<'_> {
         env: &mut Environment<'_>,
         state: &mut FlowState,
     ) -> Result<(), String> {
-        if !self.abstract_is_copy(&expr.ty, env)? {
+        // A non-`Copy` field moves out of an owned temporary, whose other fields end with it (metel-core#1771). Moving
+        // through a reference or out of a `Deinit` value is illegal; a temporary has no place to name in that
+        // diagnostic yet, so such a body stays unanalysed rather than accepted.
+        if !self.abstract_is_copy(&expr.ty, env)?
+            && self.abstract_illegal_move(expr, env)?.is_some()
+        {
             return Err("temporary projection ownership contract is not yet retained".to_string());
         }
         let mut root = expr;

@@ -1,0 +1,15 @@
+// metel-core#1771: a non-`Copy` field or tuple element read out of a temporary in a generic body moves out of it, and
+// the rest of the temporary ends with it: a field, a tuple element and a chain are analysed.
+struct C { n: i64, s: String }
+struct Outer { inner: C, tag: String }
+fun mk(c: C) -> C { return c; }
+fun wrap(c: C) -> Outer { return Outer(inner = c, tag = "t"); }
+fun other() -> String { "o" }
+fun go<T>(x: T, a: C, b: C, d: C) -> T {
+    let s := mk(a).s;
+    let e := (mk(b).s, other()).0;
+    let chain := wrap(d).inner.s;
+    assert(s == "a" && e == "b" && chain == "c");
+    return x;
+}
+fun main() { assert(go(1, C(n = 1, s = "a"), C(n = 2, s = "b"), C(n = 3, s = "c")) == 1); }

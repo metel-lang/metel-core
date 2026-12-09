@@ -1,0 +1,11 @@
+// metel-core#1771: a non-`Copy` field moved out of a temporary in a generic body is owned by its binding; moving that
+// binding twice is T0019.
+struct C { n: i64, s: String }
+fun mk(c: C) -> C { return c; }
+fun go<T>(x: T, c: C) -> T {
+    let s := mk(c).s;
+    let t := s;
+    let u := s;
+    return x;
+}
+fun main() {}
