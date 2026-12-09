@@ -242,6 +242,14 @@ extend f64: Copy;
 extend boolean: Copy;
 extend Char: Copy;
 
+// A copy of the element at `i` of `list`, which the caller has checked is in bounds (List::get clones it).
+fun __list_at<T>(list: &List<T>, i: i64) -> T {
+    match (list.get(i)) {
+        Option::Some { value } => value,
+        Option::None => panic("List index out of bounds"),
+    }
+}
+
 fun __eq_array_item<T: Eq>(left: &T, right: &T) -> boolean {
     left.eq(right)
 }
@@ -277,7 +285,7 @@ extend List<T> {
         var out: List<U> := List::new();
         var i := 0;
         while (i < self.len()) {
-            out.push(f(self.__at(i)));
+            out.push(f(__list_at(&self, i)));
             i += 1;
         }
         out
@@ -287,8 +295,8 @@ extend List<T> {
         var out: List<T> := List::new();
         var i := 0;
         while (i < self.len()) {
-            if (pred(self.__at(i))) {
-                out.push(self.__at(i));
+            if (pred(__list_at(&self, i))) {
+                out.push(__list_at(&self, i));
             }
             i += 1;
         }
@@ -299,7 +307,7 @@ extend List<T> {
         var acc := init;
         var i := 0;
         while (i < self.len()) {
-            acc = f(acc, self.__at(i));
+            acc = f(acc, __list_at(&self, i));
             i += 1;
         }
         acc
@@ -308,7 +316,7 @@ extend List<T> {
     pub fun find(&self, pred: fun(T): boolean) -> Option<T> {
         var i := 0;
         while (i < self.len()) {
-            if (pred(self.__at(i))) {
+            if (pred(__list_at(&self, i))) {
                 return self.get(i);
             }
             i += 1;
@@ -320,22 +328,15 @@ extend List<T> {
         var out: List<T> := List::new();
         var i := 0;
         while (i < self.len()) {
-            out.push(self.__at(i));
+            out.push(__list_at(&self, i));
             i += 1;
         }
         var j := 0;
         while (j < other.len()) {
-            out.push(other.__at(j));
+            out.push(__list_at(other, j));
             j += 1;
         }
         out
-    }
-    // A copy of the element at `i`, which the caller has checked is in bounds.
-    fun __at(&self, i: i64) -> T {
-        match (self.get(i)) {
-            Option::Some { value } => value,
-            Option::None => panic("List index out of bounds"),
-        }
     }
 }
 
