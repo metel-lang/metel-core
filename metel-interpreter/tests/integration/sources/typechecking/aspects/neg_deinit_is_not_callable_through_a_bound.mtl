@@ -1,4 +1,4 @@
-// metel-core#2414 (RFC-0284): a bound `T: Deinit` does not make `deinit` callable.
+// metel-core#2414: a bound `T: Deinit` does not make `deinit` callable.
 struct File { fd: i64 }
 
 extend File: Deinit { fun deinit(self) { } }
