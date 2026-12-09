@@ -250,11 +250,7 @@ pub fn is_capability_mismatch(reason: &str) -> bool {
 // arch-implements: ["arch.move-check.requirement-1"]
 pub fn check_graph(graph: &TypedModuleGraph) -> Result<(), MetelError> {
     let report = collect_graph_violations(graph);
-    if let Some(violation) = report
-        .violations
-        .into_iter()
-        .find(|violation| !is_embedded_std_span(&violation.use_span))
-    {
+    if let Some(violation) = report.violations.into_iter().next() {
         let span = violation.use_span.clone();
         let code = match violation.kind {
             MoveViolationKind::ConsumedCaptureWithoutOnce => TypeErrorCode::T0027,
@@ -2081,18 +2077,20 @@ impl<'a> Checker<'a> {
     fn record_skipped_generic_body(&mut self, span: &Span, reason: impl Into<String>) {
         let reason = reason.into();
         let undecided = abstract_bodies::undecided_type(&reason).map(str::to_owned);
+        // A body of the embedded std is held to the same rule as a user's (metel-core#2345): one that cannot
+        // be analysed fails the run. The two counts only split the totals for reporting.
         if is_embedded_std_span(span) {
             self.report.skipped_generic_bodies_embedded_std += 1;
         } else {
             self.report.skipped_generic_bodies_user += 1;
-            self.report
-                .unchecked_generic_bodies
-                .push(UncheckedGenericBody {
-                    span: span.clone(),
-                    reason,
-                    undecided,
-                });
         }
+        self.report
+            .unchecked_generic_bodies
+            .push(UncheckedGenericBody {
+                span: span.clone(),
+                reason,
+                undecided,
+            });
     }
 
     fn is_copy(&self, current_module: &[String], ty: &Type) -> bool {
