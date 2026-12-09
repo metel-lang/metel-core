@@ -1668,15 +1668,9 @@ impl BodyFreezer<'_, '_> {
                     return Err(unsupported());
                 };
                 let id = identity.get().ok_or_else(unsupported)?;
-                let templates = self
-                    .registry
-                    .struct_fields_by_id(id)
+                let (templates, params) = self
+                    .construction_templates(id, fields)
                     .ok_or_else(unsupported)?;
-                // A struct without type parameters has no entry: its fields' declared types are the contracts.
-                let params = self
-                    .registry
-                    .struct_type_params_by_id(id)
-                    .map_or(&[][..], Vec::as_slice);
                 let mut bound: Vec<Option<AbstractType>> = vec![None; params.len()];
                 for (field, value) in fields.iter().filter(|(_, value)| holds(value)) {
                     let template = templates
@@ -1701,6 +1695,39 @@ impl BodyFreezer<'_, '_> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// The declared fields and type parameters of what a struct literal builds: the struct `id`, or the one variant
+    /// of the enum `id` whose fields are exactly the literal's (metel-core#2307). `None` when neither is retained or
+    /// more than one variant has those fields. A struct without type parameters has no parameter entry: its fields'
+    /// declared types are the contracts.
+    fn construction_templates(
+        &self,
+        id: crate::identity::symbols::SymbolId,
+        fields: &[(String, AbstractExpr)],
+    ) -> Option<(
+        &[super::super::super::type_engine::FieldEntry],
+        &[crate::pipeline::type_checking::TypeVar],
+    )> {
+        if let Some(templates) = self.registry.struct_fields_by_id(id) {
+            let params = self
+                .registry
+                .struct_type_params_by_id(id)
+                .map_or(&[][..], Vec::as_slice);
+            return Some((templates, params));
+        }
+        let info = self.registry.enum_info_by_id(id)?;
+        let mut matching = info.variants.iter().filter(|variant| {
+            variant.fields.len() == fields.len()
+                && fields
+                    .iter()
+                    .all(|(name, _)| variant.fields.iter().any(|field| &field.name == name))
+        });
+        let variant = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some((&variant.fields, &info.type_params))
     }
 
     fn items(&self, items: &[Expr]) -> Result<Vec<AbstractExpr>, String> {

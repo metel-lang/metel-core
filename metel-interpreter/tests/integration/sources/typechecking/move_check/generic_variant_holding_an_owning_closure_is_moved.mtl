@@ -1,0 +1,9 @@
+// metel-core#2307: a variant of a generic enum that holds a closure owning a capture takes that closure's contract in a
+// generic body, so the value is not `Copy`: moving it twice is T0019.
+enum Slot<F> { Full { f: F }, Empty }
+fun f<T>(x: T, s: String) {
+    let slot := Slot::Full(f = [s] || -> i64 { s.len() });
+    let a := slot;
+    let b := slot;
+}
+fun main() {}

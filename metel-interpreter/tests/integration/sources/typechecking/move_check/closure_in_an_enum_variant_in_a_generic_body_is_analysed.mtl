@@ -1,0 +1,16 @@
+// metel-core#2307: a generic body that builds an enum variant holding a closure is analysed: a literal or a bound
+// closure in a written function field, a `once` field, and a field of a generic enum.
+enum Job { Run { go: fun(): i64 }, Idle }
+enum OnceJob { Run { go: once fun(): String }, Idle }
+enum Slot<F> { Full { f: F }, Empty }
+fun f<T>(x: T, n: i64, s: String) -> i64 {
+    let j := Job::Run(go = || -> i64 { 1 });
+    let c := [n] || -> i64 { n };
+    let k := Job::Run(go = c);
+    let o := OnceJob::Run(go = [s] || -> String { s });
+    let slot := Slot::Full(f = [n] || -> i64 { n + 1 });
+    let a := match (j) { Job::Run { go } => go(), Job::Idle => 0 };
+    let b := match (slot) { Slot::Full { f } => f(), Slot::Empty => 0 };
+    a + b
+}
+fun main() { assert(f(0, 2, "s") == 4); }
