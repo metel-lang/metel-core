@@ -3244,6 +3244,10 @@ impl BodyFreezer<'_, '_> {
         if value.ty == *target || value.ty == AbstractType::Never {
             return Ok(value);
         }
+        let value = Self::coerce_array_literal_elements(value, target)?;
+        if value.ty == *target {
+            return Ok(value);
+        }
         if let (
             AbstractExprKind::RecordLiteral {
                 fields,
@@ -3328,6 +3332,40 @@ impl BodyFreezer<'_, '_> {
         Self::coerce_callable(value, target)
     }
 
+    /// An array literal that flows to an array of a written function type (`[fun(): (); 1]`, `[once fun(): ()]`,
+    /// RFC-0232 rule 5): each element flows to that function type as it would to a parameter, so a literal takes the
+    /// slot's capability, and the literal is typed with it at its own length (metel-core#2306). The `[T; N]` to `[T]`
+    /// view, where one is needed, is left to the caller. Any other value is returned unchanged.
+    fn coerce_array_literal_elements(
+        value: AbstractExpr,
+        target: &AbstractType,
+    ) -> Result<AbstractExpr, String> {
+        let (AbstractType::Array(element) | AbstractType::SizedArray(element, _)) = target else {
+            return Ok(value);
+        };
+        let (AbstractExprKind::Array(_), AbstractType::SizedArray(_, length)) =
+            (&value.kind, &value.ty)
+        else {
+            return Ok(value);
+        };
+        if !matches!(element.as_ref(), AbstractType::Function { .. }) {
+            return Ok(value);
+        }
+        let length = *length;
+        let AbstractExprKind::Array(items) = value.kind else {
+            return Ok(value);
+        };
+        let items = items
+            .into_iter()
+            .map(|item| Self::coerce_callable(item, element))
+            .collect::<Result<_, _>>()?;
+        Ok(AbstractExpr {
+            ty: AbstractType::SizedArray(element.clone(), length),
+            span: value.span,
+            kind: AbstractExprKind::Array(items),
+        })
+    }
+
     fn is_array_view_coercion(source: &AbstractType, target: &AbstractType) -> bool {
         matches!((source, target),
             (AbstractType::SizedArray(source, length), AbstractType::Array(destination))
@@ -3338,6 +3376,7 @@ impl BodyFreezer<'_, '_> {
         value: AbstractExpr,
         parameter: &AbstractType,
     ) -> Result<AbstractExpr, String> {
+        let value = Self::coerce_array_literal_elements(value, parameter)?;
         // The selected call's frozen signature supplies the expected type;
         // borrowing does not require or invent Copy for the owner's elements.
         if Self::is_array_view_coercion(&value.ty, parameter) {

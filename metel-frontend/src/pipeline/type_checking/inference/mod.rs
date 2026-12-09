@@ -350,7 +350,13 @@ fn infer_dyn_array_literal(
         let ty = infer_expr(elem, ctx, fun_generalizations)?;
         ctx.add_expected_constraint(ty, elem_ty.clone(), span.clone());
     }
-    Ok(InferType::Array(Box::new(elem_ty.clone())))
+    // An owning `[T; N]`, as any array literal is, which coerces to `[T]` where one is expected. The literal bypasses
+    // `infer_expr`, so it keeps its type fact here for a generic body's translation (metel-core#2306).
+    let ty = InferType::SizedArray(Box::new(elem_ty.clone()), elems.len() as u64);
+    if ctx.current_return_type().is_some() {
+        ctx.record_definition_expression_type(span.clone(), ty.clone());
+    }
+    Ok(ty)
 }
 
 fn infer_annotated_dyn_fields(
