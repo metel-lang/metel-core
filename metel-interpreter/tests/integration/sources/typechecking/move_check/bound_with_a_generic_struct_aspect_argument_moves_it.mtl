@@ -1,0 +1,6 @@
+// metel-core#2310: under a bound that names a generic struct as an aspect argument, a call that takes that argument by
+// value moves it; passing it twice is T0019.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct B<T> { v: T }
+fun twice<F: Op<B<String>>>(f: &F, b: B<String>) -> i64 { f.op(b) + f.op(b) }
+fun main() {}
