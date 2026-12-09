@@ -2,13 +2,12 @@
 //!
 //! Three rules, checked per method:
 //!
-//! 1. **Receiver rule** — the method's first parameter must be `self: &Self` or
-//!    `self: &var Self` (the third form, `self: @[r] Self`, doesn't parse yet --
-//!    RFC-0141's syntax is what would write it -- so there is nothing to check for
-//!    it, narrowing what's checked, not what's correct). A bare by-move receiver,
-//!    or no receiver at all, is not object-safe. `Self` appearing anywhere else in
-//!    the signature (a non-receiver parameter, the return type) is also not
-//!    object-safe.
+//! 1. **Receiver rule** — the method's receiver is `self`, `&self` or `&var self`
+//!    (RFC-0285). A by-value method is callable only on an owned object, whose call
+//!    moves it; through a reference the call moves out of a reference, which the move
+//!    checker rejects as it does for any type (T0019). No receiver at all is not
+//!    object-safe. `Self` appearing anywhere else in the signature (a non-receiver
+//!    parameter, the return type) is also not object-safe.
 //! 2. **No generic methods** — a method with its own type parameters is simply
 //!    excluded from the vtable; this does not by itself disqualify the aspect.
 //! 3. **No associated types in signature** — a method whose signature references
@@ -53,14 +52,9 @@ pub(super) fn check_object_safe(
         // Rule 1: receiver shape. `reason` never repeats the method name -- the
         // caller (`projections.rs`) already prefixes every diagnostic with
         // `Aspect::method`.
+        // RFC-0285: a by-value receiver is object-safe; the call consumes an owned object.
         match method.params.first().and_then(|p| p.receiver.as_ref()) {
-            Some(ReceiverKind::Ref | ReceiverKind::RefMut) => {}
-            Some(ReceiverKind::Value) => {
-                return Err(ObjectSafetyViolation {
-                    method_name: method.name.clone(),
-                    reason: "takes self by value".to_string(),
-                });
-            }
+            Some(ReceiverKind::Ref | ReceiverKind::RefMut | ReceiverKind::Value) => {}
             None => {
                 return Err(ObjectSafetyViolation {
                     method_name: method.name.clone(),

@@ -2267,6 +2267,11 @@ impl<'a> Checker<'a> {
                 .registry
                 .method_receiver_kind(current_module, name, method)
                 .cloned(),
+            Type::Dyn {
+                aspect, aspect_id, ..
+            } => self
+                .registry
+                .dyn_method_receiver_kind(current_module, aspect, *aspect_id, method),
             other => primitive_type_name(other).and_then(|name| {
                 self.registry
                     .method_receiver_kind(current_module, &name, method)

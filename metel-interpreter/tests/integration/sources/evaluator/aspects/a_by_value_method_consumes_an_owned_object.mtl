@@ -1,0 +1,37 @@
+// metel-core#2418 (RFC-0285): a method that takes `self` by value is object-safe. On an owned
+// object it is callable, through a generic bound too, and from a super-aspect; the call consumes
+// the object and the implementation owns the value.
+aspect Consumer { fun consume(self) -> i64; fun peek(&self) -> i64; }
+
+aspect Tagged requires Consumer { fun tag(&self) -> i64; }
+
+struct Token { n: i64 }
+
+extend Token: Consumer {
+    fun consume(self) -> i64 { self.n * 10 }
+    fun peek(&self) -> i64 { self.n }
+}
+
+extend Token: Tagged {
+    fun tag(&self) -> i64 { self.n + 100 }
+}
+
+fun finish(c: dyn Consumer) -> i64 { c.consume() }
+
+fun spend<T: Consumer>(t: T) -> i64 { t.consume() }
+
+fun main() {
+    let a: dyn Consumer := Token(n = 3);
+    assert(a.peek() == 3);
+    assert(finish(a) == 30);
+
+    let b: dyn Consumer := Token(n = 4);
+    assert(spend(b) == 40);
+
+    let c: dyn Consumer := Token(n = 5);
+    assert(c.consume() == 50);
+
+    let t: dyn Tagged := Token(n = 6);
+    assert(t.tag() == 106);
+    assert(t.consume() == 60);
+}

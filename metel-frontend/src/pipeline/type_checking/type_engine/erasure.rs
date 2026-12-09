@@ -421,6 +421,23 @@ impl TypeDefinitionRegistry {
         interface
     }
 
+    /// How a method called on a `dyn aspect` value takes its receiver, looked up through the
+    /// object's erased interface, super-aspects included (RFC-0285: a by-value method consumes the
+    /// object, and through a reference it moves out of one).
+    #[must_use]
+    pub fn dyn_method_receiver_kind(
+        &self,
+        module: &[String],
+        aspect: &str,
+        identity: Option<SymbolId>,
+        method: &str,
+    ) -> Option<crate::data::ast::ReceiverKind> {
+        self.erased_aspect_interface(module, aspect, identity)
+            .into_iter()
+            .find_map(|(_, _, entry)| entry.method_defs.iter().find(|def| def.name == method))
+            .and_then(|def| def.params.first()?.receiver.clone())
+    }
+
     fn erased_aspect_entry(
         &self,
         module: &[String],
