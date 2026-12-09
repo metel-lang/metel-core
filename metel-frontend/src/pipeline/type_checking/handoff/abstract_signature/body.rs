@@ -47,6 +47,9 @@ struct BodyFreezer<'a, 'return_type> {
     /// declaration's and these.
     widened: &'a HashMap<crate::identity::BindingId, AbstractType>,
     loop_results: RefCell<Vec<AbstractType>>,
+    /// Every variant of the enum a translated variant pattern names, keyed by that variant: what the
+    /// exhaustiveness check of a match whose arms nest variant patterns needs (metel-core#2090).
+    variant_siblings: RefCell<HashMap<crate::identity::VariantId, Vec<crate::identity::VariantId>>>,
     registry: &'a TypeDefinitionRegistry,
     nominal_ownership: &'a RefCell<Vec<crate::data::abstract_body::AbstractNominalOwnership>>,
 }
@@ -176,6 +179,7 @@ fn freeze_body_with(
         reassigned: &reassigned,
         widened,
         loop_results: RefCell::new(Vec::new()),
+        variant_siblings: RefCell::new(HashMap::new()),
         registry,
         nominal_ownership: &nominal_ownership,
     };
@@ -744,7 +748,7 @@ impl BodyFreezer<'_, '_> {
             .ok_or("a nested variant or struct pattern fact is not retained")?;
         match &fact.kind {
             DefinitionMatchPatternKind::Variant(identity) => Ok(AbstractMatchPattern::Variant {
-                identity: *identity,
+                identity: self.retain_variant_siblings(*identity, &fact.enum_variants),
                 bindings: fact
                     .bindings
                     .iter()
@@ -1334,6 +1338,64 @@ impl BodyFreezer<'_, '_> {
         }
     }
 
+    /// Records `siblings`, every variant of `identity`'s enum, for the exhaustiveness check; returns `identity`.
+    fn retain_variant_siblings(
+        &self,
+        identity: crate::identity::VariantId,
+        siblings: &[crate::identity::VariantId],
+    ) -> crate::identity::VariantId {
+        if !siblings.is_empty() {
+            self.variant_siblings
+                .borrow_mut()
+                .insert(identity, siblings.to_vec());
+        }
+        identity
+    }
+
+    /// Whether the pattern rows cover every value, column by column (metel-core#2090): a record column is
+    /// split into its fields, a variant column into its enum's variants, a boolean column into `true` and
+    /// `false`. Conservative: a column it cannot split (a refutable array, another literal) is covered only
+    /// by the rows that are irrefutable there, so `false` means "not shown covered", never "shown missing".
+    fn arms_cover(&self, rows: &[Vec<&crate::data::abstract_body::AbstractMatchPattern>]) -> bool {
+        use crate::data::abstract_body::AbstractMatchPattern;
+        let Some(width) = rows.first().map(Vec::len) else {
+            return false;
+        };
+        if width == 0 {
+            return true;
+        }
+        let heads = || rows.iter().map(|row| row[0]);
+        if heads().any(|head| matches!(head, AbstractMatchPattern::Record(_))) {
+            return self.arms_cover(&split_record_column(rows));
+        }
+        let specialized = |keep: &dyn Fn(&AbstractMatchPattern) -> bool| {
+            rows.iter()
+                .filter(|row| row[0].is_irrefutable() || keep(row[0]))
+                .map(|row| row[1..].to_vec())
+                .collect::<Vec<_>>()
+        };
+        if let Some(variant) = heads().find_map(|head| match head {
+            AbstractMatchPattern::Variant { identity, .. } => Some(*identity),
+            _ => None,
+        }) {
+            let Some(siblings) = self.variant_siblings.borrow().get(&variant).cloned() else {
+                return false;
+            };
+            // A variant pattern binds its payload fields only, so it covers its whole variant.
+            return siblings.iter().all(|sibling| {
+                self.arms_cover(&specialized(&|head| {
+                    matches!(head, AbstractMatchPattern::Variant { identity, .. } if identity == sibling)
+                }))
+            });
+        }
+        let boolean = |value: bool| move |head: &AbstractMatchPattern| matches!(head, AbstractMatchPattern::Literal(crate::data::ast::Literal::Boolean(b)) if *b == value);
+        if heads().any(|head| boolean(true)(head) || boolean(false)(head)) {
+            return self.arms_cover(&specialized(&boolean(true)))
+                && self.arms_cover(&specialized(&boolean(false)));
+        }
+        self.arms_cover(&specialized(&|_| false))
+    }
+
     fn match_expression(
         &self,
         matched: &crate::data::ast::MatchExpr,
@@ -1404,7 +1466,7 @@ impl BodyFreezer<'_, '_> {
                     variants.insert(*identity);
                     required_variants.clone_from(&fact.enum_variants);
                     AbstractMatchPattern::Variant {
-                        identity: *identity,
+                        identity: self.retain_variant_siblings(*identity, &fact.enum_variants),
                         bindings: fact
                             .bindings
                             .iter()
@@ -1422,12 +1484,14 @@ impl BodyFreezer<'_, '_> {
             self.check_branch_type(&mut body, result)?;
             arms.push((pattern, body));
         }
+        let rows: Vec<_> = arms.iter().map(|(pattern, _)| vec![pattern]).collect();
         let exhaustive = catch_all
             || (scrutinee.ty == AbstractType::Concrete(crate::data::types::Type::Boolean)
                 && covers_true
                 && covers_false)
             || (!required_variants.is_empty()
-                && required_variants.iter().all(|id| variants.contains(id)));
+                && required_variants.iter().all(|id| variants.contains(id)))
+            || self.arms_cover(&rows);
         if !exhaustive {
             return Err("match exhaustiveness facts are not yet sufficient".to_string());
         }
@@ -2351,6 +2415,7 @@ impl BodyFreezer<'_, '_> {
             reassigned: self.reassigned,
             widened: self.widened,
             loop_results: RefCell::new(Vec::new()),
+            variant_siblings: RefCell::new(HashMap::new()),
             registry: self.registry,
             nominal_ownership: self.nominal_ownership,
         };
@@ -3771,4 +3836,47 @@ fn erase_contracts(ty: &AbstractType) -> AbstractType {
         },
         other => other.clone(),
     }
+}
+
+/// The rows of a match whose first column holds a record pattern, with that column replaced by one column per
+/// label any row names (metel-core#2090). A label a row's record pattern binds, discards or leaves to `..`, and
+/// every label of a row that is irrefutable there, becomes a wildcard; a nested `.label: pattern` keeps its
+/// sub-pattern.
+fn split_record_column<'p>(
+    rows: &[Vec<&'p crate::data::abstract_body::AbstractMatchPattern>],
+) -> Vec<Vec<&'p crate::data::abstract_body::AbstractMatchPattern>> {
+    use crate::data::abstract_body::AbstractMatchPattern;
+    static WILDCARD: AbstractMatchPattern = AbstractMatchPattern::Wildcard;
+    let mut labels: Vec<&str> = Vec::new();
+    for row in rows {
+        if let AbstractMatchPattern::Record(record) = row[0] {
+            for field in record
+                .bindings
+                .iter()
+                .chain(&record.discarded)
+                .chain(record.nested.iter().map(|(field, _)| field))
+            {
+                if !labels.contains(&field.name.as_str()) {
+                    labels.push(&field.name);
+                }
+            }
+        }
+    }
+    rows.iter()
+        .map(|row| {
+            let mut next: Vec<&AbstractMatchPattern> = labels
+                .iter()
+                .map(|label| match row[0] {
+                    AbstractMatchPattern::Record(record) => record
+                        .nested
+                        .iter()
+                        .find(|(field, _)| field.name == *label)
+                        .map_or(&WILDCARD, |(_, sub)| sub),
+                    _ => &WILDCARD,
+                })
+                .collect();
+            next.extend_from_slice(&row[1..]);
+            next
+        })
+        .collect()
 }
