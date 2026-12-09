@@ -1585,9 +1585,7 @@ impl BodyFreezer<'_, '_> {
         let Some([value, source_error]) = core_arguments(operand, SYM_TYPE_RESULT) else {
             return Err("`?` operand has no retained Result arguments".to_string());
         };
-        if target.get(1) != Some(source_error) {
-            return Err("`?` error conversion contracts are not yet retained".to_string());
-        }
+        let target_error = target.get(1).ok_or_else(propagate_incomplete)?;
         let ok = members
             .variant(SYM_TYPE_RESULT, "Ok")
             .ok_or_else(propagate_incomplete)?;
@@ -1606,6 +1604,11 @@ impl BodyFreezer<'_, '_> {
             ty: source_error.clone(),
             kind: AbstractExprKind::Binding(error_binding.identity),
             span: span.clone(),
+        };
+        let error = if target_error == source_error {
+            error
+        } else {
+            Self::converted_error(error, target_error, span)?
         };
         let failure_value = AbstractExpr {
             ty: self.return_type.clone(),
@@ -1629,6 +1632,52 @@ impl BodyFreezer<'_, '_> {
             failure_value,
             span,
         ))
+    }
+
+    /// `Target::from(error)`: the conversion `?` applies to an error whose type is not the enclosing function's
+    /// (metel-core#1770). It is the call an explicit `E2::from(error)` is: the target's static `from`, a function
+    /// item, taking the bound error by value. A target with no declaration of its own (a type parameter) is not
+    /// retained.
+    fn converted_error(
+        error: AbstractExpr,
+        target: &AbstractType,
+        span: &Span,
+    ) -> Result<AbstractExpr, String> {
+        use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+        let unsupported = || "`?` error conversion contracts are not yet retained".to_string();
+        let AbstractType::Named { identity, .. } = target else {
+            return Err(unsupported());
+        };
+        let owner = identity.get().ok_or_else(unsupported)?;
+        let signature = AbstractType::Function {
+            parameters: vec![error.ty.clone()],
+            result: Box::new(target.clone()),
+            call: CallMultiplicity::Many,
+            usage: UseMultiplicity::Copy,
+            mutation: CallMutation::Reading,
+        };
+        let callee = AbstractExpr {
+            ty: signature.clone(),
+            kind: AbstractExprKind::StaticMember {
+                owner,
+                member: "from".to_string(),
+            },
+            span: span.clone(),
+        };
+        Ok(AbstractExpr {
+            ty: target.clone(),
+            kind: AbstractExprKind::Call(AbstractCall {
+                order: CallOrder::CalleeFirst,
+                callee: Box::new(callee),
+                signature,
+                arguments: vec![AbstractArgument {
+                    value: error,
+                    mode: AbstractPassingMode::Value,
+                }],
+                auto_dereference: false,
+            }),
+            span: span.clone(),
+        })
     }
 
     fn finish_expression(
