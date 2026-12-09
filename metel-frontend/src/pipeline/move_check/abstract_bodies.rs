@@ -1363,8 +1363,15 @@ impl Checker<'_> {
                 }
                 return Ok(());
             }
-            AbstractMatchPattern::Record(pattern) => {
-                return self.check_abstract_record_pattern(pattern, scrutinee, env, state);
+            AbstractMatchPattern::Record(record) => {
+                // The match already consumed a scrutinee with no place (a tuple built in place, a call's
+                // result): the arm binds from that value and must not evaluate it again (metel-core#2090).
+                if scrutinee.place().is_none() {
+                    self.abstract_record_destructor_absence(&scrutinee.ty, env)?;
+                    Self::bind_pattern_bindings(pattern, env, state);
+                    return Ok(());
+                }
+                return self.check_abstract_record_pattern(record, scrutinee, env, state);
             }
             AbstractMatchPattern::Variant { bindings, .. } => {
                 bindings.iter().map(|(_, binding)| binding).collect()

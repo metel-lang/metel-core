@@ -1,0 +1,10 @@
+// metel-core#2090: a tuple built in a generic body's scrutinee moves its elements once; a later use is T0019.
+fun measure<T>(s: String, on: boolean, unused: T) -> i64 {
+    let n := match ((on, s)) {
+        (true, t) => t.len(),
+        (false, _) => 0,
+    };
+    let again := s;
+    n
+}
+fun main() {}
