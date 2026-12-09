@@ -10,8 +10,8 @@ struct Overlap<T> derives Clone(..), Copy(..) {
     val: T,
 }
 
-extend<T: Display> Overlap<T>: Drop {
-    fun drop(&var self) {}
+extend<T: Display> Overlap<T>: Deinit {
+    fun deinit(self) {}
 }
 
 fun main() {}

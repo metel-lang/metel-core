@@ -1257,10 +1257,10 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
     // typechecker will report on its own (T0003), and layering a coherence
     // error on top of it would only obscure the real problem.
     for imp in &impls {
-        if imp.aspect_name == "Drop" && matches!(imp.canonical_key.1, CanonicalType::Record(_)) {
+        if imp.aspect_name == "Deinit" && matches!(imp.canonical_key.1, CanonicalType::Record(_)) {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0001,
-                "anonymous records cannot implement `Drop`; teardown logic requires a nominal type",
+                "anonymous records cannot implement `Deinit`; teardown logic requires a nominal type",
                 imp.span,
             ));
         }
@@ -1349,7 +1349,7 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
 
     check_inherent_method_duplicates(graph, &impls)?;
 
-    // RFC-0071 §4 (no type is both `Copy` and `Drop`) is the exclusion `aspect Copy: !Drop` declares in
+    // RFC-0071 §4 (no type is both `Copy` and `Deinit`) is the exclusion `aspect Copy: !Drop` declares in
     // `std::core`; `supers::SuperTable::check_impls` enforces it, with the same overlap test
     // (`impls_actually_overlap`) as the other conflicts (RFC-0213 section 3, metel-core#1804).
 

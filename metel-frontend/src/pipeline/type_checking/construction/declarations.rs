@@ -541,19 +541,19 @@ pub(super) fn construct_fun_decl(
     }))
 }
 
-/// Reject a `Drop` impl that supplies a destructor body, while still allowing a
-/// type to *declare* itself `Drop`.
+/// Reject a `Deinit` impl that supplies a destructor body, while still allowing a
+/// type to *declare* itself `Deinit`.
 ///
-/// RFC-0071 §9c gates #290 (the `Drop` aspect) on #261 (destructor invocation):
+/// RFC-0071 §9c gates #290 (the `Deinit` aspect) on #261 (destructor invocation):
 /// between them, a `drop` body compiles and never runs — "a feature that looks
 /// functional and silently does nothing". This guard is tracked by #292; it
 /// must remain until #261 lands, so that state cannot ship (#345).
 ///
-/// The rejection is narrower than "reject `Drop` impls", deliberately. Declaring
-/// `Drop` has type-level effects that are implemented and correct *today*, and
-/// none of them involve the destructor running: `Copy`/`Drop` exclusion,
-/// `T: !Drop` bounds, the ban on `Drop` for anonymous records, and the move
-/// checker's refusal to partially move a `Drop` value. An empty `fun drop(&var
+/// The rejection is narrower than "reject `Deinit` impls", deliberately. Declaring
+/// `Deinit` has type-level effects that are implemented and correct *today*, and
+/// none of them involve the destructor running: `Copy`/`Deinit` exclusion,
+/// `T: !Drop` bounds, the ban on `Deinit` for anonymous records, and the move
+/// checker's refusal to partially move a `Deinit` value. An empty `fun drop(&var
 /// self) {}` claims nothing that is not delivered. A body with statements in it does.
 // arch-implements: ["arch.type-construction.requirement-5"]
 // limit: ["LIMIT-EVALUATION-005"]
@@ -565,12 +565,12 @@ pub(super) fn reject_inert_destructor(
         return Ok(());
     }
     // Match the stdlib aspect by its declaring module, not by name, so a user
-    // module's own unrelated `Drop` aspect is unaffected — the same discipline
-    // `coherence.rs` uses for the `Copy`/`Drop` exclusion.
+    // module's own unrelated `Deinit` aspect is unaffected — the same discipline
+    // `coherence.rs` uses for the `Copy`/`Deinit` exclusion.
     let Some(aspect_name) = ib.aspect_name.as_deref() else {
         return Ok(());
     };
-    if aspect_name != "Drop" {
+    if aspect_name != "Deinit" {
         return Ok(());
     }
     let is_std_core_drop = ctx
@@ -582,7 +582,7 @@ pub(super) fn reject_inert_destructor(
     }
 
     for method in &ib.methods {
-        if method.name != "drop" {
+        if method.name != "deinit" {
             continue;
         }
         let body_is_empty = method.body.stmts.is_empty() && method.body.tail.is_none();
@@ -591,10 +591,10 @@ pub(super) fn reject_inert_destructor(
         }
         return Err(MetelError::type_error(
             TypeErrorCode::T0001,
-            "a `drop` body cannot run yet: destructor invocation is not implemented \
+            "a `deinit` body cannot run yet: destructor invocation is not implemented \
              (metel-core#261), so this cleanup would silently never happen. Leave the \
-             body empty to declare the type `Drop` for its type-level effects — \
-             `Copy` exclusion, `!Drop` bounds, and the partial-move ban — or move the \
+             body empty to declare the type `Deinit` for its type-level effects — \
+             `Copy` exclusion, `!Deinit` bounds, and the partial-move ban — or move the \
              cleanup into an ordinary method the caller invokes"
                 .to_string(),
             &method.span,

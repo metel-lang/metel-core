@@ -55,7 +55,7 @@ pub enum TypeErrorCode {
     T0033, // A record spread through a reference needs every field `Copy` (RFC-0178; was also RFC-0121 §4 by-value width subtyping until RFC-0179)
     T0034, // Duplicate method definition on overlapping inherent impls (#1322)
     T0035, // Use not granted by a generic definition's declared bounds (RFC-0173)
-    T0036, // By-value open-row parameter over a `Drop` brand would drop a narrowed residual (RFC-0179, #949)
+    T0036, // By-value open-row parameter over a `Deinit` brand would drop a narrowed residual (RFC-0179, #949)
     T0037, // Duplicate top-level declaration in one namespace (#1560)
     T0038, // A type declared with the name of an intrinsic type (#1582)
     T0039, // A keyword argument binds no free parameter: unknown, repeated or already bound (RFC-0223, #1858)
@@ -69,6 +69,7 @@ pub enum TypeErrorCode {
     T0045, // A misused aspect declaration property: `implicit`/`auto` outside std, a bad `implicit` aspect, or an `extend` of a `declared` aspect (RFC-0212, #1803)
     T0048, // A nominal brace literal outside an `extend` block of its own type; construct with the call form instead (RFC-0100 section 3, #2200)
     T0049, // A default value on a closure parameter or an aspect-impl method's parameter (RFC-0248, #2352)
+    T0050, // The destructor `deinit` called by name (RFC-0284, #2414)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

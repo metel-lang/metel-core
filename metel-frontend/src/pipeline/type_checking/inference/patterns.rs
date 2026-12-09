@@ -852,7 +852,7 @@ fn build_remainder_type(
 /// inside the declaring module, the public ones elsewhere). A borrowed source keeps its value (its
 /// reached fields are copied; the caller checks they are `Copy`). An owned source has its reached
 /// fields moved, so it must reach every one, and the value is consumed with its brand forgotten:
-/// the explicit conversion to an anonymous record. An owned spread of a `Drop` type would break up
+/// the explicit conversion to an anonymous record. An owned spread of a `Deinit` type would break up
 /// a value its destructor needs, and is rejected.
 pub(super) fn struct_spread_fields(
     name: &str,
@@ -915,13 +915,13 @@ pub(super) fn struct_spread_fields(
         if ctx.registry().infer_type_satisfies_aspect(
             ctx.current_module_path(),
             &ty,
-            "Drop",
+            "Deinit",
             &ctx.current_aspect_assumptions(),
         ) {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0012,
                 format!(
-                    "cannot spread an owned `{name}`: it implements `Drop`, whose destructor needs \
+                    "cannot spread an owned `{name}`: it implements `Deinit`, whose destructor needs \
                      the whole value; spread a borrow, `.{{ ..&value }}`, to copy its fields"
                 ),
                 span,
@@ -1073,12 +1073,12 @@ pub(super) fn nominal_record_fields(
     if ctx.registry().infer_type_satisfies_aspect(
         ctx.current_module_path(),
         &ty,
-        "Drop",
+        "Deinit",
         &assumptions,
     ) {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
-            format!("cannot decompose `{name}` because it implements `Drop`"),
+            format!("cannot decompose `{name}` because it implements `Deinit`"),
             span,
         ));
     }

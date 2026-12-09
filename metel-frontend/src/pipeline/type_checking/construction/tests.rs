@@ -1267,7 +1267,7 @@ fn std_declarations_have_the_same_symbol_id_in_every_program() {
         fun zzz() -> i64 { 2 }
         fun main() {}",
     );
-    for name in ["Copy", "Drop", "Clone"] {
+    for name in ["Copy", "Deinit", "Clone"] {
         let core = &["std", "core"][..];
         let (a, b) = (
             id(&bare, core, Namespace::Type, name),

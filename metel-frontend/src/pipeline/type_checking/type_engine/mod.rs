@@ -5518,7 +5518,7 @@ impl TypeDefinitionRegistry {
     }
 
     /// The answer RFC-0211 gives for a residual of a nominal brand, or `None` where the existing rules decide
-    /// (`Send` and `Sync` by field composition, `Drop` by its own dispatch, a residual of a `record`).
+    /// (`Send` and `Sync` by field composition, `Deinit` by its own dispatch, a residual of a `record`).
     ///
     /// - `Copy`: the brand's declaration grants it and every present field is `Copy` (rule 1). A brand that grants
     ///   nothing satisfies nothing (rule 4), so its residual moves even when the remaining fields are `Copy`.
@@ -5533,7 +5533,7 @@ impl TypeDefinitionRegistry {
         aspect_name: &str,
         assumptions: &AspectAssumptions,
     ) -> Option<bool> {
-        if aspect_name == "Send" || aspect_name == "Sync" || aspect_name == "Drop" {
+        if aspect_name == "Send" || aspect_name == "Sync" || aspect_name == "Deinit" {
             return None;
         }
         let copy = self.implicit_aspect_name();
@@ -10507,13 +10507,13 @@ impl InferContext {
             } else if self.registry.infer_type_satisfies_aspect(
                 &self.current_module_path,
                 &ty,
-                "Drop",
+                "Deinit",
                 &AspectAssumptions::new(),
             ) {
                 let span = span.unwrap_or_else(|| Span::new(0, 0, "<row conversion>"));
                 return Err(MetelError::type_error(
                     crate::data::error::TypeErrorCode::T0036,
-                    "cannot convert a record implementing `Drop` to an anonymous row",
+                    "cannot convert a record implementing `Deinit` to an anonymous row",
                     &span,
                 ));
             }
