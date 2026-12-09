@@ -1,0 +1,8 @@
+// metel-core#2307: a closure that captures by value moves its capture when a generic body stores it in an enum variant;
+// a later use is T0019.
+enum Job { Run { go: fun(): i64 }, Idle }
+fun f<T>(x: T, s: String) {
+    let j := Job::Run(go = [s] || -> i64 { s.len() });
+    let t := s;
+}
+fun main() {}
