@@ -1,0 +1,14 @@
+// metel-core#2418 (RFC-0285): a by-value method called through a reference to an object moves
+// out of the reference, which is rejected as it is for a type the program can name (T0019).
+aspect Consumer { fun consume(self) -> i64; }
+
+struct Token { n: i64 }
+
+extend Token: Consumer { fun consume(self) -> i64 { self.n } }
+
+fun peek(c: &dyn Consumer) -> i64 { c.consume() }
+
+fun main() {
+    let a: dyn Consumer := Token(n = 1);
+    assert(peek(&a) == 1);
+}

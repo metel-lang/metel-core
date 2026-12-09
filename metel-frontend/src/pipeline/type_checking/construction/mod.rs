@@ -618,6 +618,16 @@ impl<'a> ConstructCtx<'a> {
                 self.registry
                     .method_receiver_kind(self.current_module, name, method)
             }
+            Type::Dyn {
+                aspect, aspect_id, ..
+            } => {
+                return self.registry.dyn_method_receiver_kind(
+                    self.current_module,
+                    aspect,
+                    *aspect_id,
+                    method,
+                );
+            }
             other => super::inference::primitive_type_name(other).and_then(|name| {
                 self.registry
                     .method_receiver_kind(self.current_module, &name, method)

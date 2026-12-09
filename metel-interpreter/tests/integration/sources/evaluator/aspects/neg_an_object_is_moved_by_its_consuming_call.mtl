@@ -1,0 +1,13 @@
+// metel-core#2418 (RFC-0285): a by-value method call moves the owned object, so a second call
+// uses a moved value.
+aspect Consumer { fun consume(self) -> i64; }
+
+struct Token { n: i64 }
+
+extend Token: Consumer { fun consume(self) -> i64 { self.n } }
+
+fun main() {
+    let a: dyn Consumer := Token(n = 1);
+    let first := a.consume();
+    let second := a.consume();
+}
