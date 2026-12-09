@@ -1,0 +1,9 @@
+// metel-core#2365: a local closure that shadows a function's name is a binding, not the function: storing a move-only
+// closure in two function slots moves it twice, T0019.
+fun inc(x: i64) -> i64 { x + 1 }
+fun main() {
+    let s := "x";
+    let inc := [s] |x: i64| -> i64 { x + s.len() };
+    let f: fun(i64): i64 := inc;
+    let g: fun(i64): i64 := inc;
+}
