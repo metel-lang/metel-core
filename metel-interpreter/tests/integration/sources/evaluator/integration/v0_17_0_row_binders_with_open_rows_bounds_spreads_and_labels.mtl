@@ -31,10 +31,10 @@ fun split<..R, ..Rest>(p: .{ .id: i64, R }) -> .{ Rest } where R = ..{ .extra: i
 // A tuple is the record `.{ .0 = .., .1 = .. }`, so a binder bound on `.0` accepts one.
 fun head<..R: .{ .0: i64, .. }>(t: .{ R }) -> i64 { t.0 }
 
-// A written `copy` function type over a binder's row: the callback is duplicated and called twice.
-fun apply_twice<..R: .{ .n: i64, .. }>(f: copy fun(.{ R }): i64, p: .{ R }) -> i64 where R: Copy {
+// A written `copy` function type over a binder's row: the callback is duplicated and called twice, on two records.
+fun apply_twice<..R: .{ .n: i64, .. }>(f: copy fun(.{ R }): i64, p: .{ R }, q: .{ R }) -> i64 {
     let g := f;
-    g(p) + f(p)
+    g(p) + f(q)
 }
 
 fun main() {
@@ -54,7 +54,7 @@ fun main() {
 
     assert(head((5, "five".to_string())) == 5);
 
-    assert(apply_twice(|q: .{ .n: i64, .on: boolean }| { q.n }, .{ .n = 3, .on = true }) == 6);
+    assert(apply_twice(|q: .{ .n: i64, .on: boolean }| { q.n }, .{ .n = 3, .on = true }, .{ .n = 3, .on = false }) == 6);
 
     // A local function declares its own binder; it does not see an enclosing one. A closure parameter with an
     // anonymous tail is a fresh row at each call.
