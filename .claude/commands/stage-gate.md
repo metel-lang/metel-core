@@ -94,8 +94,9 @@ python3 ../tools/check_doc_examples.py --binary target/release/metel \
     ../README.md ../docs/getting-started/tutorials ../docs/reference/spec
 ```
 
-Zero failures, zero clippy warnings, doc examples clean, and `move-check-count` no worse than its
-baseline (`/milestone-integration-test` Step 4). This is the point of gating a stage: `develop` is checked
+Zero failures, zero clippy warnings, doc examples clean, and `move-check-count` meeting
+`/milestone-integration-test` Step 4: skipped generic bodies no worse than the baseline, and
+`user_move_violations=0` (expected violations are reported apart and do not gate). This is the point of gating a stage: `develop` is checked
 at every stage boundary, not first at the end.
 
 ## Step 5 — Report, close, hand over
