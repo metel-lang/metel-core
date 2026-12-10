@@ -1,0 +1,9 @@
+// metel-core#2425: a struct holding a closure is not `Copy` unless it says so; passing it to a generic function in a
+// generic body moves it, and passing it again is T0019.
+struct Holder<F> { f: F }
+fun call_holder<F: Call<(), i64>>(h: Holder<F>) -> i64 { (h.f)() }
+fun f<T>(x: T, n: i64) -> i64 {
+    let h := Holder(f = [n] || -> i64 { n + 1 });
+    call_holder(h) + call_holder(h)
+}
+fun main() {}

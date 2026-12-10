@@ -1636,8 +1636,9 @@ impl BodyFreezer<'_, '_> {
 
     /// `Target::from(error)`: the conversion `?` applies to an error whose type is not the enclosing function's
     /// (metel-core#1770). It is the call an explicit `E2::from(error)` is: the target's static `from`, a function
-    /// item, taking the bound error by value. A target with no declaration of its own (a type parameter) is not
-    /// retained.
+    /// item, taking the bound error by value. A type-parameter target has no declaration of its own: the
+    /// conversion is `From::from` reached through the bound the typechecker proved (`E: From<E1>`), with the
+    /// same contract, so the error is still taken by value (metel-core#2431).
     fn converted_error(
         error: AbstractExpr,
         target: &AbstractType,
@@ -1645,10 +1646,11 @@ impl BodyFreezer<'_, '_> {
     ) -> Result<AbstractExpr, String> {
         use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
         let unsupported = || "`?` error conversion contracts are not yet retained".to_string();
-        let AbstractType::Named { identity, .. } = target else {
-            return Err(unsupported());
+        let owner = match target {
+            AbstractType::Named { identity, .. } => identity.get().ok_or_else(unsupported)?,
+            AbstractType::Parameter(_) => crate::identity::symbols::SYM_ASPECT_FROM,
+            _ => return Err(unsupported()),
         };
-        let owner = identity.get().ok_or_else(unsupported)?;
         let signature = AbstractType::Function {
             parameters: vec![error.ty.clone()],
             result: Box::new(target.clone()),
@@ -3234,55 +3236,27 @@ impl BodyFreezer<'_, '_> {
             AbstractType::Closure { signature, .. } => signature.as_ref(),
             other => other,
         };
-        if let (
-            AbstractType::Function {
-                parameters,
-                result: returned,
-                call,
-                usage,
-                mutation,
-            },
-            AbstractType::Function {
-                parameters: expected_parameters,
-                result: expected_result,
-                call: expected_call,
-                usage: expected_usage,
-                mutation: expected_mutation,
-            },
-        ) = (source, result)
+        if let AbstractType::Function {
+            call: expected_call,
+            mutation: expected_mutation,
+            ..
+        } = result
+            && Self::function_widens(source, result)
         {
-            use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
-            // `spec.functions.closures.legality-9`: a function value may be used where a less
-            // permissive one is expected -- `many` where `once`, `reading` where `var`, `Copy`
-            // where not `Copy`. Parameters and result are invariant. The widening changes only the
-            // static type, so it is recorded as a view of the value (metel-core#1690).
-            let widens_call = call == expected_call
-                || (*call == CallMultiplicity::Many && *expected_call == CallMultiplicity::Once);
-            let widens_mutation = mutation == expected_mutation
-                || (*mutation == CallMutation::Reading
-                    && *expected_mutation == CallMutation::Mutating);
-            let widens_usage = usage == expected_usage
-                || (*usage == UseMultiplicity::Copy && *expected_usage == UseMultiplicity::Move);
-            if parameters == expected_parameters
-                && returned == expected_result
-                && widens_call
-                && widens_mutation
-                && widens_usage
-            {
-                let mut value = value;
-                if let AbstractExprKind::Closure(closure) = &mut value.kind {
-                    closure.used_once |= *expected_call == CallMultiplicity::Once;
-                    // A literal passed where `var` is asked for is `var` (legality-9, legality-25).
-                    if *expected_mutation == CallMutation::Mutating {
-                        closure.mutation = CallMutation::Mutating;
-                    }
+            use crate::data::types::{CallMultiplicity, CallMutation};
+            let mut value = value;
+            if let AbstractExprKind::Closure(closure) = &mut value.kind {
+                closure.used_once |= *expected_call == CallMultiplicity::Once;
+                // A literal passed where `var` is asked for is `var` (legality-9, legality-25).
+                if *expected_mutation == CallMutation::Mutating {
+                    closure.mutation = CallMutation::Mutating;
                 }
-                return Ok(AbstractExpr {
-                    ty: result.clone(),
-                    span: value.span.clone(),
-                    kind: AbstractExprKind::CallableView(Box::new(value)),
-                });
             }
+            return Ok(AbstractExpr {
+                ty: result.clone(),
+                span: value.span.clone(),
+                kind: AbstractExprKind::CallableView(Box::new(value)),
+            });
         }
         if let (
             AbstractType::Function {
@@ -3307,8 +3281,110 @@ impl BodyFreezer<'_, '_> {
                 value.span.col,
             ));
         }
+        // A closure held inside another value -- a struct or enum field, an array element, a record
+        // field, behind `&` -- flows to the same shape with a function type in its place, as a bare
+        // closure does above. The value is already built, so only its static type changes
+        // (metel-core#2425, metel-core#2430).
+        if Self::widens_through(&value.ty, result) {
+            return Ok(AbstractExpr {
+                ty: result.clone(),
+                span: value.span.clone(),
+                kind: AbstractExprKind::CallableView(Box::new(value)),
+            });
+        }
         Self::check_value_type(&value.ty, result)?;
         Ok(value)
+    }
+
+    /// `spec.functions.closures.legality-9`: a function value may be used where a less permissive one is
+    /// expected -- `many` where `once`, `reading` where `var`, `Copy` where not `Copy`. Parameters and result
+    /// are invariant. The widening changes only the static type, so it is recorded as a view of the value
+    /// (metel-core#1690).
+    fn function_widens(source: &AbstractType, target: &AbstractType) -> bool {
+        use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+        let (
+            AbstractType::Function {
+                parameters,
+                result: returned,
+                call,
+                usage,
+                mutation,
+            },
+            AbstractType::Function {
+                parameters: expected_parameters,
+                result: expected_result,
+                call: expected_call,
+                usage: expected_usage,
+                mutation: expected_mutation,
+            },
+        ) = (source, target)
+        else {
+            return false;
+        };
+        let widens_call = call == expected_call
+            || (*call == CallMultiplicity::Many && *expected_call == CallMultiplicity::Once);
+        let widens_mutation = mutation == expected_mutation
+            || (*mutation == CallMutation::Reading && *expected_mutation == CallMutation::Mutating);
+        let widens_usage = usage == expected_usage
+            || (*usage == UseMultiplicity::Copy && *expected_usage == UseMultiplicity::Move);
+        parameters == expected_parameters
+            && returned == expected_result
+            && widens_call
+            && widens_mutation
+            && widens_usage
+    }
+
+    /// Whether `source` is `target` except where a closure or a function value stands for a function type it
+    /// widens to (`function_widens`), through the type arguments of a struct or enum, array elements, record
+    /// fields and shared references. An exclusive reference and an aspect object's arguments match exactly.
+    fn widens_through(source: &AbstractType, target: &AbstractType) -> bool {
+        if source == target || *source == AbstractType::Never {
+            return true;
+        }
+        match (source, target) {
+            (AbstractType::Closure { signature, .. }, AbstractType::Function { .. }) => {
+                Self::function_widens(signature, target)
+            }
+            (AbstractType::Function { .. }, AbstractType::Function { .. }) => {
+                Self::function_widens(source, target)
+            }
+            (
+                AbstractType::Named {
+                    arguments,
+                    identity,
+                    ..
+                },
+                AbstractType::Named {
+                    arguments: expected,
+                    identity: expected_identity,
+                    ..
+                },
+            ) => {
+                identity == expected_identity
+                    && arguments.len() == expected.len()
+                    && arguments
+                        .iter()
+                        .zip(expected)
+                        .all(|(source, target)| Self::widens_through(source, target))
+            }
+            (AbstractType::SizedArray(item, length), AbstractType::SizedArray(expected, size)) => {
+                length == size && Self::widens_through(item, expected)
+            }
+            (AbstractType::Array(item), AbstractType::Array(expected))
+            | (AbstractType::Reference(item), AbstractType::Reference(expected)) => {
+                Self::widens_through(item, expected)
+            }
+            (AbstractType::Record(fields), AbstractType::Record(expected)) => {
+                fields.len() == expected.len()
+                    && fields
+                        .iter()
+                        .zip(expected)
+                        .all(|((label, source), (name, target))| {
+                            label == name && Self::widens_through(source, target)
+                        })
+            }
+            _ => false,
+        }
     }
 
     fn coerce_boundary(

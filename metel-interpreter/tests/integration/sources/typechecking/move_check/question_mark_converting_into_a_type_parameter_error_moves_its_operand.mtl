@@ -1,0 +1,9 @@
+// metel-core#2431: `?` converting into a type-parameter error moves its operand in a generic body; a later use is
+// T0019.
+struct E1 { n: i64 }
+fun conv<T, E: From<E1>>(a: Result<T, E1>) -> Result<T, E> {
+    let x := a?;
+    let again := a;
+    return Result::Ok(value = x);
+}
+fun main() {}

@@ -1,0 +1,9 @@
+// metel-core#2430: an array whose closure owns a `String` is not `Copy`; letting it flow to an array of a written
+// function type in a generic body moves it, and a later use is T0019.
+fun f<T>(x: T) {
+    let s := "a";
+    let c := [[s] || { assert(s.len() == 1); }];
+    let a: [fun(): (); 1] := c;
+    let b := c;
+}
+fun main() {}
