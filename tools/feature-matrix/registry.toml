@@ -875,7 +875,7 @@ name = "Row visibility follows field visibility; the named record kind is retire
 introduced = "v0.17.0"
 stage = "Row visibility and named records"
 source = ["RFC-0243"]
-subsystems = ["records", "rows"]
+subsystems = ["records", "inference"]
 rules = ["spec.declarations.records.legality-1", "spec.types.generics.row-bounds.legality-4"]
 
 [[features]]
@@ -884,7 +884,7 @@ name = "Generic targets in residual type projections"
 introduced = "v0.17.0"
 stage = "Row visibility and named records"
 source = ["RFC-0253"]
-subsystems = ["rows", "ownership"]
+subsystems = ["move"]
 rules = ["spec.ownership.narrowing.legality-6"]
 
 [[features]]
@@ -893,7 +893,7 @@ name = "Universal row extraction; record parameters retired"
 introduced = "v0.17.0"
 stage = "Row visibility and named records"
 source = ["RFC-0254"]
-subsystems = ["rows", "types"]
+subsystems = ["inference"]
 rules = ["spec.types.generics.open-rows.legality-6", "spec.types.generics.row-bounds.legality-1", "spec.types.generics.row-bounds.legality-11", "spec.types.generics.row-extraction.legality-1", "spec.types.generics.row-extraction.legality-2", "spec.types.generics.row-extraction.legality-3"]
 
 [[features]]
@@ -902,5 +902,5 @@ name = "Row binders <..R> (RFC-0208's shared slice)"
 introduced = "v0.17.0"
 stage = "Row visibility and named records"
 source = ["RFC-0208"]
-subsystems = ["rows", "inference"]
+subsystems = ["inference"]
 rules = ["spec.types.generics.row-binders.legality-1", "spec.types.generics.row-binders.legality-2", "spec.types.generics.row-binders.legality-3", "spec.types.generics.row-binders.legality-4", "spec.types.generics.row-binders.legality-5", "spec.types.generics.row-binders.legality-6"]
