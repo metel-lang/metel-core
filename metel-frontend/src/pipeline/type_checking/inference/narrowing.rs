@@ -282,6 +282,10 @@ impl InferContext {
         // is unresolved until later); record optimistically and re-test each
         // moved label's `Copy`-ness at read time (`narrow_infer_row`).
         let is_record_root = matches!(&root_ty, InferType::Record(_));
+        // The root's binding type is the raw one, so an instantiated generic struct's field
+        // reads `T := ?t` with `?t` already solved; resolve it first, or a move of
+        // `w.value` out of a `W<String>` is mistaken for a generic field and never narrows.
+        let leaf_ty = self.apply_cached_subst(&leaf_ty);
         if !is_record_root && infer_type_has_var(&leaf_ty) {
             return;
         }
