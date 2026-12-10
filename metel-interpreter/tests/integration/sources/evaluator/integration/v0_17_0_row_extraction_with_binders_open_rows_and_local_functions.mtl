@@ -1,0 +1,42 @@
+// v0.17.0 integration: universal row extraction (RFC-0254) x row binders, open rows and record types as row
+// arguments, by-value open-row parameters, field-wise constraints, anonymous open rows and local functions.
+//
+// `..T` is T's interface row, its public fields; `Point`'s private `secret` is never part of it, in this module too.
+copy struct Point { pub x: i64, pub y: i64, secret: i64 }
+struct Req<R> { pub data: .{ ..R } }
+
+// A record type as a row argument, and a binder that reads it.
+fun data_x<..R: .{ .x: i64, .. }>(r: Req<R>) -> i64 { r.data.x }
+
+// A field-wise constraint on a parameter's extracted row: every public field of `T` is `Copy`. Through the bound
+// the body reads `.x`, and copies it.
+fun twice_x<T: .{ .x: i64, .. }>(p: &T) -> i64 where ..T: Copy {
+    let a := p.x;
+    let b := p.x;
+    a + b
+}
+
+// A by-value open-row parameter takes an anonymous record whole; a struct converts with an owned spread.
+fun keep<..R>(r: .{ .x: i64, R }) -> .{ .x: i64, R } { r }
+
+// A label proved absent from the binder's row is added after the spread.
+fun with_tag<..R: !{ .tag }>(r: .{ R }) -> .{ .tag: i64, R } { .{ ..r, .tag = 1 } }
+
+fun main() {
+    let p := Point(x = 1, y = 2, secret = 3);
+
+    let req: Req<.{ .x: i64, .y: i64 }> := Req(data = .{ .x = p.x, .y = p.y });
+    assert(data_x(req) == 1);
+
+    assert(twice_x(&p) == 2);
+
+    // The spread is written in Point's own module, so it reaches `secret` too: the row the binder gets is the
+    // record's own, not Point's interface row.
+    let t := with_tag(keep(.{ ..p }));
+    assert(t.tag == 1 && t.x == 1 && t.secret == 3);
+
+    // A local function declares its own parameters and bounds; an anonymous open row names what must be present.
+    fun local_sum<U: .{ .x: i64, .y: i64, .. }>(u: &U) -> i64 where ..U: Copy { u.x + u.y }
+    let a: .{ .x: i64, .. } := .{ ..p };
+    assert(local_sum(&p) + a.x == 4);
+}

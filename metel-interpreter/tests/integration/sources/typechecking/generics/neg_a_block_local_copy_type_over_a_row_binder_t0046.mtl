@@ -1,0 +1,7 @@
+// RFC-0208 x block-local types and derivation flow: a block-local type's computed flow cannot depend on a row binder,
+// so a `Copy` declaration with a field over one is an error, as at the top level.
+fun main() {
+    struct Local<..R> derives Clone(..), Copy(..) { pub id: i64, pub data: .{ R } }
+    let l := Local(id = 3, data = .{ .k = 1 });
+    assert(l.id == 3);
+}
