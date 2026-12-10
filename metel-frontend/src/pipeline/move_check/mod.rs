@@ -669,6 +669,16 @@ impl<'a> Checker<'a> {
                             Type::SizedArray(element_ty, _) => {
                                 body_state.bind_typed(&for_in.binding, element_ty);
                             }
+                            // A `List<T>` loop binding is an element of a borrowed view, as for `[T]`
+                            // (metel-core#2439).
+                            Type::Named(_, arguments, identity)
+                                if identity.get()
+                                    == Some(crate::identity::symbols::SYM_TYPE_LIST)
+                                    && arguments.len() == 1 =>
+                            {
+                                body_state
+                                    .bind_borrowed_array_element(&for_in.binding, &arguments[0]);
+                            }
                             _ => body_state.bind(&for_in.binding),
                         }
                         checker.check_block(&for_in.body, module, body_state);
@@ -2570,7 +2580,7 @@ fn violation_message(violation: &MoveViolation) -> String {
             format_place(&violation.use_place),
         ),
         MoveViolationKind::BorrowedArrayElementMove => format!(
-            "cannot move `{}`: it is borrowed from a `[T]` view",
+            "cannot move `{}`: it is borrowed from a `[T]` or `List<T>` view",
             format_place(&violation.use_place),
         ),
         MoveViolationKind::MovedMutReferenceWithoutReborrow => format!(

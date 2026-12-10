@@ -459,7 +459,18 @@ impl BodyFreezer<'_, '_> {
                 element.as_ref(),
                 crate::data::abstract_body::AbstractIterationMode::OwnedArrayElement,
             ),
-            _ => return Err("abstract iteration dispatch facts are not yet retained".to_string()),
+            // A `List<T>` loop binding is an element of a borrowed view, as for `[T]` (metel-core#2439).
+            list => match core_arguments(list, crate::identity::symbols::SYM_TYPE_LIST) {
+                Some([element]) => (
+                    element,
+                    crate::data::abstract_body::AbstractIterationMode::BorrowedArrayElement,
+                ),
+                _ => {
+                    return Err(
+                        "abstract iteration dispatch facts are not yet retained".to_string()
+                    );
+                }
+            },
         };
         let recorded = self
             .facts

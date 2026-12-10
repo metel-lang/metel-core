@@ -1,0 +1,8 @@
+// metel-core#2439: in a generic body, a `for` loop over a `List<T>` binds an element of a borrowed view; moving an
+// element of an unbounded `T` out of it is rejected.
+fun firsts<T>(items: List<T>) -> List<T> {
+    var out: List<T> := List::new();
+    for (item in items) { out.push(item); }
+    out
+}
+fun main() {}

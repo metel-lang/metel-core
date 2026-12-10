@@ -1,0 +1,9 @@
+[expect]
+status = "typecheck_error"
+code = "T0019"
+contains = "cannot move `item`: it is borrowed from a `[T]` or `List<T>` view"
+
+[options]
+move_check = true
+error = ["T0019"]
+spec = ["spec.expressions.control-flow.for-in.legality-2"]

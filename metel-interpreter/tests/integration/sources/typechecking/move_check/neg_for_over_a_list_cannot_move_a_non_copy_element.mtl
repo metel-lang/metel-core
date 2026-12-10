@@ -1,0 +1,8 @@
+// metel-core#2439: a `for` loop over a `List<T>` binds an element of a borrowed view; moving a non-`Copy` element
+// out of it is rejected, as for `[T]`.
+fun main() {
+    var names: List<String> := List::new();
+    names.push("ab");
+    var out: List<String> := List::new();
+    for (name in names) { out.push(name); }
+}

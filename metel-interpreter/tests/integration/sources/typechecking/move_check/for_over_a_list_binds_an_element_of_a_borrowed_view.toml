@@ -1,0 +1,3 @@
+[options]
+move_check = true
+spec = ["spec.expressions.control-flow.for-in.legality-2"]

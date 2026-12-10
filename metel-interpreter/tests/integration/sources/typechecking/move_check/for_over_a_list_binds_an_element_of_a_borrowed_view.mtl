@@ -1,0 +1,27 @@
+// metel-core#2439: a `for` loop over a `List<T>` binds an element of a borrowed view, as a loop over `[T]` does: a
+// non-`Copy` element may be read or borrowed, a `Copy` one also consumed, and the list stays usable. This holds in a
+// generic body too, which iteration over a `List` used to leave unanalysed (I0011).
+fun total(names: &List<String>) -> i64 {
+    var n := 0;
+    for (name in names) { n += name.len(); }
+    n
+}
+fun count<T>(items: List<T>) -> i64 {
+    var n := 0;
+    for (item in items) { let r := &item; n += 1; }
+    n
+}
+fun main() {
+    var names: List<String> := List::new();
+    names.push("ab");
+    names.push("c");
+    assert(total(&names) == 3);
+    for (name in names) { assert(name.len() > 0); }
+    assert(names.len() == 2);
+    var nums: List<i64> := List::new();
+    nums.push(4);
+    var sum := 0;
+    for (k in nums) { let taken := k; sum += taken; }
+    assert(sum == 4);
+    assert(count(names) == 2);
+}
