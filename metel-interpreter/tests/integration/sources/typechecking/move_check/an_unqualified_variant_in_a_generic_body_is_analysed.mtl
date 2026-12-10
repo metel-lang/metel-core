@@ -1,0 +1,28 @@
+// A variant named without its enum (RFC-0111) takes its enum from the expected type. In a generic
+// body its field values are analysed like any other expression; before, they had no retained type
+// and move checking failed with I0011.
+enum Maybe<T> { Just { v: T }, Nothing }
+
+fun wrap<T>(x: T) -> Option<T> { Some(value = x) }
+fun wrap_brace<T>(x: T) -> Option<T> { Some { value = x } }
+fun just<T>(x: T) -> Maybe<T> { Just(v = x) }
+fun ok_of<T>(x: T) -> Result<T, String> { return Ok(value = x); }
+
+fun main() {
+    match (wrap("a".to_string())) {
+        Some { value } => assert(value == "a"),
+        None => assert(false),
+    }
+    match (wrap_brace(1)) {
+        Some { value } => assert(value == 1),
+        None => assert(false),
+    }
+    match (just(2)) {
+        Just { v } => assert(v == 2),
+        Nothing => assert(false),
+    }
+    match (ok_of(3)) {
+        Ok { value } => assert(value == 3),
+        Err { error } => assert(false),
+    }
+}

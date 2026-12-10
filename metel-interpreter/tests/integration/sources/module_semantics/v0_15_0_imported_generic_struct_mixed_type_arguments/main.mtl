@@ -16,6 +16,6 @@ fun main() {
     assert(flipped.first == "hello");
     assert(flipped.second == 5);
 
-    p.first = 6;
+    p = Pair(first = 6, second = "again");
     assert(p.first == 6);
 }
