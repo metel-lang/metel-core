@@ -183,7 +183,14 @@ pub struct AbstractParameterFacts {
 #[derive(Debug, Clone)]
 pub enum AbstractBodyPreparation {
     Typed(AbstractBody),
-    Pending { reason: String },
+    Pending {
+        reason: String,
+    },
+    /// The body has a `match` that certainly misses a case: `T0008` at `span` (metel-core#2429). A
+    /// generic body is otherwise checked for exhaustiveness only when it is instantiated.
+    NonExhaustiveMatch {
+        span: crate::data::ast::Span,
+    },
 }
 
 #[derive(Debug, Clone)]

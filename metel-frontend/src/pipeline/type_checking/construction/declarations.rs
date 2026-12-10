@@ -82,6 +82,7 @@ fn closure_definition(
             ctx.registry,
         )
     });
+    reject_non_exhaustive(abstract_body.as_ref())?;
     let nested_definitions = if abstract_body.is_some() {
         prepare_nested_definitions(&fun.body, ctx)
     } else {
@@ -520,6 +521,7 @@ pub(super) fn construct_fun_decl(
             ctx.registry,
         )
     });
+    reject_non_exhaustive(abstract_body.as_ref())?;
     let nested_definitions = if abstract_body.is_some() {
         prepare_nested_definitions(&fun.body, ctx)
     } else {
@@ -778,6 +780,7 @@ fn retain_abstract_method(
         identity,
         ctx.registry,
     ));
+    reject_non_exhaustive(typed.abstract_body.as_ref())?;
     typed.abstract_signature = Some(signature);
     typed.nested_definitions = prepare_nested_definitions(&definition.body, ctx);
     Ok(())
@@ -1194,6 +1197,23 @@ fn row_guard_for_generic(
 /// (ADR-0068). They are not constructed with the body, which is not constructed ahead of time, so
 /// this is where ownership analysis gets to see them. A nested function that cannot be prepared
 /// carries no abstract body, which the move check reports as unanalysed rather than passing it.
+/// A generic body whose `match` certainly misses a case is `T0008` at its definition, as a body without
+/// type parameters is, whether or not anything instantiates it (metel-core#2429).
+fn reject_non_exhaustive(
+    preparation: Option<&crate::data::abstract_body::AbstractBodyPreparation>,
+) -> Result<(), MetelError> {
+    if let Some(crate::data::abstract_body::AbstractBodyPreparation::NonExhaustiveMatch { span }) =
+        preparation
+    {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0008,
+            "non-exhaustive match: not all cases are covered".to_string(),
+            span,
+        ));
+    }
+    Ok(())
+}
+
 fn prepare_nested_definitions(
     body: &crate::data::ast::Block,
     ctx: &ConstructCtx,
@@ -1225,14 +1245,23 @@ fn nested_definition(nested: &FunDecl, ctx: &ConstructCtx) -> TypedFunDecl {
             .as_ref()
             .zip(scheme.as_ref())
             .map(|(signature, scheme)| {
-                super::super::handoff::prepare_abstract_body(
+                match super::super::handoff::prepare_abstract_body(
                     signature,
                     scheme,
                     nested,
                     ctx.resolved_facts,
                     ctx.identity,
                     ctx.registry,
-                )
+                ) {
+                    // Nested definitions are prepared where no error can be reported; the move
+                    // checker reports the body as unanalysed instead.
+                    crate::data::abstract_body::AbstractBodyPreparation::NonExhaustiveMatch {
+                        ..
+                    } => crate::data::abstract_body::AbstractBodyPreparation::Pending {
+                        reason: "match exhaustiveness facts are not yet sufficient".to_string(),
+                    },
+                    other => other,
+                }
             });
     TypedFunDecl {
         name: nested.name.clone(),
