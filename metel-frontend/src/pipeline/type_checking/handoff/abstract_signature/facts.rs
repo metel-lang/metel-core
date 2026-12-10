@@ -544,7 +544,8 @@ fn has_unresolved_nominal(ty: &crate::data::abstract_body::AbstractType) -> bool
         | AbstractType::SizedArray(inner, _)
         | AbstractType::Reference(inner)
         | AbstractType::MutReference(inner) => has_unresolved_nominal(inner),
-        AbstractType::Dyn { .. } => true,
+        // An aspect object is never `Copy`; only its arguments can be undecided (metel-core#2370).
+        AbstractType::Dyn { arguments, .. } => arguments.iter().any(has_unresolved_nominal),
         AbstractType::Concrete(_) | AbstractType::Parameter(_) | AbstractType::Never => false,
     }
 }

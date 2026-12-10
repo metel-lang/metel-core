@@ -1963,11 +1963,11 @@ fun main() {}
 fn abstract_ownership_reports_preparation_and_consumer_fallbacks_without_partial_results() {
     let report = move_report_for_source_with(
         r#"
-aspect Marker;
+struct W<T> derives Clone(T), Copy(T) { value: T }
 fun item(k: i64) -> i64 { k }
 struct Takes<T> { f: fun(T): i64 }
 fun preparation<T>(value: T, other: fun(i64): i64) { fun nested<U>(held: U) -> U { held } let held := Takes(f = |k: T| -> i64 { 0 }); }
-fun ownership<T>(value: T, holder: dyn Marker) {
+fun ownership<T, ..R>(value: T, holder: W<.{ .a: i64, R }>) {
     let first := value; let second := value; let held := holder;
 }
 fun completed<T: Copy>(value: T) { let first := value; let second := value; }
@@ -1994,7 +1994,7 @@ fun main() {}
     // The undecided question names the type it was about (metel-core#1814).
     assert_eq!(
         fallbacks[1].reason,
-        "abstract nominal aspect entailment is not yet retained: dyn Marker"
+        "abstract conditional nominal aspect entailment is not yet retained: W<a generic value>"
     );
     assert!(report.violations.is_empty(), "{report:#?}");
     // `completed`, and the function declared inside `preparation`, which is a definition of its own.
@@ -5392,8 +5392,8 @@ fun main() {
 fn an_undecided_ownership_names_its_type_and_is_not_an_internal_fallback() {
     let report = move_report_for_source_with(
         r#"
-aspect Marker;
-fun unknown_dyn<T>(value: dyn Marker, other: T) { let first := value; let again := value; }
+struct W<T> derives Clone(T), Copy(T) { value: T }
+fun unknown_row<..R>(value: W<.{ .a: i64, R }>) { let first := value; let again := value; }
 fun fine<T: Copy>(value: T) { let first := value; let again := value; }
 fun main() {}
 "#,
@@ -5408,7 +5408,7 @@ fun main() {}
         .iter()
         .filter_map(|body| body.undecided.as_deref())
         .collect();
-    assert_eq!(undecided, ["dyn Marker"], "{report:#?}");
+    assert_eq!(undecided, ["W<a generic value>"], "{report:#?}");
     assert!(report.violations.is_empty(), "{report:#?}");
     // The decided body stays analysed (established proofs are preserved).
     assert_eq!(

@@ -2,4 +2,5 @@
 status = "success"
 
 [options]
+move_check = true
 spec = ["spec.functions.callable-types.legality-3"]

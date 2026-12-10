@@ -459,7 +459,7 @@ impl TypeDefinitionRegistry {
         Some((canonical, identity, entry))
     }
 
-    pub(in crate::pipeline::type_checking) fn erased_aspect_supports_bound(
+    pub(crate) fn erased_aspect_supports_bound(
         &self,
         module: &[String],
         principal: &str,
