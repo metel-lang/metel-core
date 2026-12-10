@@ -2563,6 +2563,11 @@ fn infer_expr_inner(
                 && ctx.registry().has_variant_named(&path[0])
                 && ctx.get_struct_fields(&path[0]).is_none()
             {
+                // The field values are typed now, as a qualified variant's are, so a generic body's
+                // retained facts cover them; the variant itself waits for its expected type.
+                for (_, value) in fields {
+                    infer_expr(value, ctx, fun_generalizations)?;
+                }
                 let var = ctx.fresh_var();
                 if let InferType::Var(tv) = var {
                     ctx.record_variant_deferral(span.clone(), path[0].clone(), tv);

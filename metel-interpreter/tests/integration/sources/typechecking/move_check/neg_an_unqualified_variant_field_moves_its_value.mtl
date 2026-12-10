@@ -1,0 +1,6 @@
+// The field value of an unqualified variant in a generic body moves it: using it again is T0019.
+fun twice<T>(x: T) -> (Option<T>, Option<T>) {
+    (Some(value = x), Some(value = x))
+}
+
+fun main() { }
