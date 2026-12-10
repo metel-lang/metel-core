@@ -6,3 +6,6 @@ spec = ["spec.modules.visibility.legality-3"]
 status = "typecheck_error"
 code = "T0009"
 contains = "private field `offset` of `Token`"
+# metel-core#2239: reported at the use of `Offset` in main.mtl, not at the alias in tok.mtl.
+line = 8
+col = 10

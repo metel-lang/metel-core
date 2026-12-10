@@ -1165,7 +1165,16 @@ pub(super) fn resolve_row_bound_field(
     // way an ordinary row-bounded generic parameter's does.
     if let Some((brand, row)) = ctx.projection_tail_constraint_for_type_var(tv) {
         return Some(if row.fields.iter().any(|f| f.label == *field) {
-            Ok(InferType::Var(ctx.fresh_row_field_var(tv, field)))
+            let var = ctx.fresh_row_field_var(tv, field);
+            // The anchor declares the field's type: a field of a non-generic brand has that type
+            // now, so a method call on it finds its receiver (metel-core#2238).
+            if let Ok((entry, _, _, params)) =
+                super::resolve_struct_field_by_identity(ctx, None, &brand, field, span)
+                && params.as_ref().is_none_or(Vec::is_empty)
+            {
+                ctx.add_constraint(InferType::Var(var), entry.ty, span.clone());
+            }
+            Ok(InferType::Var(var))
         } else {
             Err(MetelError::type_error(
                 TypeErrorCode::T0003,

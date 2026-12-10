@@ -1,0 +1,6 @@
+[expect]
+status = "typecheck_error"
+code = "T0003"
+contains = "not implemented yet (metel-core#2237)"
+line = 6
+col = 17
