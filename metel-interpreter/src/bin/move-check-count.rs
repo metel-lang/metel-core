@@ -27,6 +27,8 @@ fn main() {
     let mut skipped_generic_bodies_user_total = 0usize;
     let mut skipped_generic_bodies_embedded_std_total = 0usize;
     let mut user_violation_count = 0usize;
+    let mut expected_violation_count = 0usize;
+    let mut fixtures_with_expected_violations = 0usize;
     let mut user_violations_with_by_value_receiver_moves = 0usize;
     let mut embedded_std_violation_count = 0usize;
     let mut per_program_generic_skips = Vec::new();
@@ -83,9 +85,15 @@ fn main() {
             }
         }
         let mut user_violations = Vec::new();
+        let expected = parse_only(&root, &fixture) || expects_move_violations(&fixture);
+        let mut expected_here = 0usize;
         for violation in report.violations {
             if violation.use_span.filename.starts_with("<embedded std::") {
                 embedded_std_violation_count += 1;
+                continue;
+            }
+            if expected {
+                expected_here += 1;
                 continue;
             }
             // A loop-carried move legitimately *is* its own use: the same
@@ -120,6 +128,10 @@ fn main() {
                 .or_default()
                 .insert(fixture.display().to_string());
             user_violations.push(violation);
+        }
+        if expected_here > 0 {
+            expected_violation_count += expected_here;
+            fixtures_with_expected_violations += 1;
         }
         skipped_generic_bodies_user_total += report.skipped_generic_bodies_user;
         skipped_generic_bodies_embedded_std_total += report.skipped_generic_bodies_embedded_std;
@@ -182,7 +194,11 @@ fn main() {
     for (filename, line, col, stage, reason) in abstract_fallbacks {
         println!("abstract_fallback={filename}:{line}:{col}:{stage}:{reason}");
     }
+    // A fixture that expects a type error (most often `T0019`), opts out of the move check or is
+    // only parsed is expected to report moves, or makes no claim; only the rest count against the gate.
     println!("user_move_violations={user_violation_count}");
+    println!("expected_move_violations={expected_violation_count}");
+    println!("fixtures_with_expected_move_violations={fixtures_with_expected_violations}");
     println!(
         "user_move_violations_with_by_value_receiver_move_side={user_violations_with_by_value_receiver_moves}"
     );
@@ -220,6 +236,36 @@ fn main() {
             }
         }
     }
+}
+
+/// The `parsing` suite runs its fixtures through the parser only (the harness's `RunnerKind::Parse`),
+/// so a move it would report there is no claim any fixture makes.
+fn parse_only(root: &Path, fixture: &Path) -> bool {
+    fixture
+        .strip_prefix(root)
+        .ok()
+        .and_then(|relative| relative.components().next())
+        .is_some_and(|first| first.as_os_str() == "parsing")
+}
+
+/// Whether a fixture's sidecar says its move violations are expected: it expects a type-check
+/// error, which the move check reports as one (`T0019`, …), or it opts out with
+/// `move_check = false`. A grouped fixture (`main.mtl`) reads `test.toml` beside it.
+fn expects_move_violations(fixture: &Path) -> bool {
+    let sidecar = if fixture.file_name().is_some_and(|name| name == "main.mtl") {
+        fixture.with_file_name("test.toml")
+    } else {
+        fixture.with_extension("toml")
+    };
+    let Ok(text) = fs::read_to_string(sidecar) else {
+        return false;
+    };
+    // The sidecars are flat `key = value` tables (the fixture harness parses them in full); the two
+    // keys read here are each written on a line of their own.
+    text.lines().map(str::trim).any(|line| {
+        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        compact == "status=\"typecheck_error\"" || compact == "move_check=false"
+    })
 }
 
 fn is_projection_base_only_violation(violation: &move_check::MoveViolation) -> bool {

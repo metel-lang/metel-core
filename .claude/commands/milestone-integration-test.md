@@ -127,9 +127,15 @@ python3 ../tools/check_doc_examples.py --binary target/release/metel \
 ```
 
 - `test result:` lines: zero failures.
-- `move-check-count`: `skipped_generic_bodies_user_total` has not risen above its
-  baseline (18); `user_move_violations` is 0 or every one is a `skip`-tagged
-  documented-bug fixture.
+- `move-check-count`:
+  - `skipped_generic_bodies_user_total` has not risen above its baseline: 5 since
+    v0.17.0's stage gates (it was 18).
+  - `embedded_std_move_violations` is 0.
+  - `user_move_violations` is 0. It counts only violations no fixture claims. A fixture
+    that expects a type error (most often `T0019`), opts out with `move_check = false`, or
+    is parse-only (`parsing/`) is reported apart, as `expected_move_violations`; that
+    number is not a gate. A violation in `user_move_violations` is a move error in a
+    program its fixture says is accepted: fix it, or file it and tag the fixture `skip`.
 - Doc examples: clean.
 
 ## Step 5 — Write the report
