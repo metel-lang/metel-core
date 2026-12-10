@@ -5,12 +5,12 @@ enum Option { X, Y }
 
 fun through_result(r: std::core::Result<i64, String>) -> std::core::Result<i64, String> {
     let x := r?;
-    r
+    std::core::Result::Ok(x)
 }
 
 fun through_option(o: std::core::Option<i64>) -> std::core::Option<i64> {
     let x := o?;
-    o
+    std::core::Option::Some(x)
 }
 
 fun main() {

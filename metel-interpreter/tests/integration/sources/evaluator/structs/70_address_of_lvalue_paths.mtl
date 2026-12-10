@@ -74,7 +74,8 @@ fun test_fn_ptr_from_tuple() {
     var counter := 0;
     var ptr := &var counter;
     var inc := [&var ptr] var || -> () { *ptr += 1; };
-    var ops := (inc, inc);
+    var inc_again := [&var ptr] var || -> () { *ptr += 1; };
+    var ops := (inc, inc_again);
     apply_fns([&var ops.0, &var ops.1]);
     assert(counter == 2);
 }

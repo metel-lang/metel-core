@@ -9,7 +9,7 @@ extend<..R: .{ !.token, .. }> Session<R> {
     fun kind(&self) -> i64 { 2 }
 }
 
-fun route<R: .{ .path: String, !.token, !.session: u64, .. }>(r: R) -> String { r.path }
+fun route<R: .{ .path: String, !.token, !.session: u64, .. }>(r: R) -> String { r.path.clone() }
 fun only_open<R: .{ !.token, .. }>(r: R) -> i64 { 7 }
 fun not_a_u8<R: .{ .x, !.x: u8, .. }>(r: R) -> i64 { 1 }
 

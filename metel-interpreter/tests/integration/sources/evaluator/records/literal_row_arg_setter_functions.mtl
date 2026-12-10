@@ -17,6 +17,6 @@ fun host_of<..R>(r: Req<..{ .host: String, R }>) -> String { r.data.host }
 
 fun main() {
     let r := add_port(add_host(empty(), "a.com"), 80);
-    assert(host_of(r) == "a.com");
     assert(r.data.port == 80);
+    assert(host_of(r) == "a.com");
 }

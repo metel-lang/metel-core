@@ -20,8 +20,8 @@ extend<..R: .{ .host: String, .. }> Req<R> {
 
 fun main() {
     let r := Req(data = .{}).host("a.com").port(80);
-    assert(r.build() == "GET a.com");
     assert(r.data.port == 80);
+    assert(r.build() == "GET a.com");
     let swapped := Req(data = .{}).port(1).host("b.com");
     assert(swapped.build() == "GET b.com");
 }
