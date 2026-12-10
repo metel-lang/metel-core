@@ -1,0 +1,8 @@
+// metel-core#2356: a path written in full through its module names an associated function too, so
+// `geo::Square::side(&sq)` is T0003.
+import geo::Square;
+
+fun main() {
+    let sq := geo::Square::new(3);
+    assert(geo::Square::side(&sq) == 3);
+}
