@@ -1,0 +1,53 @@
+// v0.17.0 integration: row visibility follows field visibility (RFC-0243) x derivation flow, block-local types,
+// by-value open-row parameters, struct spreads (RFC-0254), spread then replace, row remainder construction, tuples
+// as rows, dotted labels, anonymous open rows and `copy` function types.
+//
+// A row bound is checked against a type's interface row, its public fields, in the declaring module too: `Point`
+// meets the exact bound `.{ .x: i64, .y: i64 }` although it also has a private `secret`.
+copy struct Point { pub x: i64, pub y: i64, secret: i64 }
+struct Holder<T> derives Clone(T), Copy(T) { pub value: T, count: i64 }
+
+fun sum<P: .{ .x: i64, .y: i64 }>(p: P) -> i64 { p.x + p.y }
+fun value_of<H: .{ .value: i64, .. }>(h: H) -> i64 { h.value }
+fun first<P: .{ .0: i64, .. }>(p: P) -> i64 { p.0 }
+
+// A by-value open-row parameter takes its record whole.
+fun with_id<..R>(r: .{ .id: i64, R }) -> .{ .id: i64, R } { r }
+
+// A `copy` function type over the bounded parameter: the callback is duplicated.
+fun apply2<P: .{ .x: i64, .y: i64 }>(f: copy fun(P): i64, p: P) -> i64 where P: Copy {
+    let g := f;
+    g(p) + f(p)
+}
+
+fun main() {
+    let p := Point(x = 1, y = 2, secret = 3);
+    assert(sum(p) + sum(p) == 6);
+
+    // `Holder<i64>` is `Copy` through its flow, and its row bound sees only `.value`.
+    let h := Holder(value = 4, count = 0);
+    assert(value_of(h) + value_of(h) == 8);
+
+    // A block-local generic type with a flow and a private field meets the same bound.
+    struct Local<T> derives Clone(T), Copy(T) { pub value: T, hidden: boolean }
+    let l := Local(value = 5, hidden = true);
+    assert(value_of(l) + value_of(l) == 10);
+
+    // A tuple's interface row is its positional labels.
+    assert(first((7, "seven".to_string())) == 7);
+
+    // In its own module a struct spread reaches every field; the result is an anonymous record whose row is
+    // its own, so the private field is now an ordinary label, and `.id` is added after the spread.
+    let r := with_id(.{ ..p, .id = 9 });
+    assert(r.id == 9 && r.secret == 3);
+    let .{ .x, ..rest } := r;
+    assert(x == 1 && rest.y == 2);
+
+    // An anonymous open row in a `let` annotation names fields that must be present.
+    let a: .{ .x: i64, .. } := .{ ..p };
+    // Record identity is structural: the label order of a literal does not matter.
+    let q: .{ .x: i64, .y: i64 } := .{ .y = a.y, .x = a.x };
+    assert(sum(q) == 3);
+
+    assert(apply2(|q: Point| { q.x * 10 + q.y }, p) == 24);
+}

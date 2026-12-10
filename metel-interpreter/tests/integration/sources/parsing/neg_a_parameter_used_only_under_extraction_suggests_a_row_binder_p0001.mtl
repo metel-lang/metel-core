@@ -1,0 +1,4 @@
+// RFC-0254 x RFC-0208: a type parameter that occurs only under `..` is an error that suggests a row binder `<..R>`.
+fun count<T>(p: .{ ..T }) -> i64 { 1 }
+
+fun main() { }

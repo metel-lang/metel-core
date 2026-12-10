@@ -1,0 +1,64 @@
+// v0.17.0 integration: row binders `<..R>` (RFC-0208) x open rows, literal rows as row arguments, by-value open-row
+// parameters, row bounds with negative entries, field-wise constraints, spread then replace, row remainder
+// construction and dotted labels.
+struct Req<R> { pub data: .{ ..R } }
+
+// A literal row as a row argument, and a binder that extends it behind a negative entry.
+fun empty() -> Req<..{}> { Req(data = .{}) }
+fun add_host<..R: .{ !.host, .. }>(r: Req<R>, h: String) -> Req<..{ .host: String, R }> {
+    Req(data = .{ .host = h, ..r.data })
+}
+
+// A by-value open-row parameter takes the record whole: the fields it does not name are the callee's, and need not be Copy.
+fun keep<..R>(p: .{ .id: i64, R }) -> .{ .id: i64, R } { p }
+
+// A row bound on a binder lets the body read the listed field; a field-wise bound makes every field Copy.
+fun twice<..R: .{ .n: i64, .. }>(p: .{ R }) -> i64 where R: Copy {
+    let a := p;
+    let b := p;
+    a.n + b.n
+}
+
+// Spread then replace: `.n` is entailed present by the bound, so it is a replacement of the same type.
+fun bump<..R: .{ .n: i64, .. }>(p: .{ R }) -> .{ R } { .{ ..p, .n = p.n + 1 } }
+
+// An equation decomposes the row; a record rest pattern builds the remainder.
+fun split<..R, ..Rest>(p: .{ .id: i64, R }) -> .{ Rest } where R = ..{ .extra: i64, Rest } {
+    let .{ .id, .extra, ..rest } := p;
+    rest
+}
+
+// A tuple is the record `.{ .0 = .., .1 = .. }`, so a binder bound on `.0` accepts one.
+fun head<..R: .{ .0: i64, .. }>(t: .{ R }) -> i64 { t.0 }
+
+// A written `copy` function type over a binder's row: the callback is duplicated and called twice.
+fun apply_twice<..R: .{ .n: i64, .. }>(f: copy fun(.{ R }): i64, p: .{ R }) -> i64 where R: Copy {
+    let g := f;
+    g(p) + f(p)
+}
+
+fun main() {
+    let r := add_host(empty(), "a.com".to_string());
+    assert(r.data.host == "a.com");
+
+    let k := keep(.{ .id = 1, .name = "n".to_string() });
+    assert(k.name == "n" && k.id == 1);
+
+    assert(twice(.{ .n = 2, .flag = true }) == 4);
+
+    let b := bump(.{ .n = 1, .label = "x".to_string() });
+    assert(b.n == 2 && b.label == "x");
+
+    let rest := split(.{ .id = 1, .extra = 2, .other = 3 });
+    assert(rest.other == 3);
+
+    assert(head((5, "five".to_string())) == 5);
+
+    assert(apply_twice(|q: .{ .n: i64, .on: boolean }| { q.n }, .{ .n = 3, .on = true }) == 6);
+
+    // A local function declares its own binder; it does not see an enclosing one. A closure parameter with an
+    // anonymous tail is a fresh row at each call.
+    fun local_id<..S>(p: .{ .id: i64, S }) -> i64 { p.id }
+    let get := |q: .{ .id: i64, .. }| { q.id };
+    assert(local_id(.{ .id = 4, .x = 1 }) + get(.{ .id = 5 }) + get(.{ .id = 6, .y = true }) == 15);
+}
