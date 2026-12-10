@@ -25,14 +25,14 @@ extend Option<T> {
     // True when this is `Some`.
     pub fun is_some(&self) -> boolean {
         match (self) {
-            Option::Some { value } => true,
+            Option::Some { .. } => true,
             _ => false,
         }
     }
     // True when this is `None`.
     pub fun is_none(&self) -> boolean {
         match (self) {
-            Option::Some { value } => false,
+            Option::Some { .. } => false,
             _ => true,
         }
     }
@@ -92,14 +92,14 @@ extend Result<T, E> {
     // True when this is `Ok`.
     pub fun is_ok(&self) -> boolean {
         match (self) {
-            Result::Ok { value } => true,
+            Result::Ok { .. } => true,
             _ => false,
         }
     }
     // True when this is `Err`.
     pub fun is_err(&self) -> boolean {
         match (self) {
-            Result::Ok { value } => false,
+            Result::Ok { .. } => false,
             _ => true,
         }
     }
@@ -171,13 +171,13 @@ pub struct OsError {
 extend OsError {
     // The human-readable description of the error.
     pub fun message(&self) -> String {
-        self.message
+        self.message.clone()
     }
 }
 
 extend OsError: Display {
     fun to_string(&self) -> String {
-        self.message
+        self.message.clone()
     }
 }
 
@@ -242,8 +242,16 @@ extend f64: Copy;
 extend boolean: Copy;
 extend Char: Copy;
 
-fun __eq_array_item<T: Eq>(left: T, right: T) -> boolean {
-    left.eq(&right)
+// A copy of the element at `i` of `list`, which the caller has checked is in bounds (List::get clones it).
+fun __list_at<T>(list: &List<T>, i: i64) -> T {
+    match (list.get(i)) {
+        Option::Some { value } => value,
+        Option::None => panic("List index out of bounds"),
+    }
+}
+
+fun __eq_array_item<T: Eq>(left: &T, right: &T) -> boolean {
+    left.eq(right)
 }
 
 // ── List<T> ─────────────────────────────────────────────────────────────────
@@ -275,46 +283,58 @@ extend List<T> {
     // Apply `f` to each element, collecting the results into a new list.
     pub fun map<U>(&self, f: fun(T): U) -> List<U> {
         var out: List<U> := List::new();
-        for (x in self.as_slice()) {
-            out.push(f(x));
+        var i := 0;
+        while (i < self.len()) {
+            out.push(f(__list_at(&self, i)));
+            i += 1;
         }
         out
     }
     // Keep only the elements for which `pred` holds.
     pub fun filter(&self, pred: fun(T): boolean) -> List<T> {
         var out: List<T> := List::new();
-        for (x in self.as_slice()) {
-            if (pred(x)) {
-                out.push(x);
+        var i := 0;
+        while (i < self.len()) {
+            if (pred(__list_at(&self, i))) {
+                out.push(__list_at(&self, i));
             }
+            i += 1;
         }
         out
     }
     // Reduce the list to a single value, left to right.
     pub fun fold<A>(&self, init: A, f: fun(A, T): A) -> A {
         var acc := init;
-        for (x in self.as_slice()) {
-            acc = f(acc, x);
+        var i := 0;
+        while (i < self.len()) {
+            acc = f(acc, __list_at(&self, i));
+            i += 1;
         }
         acc
     }
     // The first element satisfying `pred`, or `None`.
     pub fun find(&self, pred: fun(T): boolean) -> Option<T> {
-        for (x in self.as_slice()) {
-            if (pred(x)) {
-                return Option::Some(value = x);
+        var i := 0;
+        while (i < self.len()) {
+            if (pred(__list_at(&self, i))) {
+                return self.get(i);
             }
+            i += 1;
         }
         Option::None
     }
     // A new list with this list's elements followed by `other`'s.
     pub fun concat(&self, other: &List<T>) -> List<T> {
         var out: List<T> := List::new();
-        for (x in self.as_slice()) {
-            out.push(x);
+        var i := 0;
+        while (i < self.len()) {
+            out.push(__list_at(&self, i));
+            i += 1;
         }
-        for (y in other.as_slice()) {
-            out.push(y);
+        var j := 0;
+        while (j < other.len()) {
+            out.push(__list_at(other, j));
+            j += 1;
         }
         out
     }
@@ -543,7 +563,7 @@ extend<T: Eq> [T]: Eq {
         }
         var i := 0;
         while (i < self.len()) {
-            if (!__eq_array_item(self[i as u64], other[i as u64])) {
+            if (!__eq_array_item(&self[i as u64], &other[i as u64])) {
                 return false;
             }
             i += 1;

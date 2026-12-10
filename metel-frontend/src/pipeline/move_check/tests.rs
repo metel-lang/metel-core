@@ -5191,6 +5191,34 @@ println(item.show());
     );
 }
 
+#[test]
+fn embedded_std_passes_its_own_move_check() {
+    // metel-core#2345: the embedded std is checked like any program, with no exemption, so it must have no
+    // violation and no generic body left unanalysed. The host modules load only when imported. The helper keeps
+    // only the program's own spans, so the whole report is taken here.
+    let mut whole = None;
+    move_report_for_source_with(
+        "import std::env::{get, vars, EnvVar};\nimport std::fs::read_to_string;\n\
+         import std::process::{args, run, ProcessOutput};\nfun main() {}\n",
+        |graph| whole = Some((collect_graph_violations(graph), check_graph(graph))),
+    );
+    let (report, result) = whole.expect("the graph was checked");
+    assert!(report.violations.is_empty(), "{:#?}", report.violations);
+    assert!(
+        report.unchecked_generic_bodies.is_empty(),
+        "{:#?}",
+        report.unchecked_generic_bodies
+    );
+    assert!(
+        report
+            .checked_abstract_generic_bodies
+            .iter()
+            .any(|span| span.filename.starts_with("<embedded std::")),
+        "std's generic bodies must be analysed"
+    );
+    assert!(result.is_ok(), "{result:?}");
+}
+
 // arch-verifies: ["arch.move-check.requirement-6"]
 #[test]
 fn incomplete_analysis_is_a_distinct_error_and_never_passes() {
@@ -5208,8 +5236,10 @@ fn incomplete_analysis_is_a_distinct_error_and_never_passes() {
         Err(MetelError::Internal {
             code: InternalErrorCode::I0011,
             message,
+            // The embedded std's generic bodies are made unanalysable too, and count like the user's
+            // (metel-core#2345).
         }) => assert!(
-            message.contains("could not analyze 1 generic body"),
+            message.contains("could not analyze") && message.contains("generic bodies"),
             "{message}"
         ),
         other => panic!("expected I0011, got {other:?}"),
