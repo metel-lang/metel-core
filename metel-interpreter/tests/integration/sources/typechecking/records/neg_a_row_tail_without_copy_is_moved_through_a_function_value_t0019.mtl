@@ -1,0 +1,8 @@
+// Without `where R: Copy` the open row is not Copy: passing it to the function value moves it.
+fun then_read<..R>(f: fun(.{ .n: i64, R }): i64, p: .{ .n: i64, R }) -> i64 {
+    f(p) + p.n
+}
+
+fun main() {
+    assert(then_read(|q: .{ .n: i64, .x: boolean }| { q.n }, .{ .n = 1, .x = true }) == 2);
+}

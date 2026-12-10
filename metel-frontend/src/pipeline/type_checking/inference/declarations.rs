@@ -1502,28 +1502,9 @@ pub(super) fn infer_fun_decl(
     // Keep declared bounds on the locally callable scheme as well as in the
     // registry.  Construction has historically consulted the latter, but the
     // definition-time forwarding check instantiates this scheme directly.
-    let scheme_bounds: HashMap<TypeVar, Vec<GenericBound>> = type_var_bounds
-        .iter()
-        .filter_map(
-            |(original, bounds)| match partial_subst.apply(&InferType::Var(*original)) {
-                InferType::Var(resolved) => Some((resolved, bounds.clone())),
-                InferType::RowView(source) if matches!(source.as_ref(), InferType::Var(_)) => {
-                    let InferType::Var(resolved) = *source else {
-                        unreachable!()
-                    };
-                    Some((
-                        resolved,
-                        bounds
-                            .iter()
-                            .filter(|b| matches!(b, GenericBound::AllFields { .. }))
-                            .cloned()
-                            .collect(),
-                    ))
-                }
-                _ => None,
-            },
-        )
-        .collect();
+    let scheme_bounds = remap_bounds_through(&type_var_bounds, |var| {
+        partial_subst.apply(&InferType::Var(var))
+    });
     let scheme_neg_bounds: HashMap<TypeVar, Vec<GenericBound>> = neg_type_var_bounds
         .iter()
         .filter_map(
@@ -1693,27 +1674,9 @@ pub(super) fn infer_fun_decl(
             }
         })
         .collect();
-    let bounds: HashMap<TypeVar, Vec<GenericBound>> = type_var_bounds
-        .iter()
-        .filter_map(
-            |(orig_tv, b)| match partial_subst.apply(&InferType::Var(*orig_tv)) {
-                InferType::Var(final_tv) => Some((final_tv, b.clone())),
-                InferType::RowView(source) if matches!(source.as_ref(), InferType::Var(_)) => {
-                    let InferType::Var(resolved) = *source else {
-                        unreachable!()
-                    };
-                    Some((
-                        resolved,
-                        b.iter()
-                            .filter(|b| matches!(b, GenericBound::AllFields { .. }))
-                            .cloned()
-                            .collect(),
-                    ))
-                }
-                _ => None,
-            },
-        )
-        .collect();
+    let bounds = remap_bounds_through(&type_var_bounds, |var| {
+        partial_subst.apply(&InferType::Var(var))
+    });
     let neg_bounds: HashMap<TypeVar, Vec<GenericBound>> = neg_type_var_bounds
         .iter()
         .filter_map(
@@ -2895,6 +2858,84 @@ pub(super) fn infer_impl_method(
         ctx.register_local_method_receiver(target_name, &method.name, &method.span, receiver);
     }
     Ok(())
+}
+
+/// Carry each declared variable's bounds to the variable it was solved to. Two
+/// declared variables can solve to one (an open-row parameter `.{ R }` and its
+/// tail `R`), so their bounds are merged, never one overwriting the other: an
+/// overwrite in hash order made `where R: Copy` vanish in some runs
+/// (metel-core#2469). A variable solved to a row view keeps only its field-wise
+/// bounds; one solved to anything else is no longer generic and is dropped.
+fn remap_bounds_through(
+    bounds: &HashMap<TypeVar, Vec<GenericBound>>,
+    resolve: impl Fn(TypeVar) -> InferType,
+) -> HashMap<TypeVar, Vec<GenericBound>> {
+    let mut originals: Vec<_> = bounds.keys().copied().collect();
+    originals.sort_unstable();
+    let mut merged: HashMap<TypeVar, Vec<GenericBound>> = HashMap::new();
+    for original in originals {
+        let declared = &bounds[&original];
+        let (resolved, kept): (TypeVar, Vec<GenericBound>) = match resolve(original) {
+            InferType::Var(resolved) => (resolved, declared.clone()),
+            InferType::RowView(source) => {
+                let InferType::Var(resolved) = *source else {
+                    continue;
+                };
+                (resolved, field_wise_beyond(declared, &[]))
+            }
+            // `.{ .n: i64, R }` solves to `R` extended by `.n`. A field-wise bound
+            // on the parameter (`where R: Copy`, kept as "every field except
+            // `.n`") is a bound on `R` once the extension's labels are taken out.
+            extension @ InferType::RowExtend { .. } => {
+                let mut labels = Vec::new();
+                let mut tail = extension;
+                let resolved = loop {
+                    match tail {
+                        InferType::Var(resolved) => break Some(resolved),
+                        InferType::RowView(source) => tail = *source,
+                        InferType::RowExtend {
+                            fields,
+                            tail: inner,
+                        } => {
+                            labels.extend(fields.into_iter().map(|(label, _)| label));
+                            tail = *inner;
+                        }
+                        // A closed row has no tail left generic.
+                        _ => break None,
+                    }
+                };
+                let Some(resolved) = resolved else { continue };
+                (resolved, field_wise_beyond(declared, &labels))
+            }
+            _ => continue,
+        };
+        merged.entry(resolved).or_default().extend(kept);
+    }
+    merged
+}
+
+/// The field-wise bounds of `declared`, with the given labels (fields a row
+/// extension supplies itself) removed from each bound's exceptions.
+fn field_wise_beyond(declared: &[GenericBound], labels: &[String]) -> Vec<GenericBound> {
+    declared
+        .iter()
+        .filter_map(|bound| match bound {
+            GenericBound::AllFields {
+                aspects,
+                except,
+                interface,
+            } => Some(GenericBound::AllFields {
+                aspects: aspects.clone(),
+                except: except
+                    .iter()
+                    .filter(|label| !labels.contains(label))
+                    .cloned()
+                    .collect(),
+                interface: *interface,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(super) fn retain_body_projections(
