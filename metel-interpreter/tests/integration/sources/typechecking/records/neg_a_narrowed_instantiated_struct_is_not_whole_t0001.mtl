@@ -1,0 +1,10 @@
+// metel-core#2470: after `w.value` moves out, `w` is `W<String>.{ .n }`, not the whole `W<String>`.
+struct W<T> { pub n: i64, pub value: T }
+
+fun whole(w: W<String>) -> i64 { w.n }
+
+fun main() {
+    let w := W(n = 2, value = "v".to_string());
+    let v := w.value;
+    assert(whole(w) == 2);
+}
