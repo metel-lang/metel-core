@@ -2626,6 +2626,22 @@ fn infer_expr_inner(
                     }
                 }
             }
+            // A parameter typed by an anchored open residual (`h: Handle.{ .name, R }`) is a type
+            // variable with a projection-tail constraint, not a `Residual`: projecting it is not
+            // implemented, and "annotation required" would send the user to a change that does
+            // nothing (metel-core#2237).
+            if let InferType::Var(tv) = peel_all_references(&base_ty)
+                && let Some((brand, _)) = ctx.projection_tail_constraint_for_type_var(tv)
+            {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0003,
+                    format!(
+                        "projecting a value typed by an open `{brand}.{{ … }}` residual is not \
+                         implemented yet (metel-core#2237)"
+                    ),
+                    span,
+                ));
+            }
             let struct_name = named_type_name(&base_ty)
                 .or_else(|| match &base_ty {
                     InferType::Residual { brand, .. } => Some(brand.clone()),

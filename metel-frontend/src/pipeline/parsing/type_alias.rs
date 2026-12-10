@@ -797,7 +797,7 @@ impl Expander<'_> {
             *te = alias.target;
             return Ok(());
         }
-        let TypeExpr::Named(name, args, _) = te else {
+        let TypeExpr::Named(name, args, use_span) = te else {
             return Ok(());
         };
         let Some(alias) = self.resolve_named(name)? else {
@@ -805,10 +805,14 @@ impl Expander<'_> {
         };
         check_arity(name, alias.params.len(), args.len(), &alias.span)?;
         let mut target = alias.target.clone();
-        if alias.home != self.current
-            && let Some(type_names) = self.local_type_names.get(&alias.home).cloned()
-        {
-            self.qualify_alias_local_types(&mut target, &alias.home, &type_names, &alias.span);
+        if alias.home != self.current {
+            if let Some(type_names) = self.local_type_names.get(&alias.home).cloned() {
+                self.qualify_alias_local_types(&mut target, &alias.home, &type_names, &alias.span);
+            }
+            // A projection the alias writes is checked where the alias is used, so an error about
+            // it (a private field, T0009) points at the use, not at the other module's alias
+            // (metel-core#2239). The arguments substituted below keep their own spans.
+            place_projections_at(&mut target, &use_span.0);
         }
         let subst = zip_params(alias.params.iter().map(String::as_str), args);
         *te = subst_params(&target, &subst);
@@ -1452,6 +1456,18 @@ fn set_projection_base(te: &mut TypeExpr, base: TypeExpr) {
 
 /// Mutable references to the directly-nested `TypeExpr` children of `te`
 /// (including a `Named`'s type arguments).
+/// Give every record projection in `te` the span `at`.
+fn place_projections_at(te: &mut TypeExpr, at: &Span) {
+    for child in children_mut(te) {
+        place_projections_at(child, at);
+    }
+    if let TypeExpr::RecordProjection { span, .. } | TypeExpr::OpenRecordProjection { span, .. } =
+        te
+    {
+        *span = at.clone();
+    }
+}
+
 fn children_mut(te: &mut TypeExpr) -> Vec<&mut TypeExpr> {
     match te {
         TypeExpr::Named(_, args, _) => args.iter_mut().collect(),
