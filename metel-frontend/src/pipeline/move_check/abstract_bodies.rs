@@ -120,18 +120,19 @@ impl Checker<'_> {
     ) -> bool {
         let body = match &fun.abstract_body {
             Some(AbstractBodyPreparation::Typed(body)) => body,
-            Some(AbstractBodyPreparation::Pending { reason }) => {
+            other => {
+                let reason = match other {
+                    Some(AbstractBodyPreparation::Pending { reason }) => reason.clone(),
+                    // Type checking reports it as T0008 before move checking runs.
+                    Some(AbstractBodyPreparation::NonExhaustiveMatch { .. }) => {
+                        "a match misses a case (T0008)".to_string()
+                    }
+                    _ => "definition has no retained abstract body".to_string(),
+                };
                 return self.record_abstract_fallback(
                     fun,
                     super::AbstractBodyFallbackStage::Preparation,
-                    reason.clone(),
-                );
-            }
-            None => {
-                return self.record_abstract_fallback(
-                    fun,
-                    super::AbstractBodyFallbackStage::Preparation,
-                    "definition has no retained abstract body".to_string(),
+                    reason,
                 );
             }
         };

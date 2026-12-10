@@ -52,6 +52,7 @@ struct BodyFreezer<'a, 'return_type> {
     variant_siblings: RefCell<HashMap<crate::identity::VariantId, Vec<crate::identity::VariantId>>>,
     registry: &'a TypeDefinitionRegistry,
     nominal_ownership: &'a RefCell<Vec<crate::data::abstract_body::AbstractNominalOwnership>>,
+    non_exhaustive: &'a RefCell<Option<Span>>,
 }
 
 // arch-implements: ["arch.move-check.requirement-4"]
@@ -68,9 +69,21 @@ pub(in crate::pipeline::type_checking) fn prepare_abstract_body(
             reason: "definition fact environment is not fully retained".to_string(),
         };
     }
-    match freeze_body(signature, scheme, declaration, facts, identity, registry) {
+    let non_exhaustive = RefCell::new(None);
+    match freeze_body(BodyInputs {
+        signature,
+        scheme,
+        declaration,
+        facts,
+        identity,
+        registry,
+        non_exhaustive: &non_exhaustive,
+    }) {
         Ok(body) => AbstractBodyPreparation::Typed(body),
-        Err(reason) => AbstractBodyPreparation::Pending { reason },
+        Err(reason) => match non_exhaustive.into_inner() {
+            Some(span) => AbstractBodyPreparation::NonExhaustiveMatch { span },
+            None => AbstractBodyPreparation::Pending { reason },
+        },
     }
 }
 
@@ -88,24 +101,11 @@ struct BodyInputs<'a> {
     facts: &'a ResolvedInferenceFacts,
     identity: FrozenIdentity<'a>,
     registry: &'a TypeDefinitionRegistry,
+    /// Where a `match` that certainly misses a case is (metel-core#2429).
+    non_exhaustive: &'a RefCell<Option<Span>>,
 }
 
-fn freeze_body(
-    signature: &AbstractSignature,
-    scheme: &TypeScheme,
-    declaration: &FunDecl,
-    facts: &ResolvedInferenceFacts,
-    identity: FrozenIdentity<'_>,
-    registry: &TypeDefinitionRegistry,
-) -> Result<AbstractBody, String> {
-    let inputs = BodyInputs {
-        signature,
-        scheme,
-        declaration,
-        facts,
-        identity,
-        registry,
-    };
+fn freeze_body(inputs: BodyInputs<'_>) -> Result<AbstractBody, String> {
     let mut widened = HashMap::new();
     for _ in 0..REASSIGNMENT_ATTEMPTS {
         let (body, observed) = freeze_body_with(inputs, &widened)?;
@@ -134,6 +134,7 @@ fn freeze_body_with(
         facts,
         identity,
         registry,
+        non_exhaustive,
     } = inputs;
     let source_order: Vec<_> = declaration
         .generics
@@ -182,6 +183,7 @@ fn freeze_body_with(
         variant_siblings: RefCell::new(HashMap::new()),
         registry,
         nominal_ownership: &nominal_ownership,
+        non_exhaustive,
     };
     if parameters.len() != declaration.params.len() {
         return Err("definition parameter count disagrees with its abstract signature".to_string());
@@ -1402,6 +1404,73 @@ impl BodyFreezer<'_, '_> {
         self.arms_cover(&specialized(&|_| false))
     }
 
+    /// Whether a match the coverage check could not show exhaustive certainly misses a case, so it is
+    /// `T0008` at the definition, as it is in a body without type parameters (metel-core#2429). Only the
+    /// plain shapes are decided: every arm a variant pattern of one enum, with a missing variant that has no
+    /// fields (one with fields may be uninhabited for some type argument), or every arm a `true` or `false`.
+    fn note_certain_miss(
+        &self,
+        scrutinee: &crate::data::abstract_body::AbstractExpr,
+        matched: &crate::data::ast::MatchExpr,
+        covered: &std::collections::HashSet<crate::identity::VariantId>,
+        covers_both_booleans: bool,
+    ) {
+        if self.certainly_misses_a_case(&scrutinee.ty, &matched.arms, covered, covers_both_booleans)
+        {
+            self.non_exhaustive.replace(Some(matched.span.clone()));
+        }
+    }
+
+    fn certainly_misses_a_case(
+        &self,
+        scrutinee: &AbstractType,
+        arms: &[crate::data::ast::MatchArm],
+        covered: &std::collections::HashSet<crate::identity::VariantId>,
+        covers_both_booleans: bool,
+    ) -> bool {
+        use super::super::super::type_engine::DefinitionMatchPatternKind;
+        let kinds: Option<Vec<_>> = arms
+            .iter()
+            .map(|arm| {
+                self.facts
+                    .definition_match_pattern(&arm.span)
+                    .map(|fact| &fact.kind)
+            })
+            .collect();
+        let Some(kinds) = kinds else {
+            return false;
+        };
+        let scrutinee = match scrutinee {
+            AbstractType::Reference(inner) | AbstractType::MutReference(inner) => inner.as_ref(),
+            other => other,
+        };
+        if *scrutinee == AbstractType::Concrete(crate::data::types::Type::Boolean) {
+            return kinds.iter().all(|kind| {
+                matches!(
+                    kind,
+                    DefinitionMatchPatternKind::Literal(crate::data::ast::Literal::Boolean(_))
+                )
+            }) && !covers_both_booleans;
+        }
+        let AbstractType::Named { identity, .. } = scrutinee else {
+            return false;
+        };
+        if !kinds
+            .iter()
+            .all(|kind| matches!(kind, DefinitionMatchPatternKind::Variant(_)))
+        {
+            return false;
+        }
+        identity
+            .get()
+            .and_then(|id| self.registry.enum_info_by_id(id))
+            .is_some_and(|info| {
+                info.variants.iter().any(|variant| {
+                    variant.fields.is_empty() && variant.id.is_some_and(|id| !covered.contains(&id))
+                })
+            })
+    }
+
     fn match_expression(
         &self,
         matched: &crate::data::ast::MatchExpr,
@@ -1499,6 +1568,7 @@ impl BodyFreezer<'_, '_> {
                 && required_variants.iter().all(|id| variants.contains(id)))
             || self.arms_cover(&rows);
         if !exhaustive {
+            self.note_certain_miss(&scrutinee, matched, &variants, covers_true && covers_false);
             return Err("match exhaustiveness facts are not yet sufficient".to_string());
         }
         Ok(AbstractExprKind::Match {
@@ -2502,6 +2572,7 @@ impl BodyFreezer<'_, '_> {
             variant_siblings: RefCell::new(HashMap::new()),
             registry: self.registry,
             nominal_ownership: self.nominal_ownership,
+            non_exhaustive: self.non_exhaustive,
         };
         let mut body = nested.block(body)?;
         nested.check_branch_type(&mut body, result)?;

@@ -1,0 +1,38 @@
+// metel-core#2429: a generic body whose match covers every case, by variants, by a wildcard or by both
+// booleans, is accepted.
+enum Mode { On, Off }
+
+fun by_variants<T>(m: Mode, unused: T) -> i64 {
+    match (m) {
+        Mode::On => 1,
+        Mode::Off => 0,
+    }
+}
+
+fun by_wildcard<T>(m: Mode, unused: T) -> i64 {
+    match (m) {
+        Mode::On => 1,
+        _ => 0,
+    }
+}
+
+fun by_option<T>(o: Option<T>) -> i64 {
+    match (o) {
+        Some { value } => 1,
+        None => 0,
+    }
+}
+
+fun by_boolean<T>(b: boolean, unused: T) -> i64 {
+    match (b) {
+        true => 1,
+        false => 0,
+    }
+}
+
+fun main() {
+    assert(by_variants(Mode::Off, 0) == 0);
+    assert(by_wildcard(Mode::On, 0) == 1);
+    assert(by_option(Option::Some(value = 3)) == 1);
+    assert(by_boolean(false, 0) == 0);
+}

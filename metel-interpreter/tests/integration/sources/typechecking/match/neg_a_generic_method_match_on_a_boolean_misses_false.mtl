@@ -1,0 +1,12 @@
+// metel-core#2429: a method of a generic type, matching a boolean, is checked at its definition too.
+struct W<T> { v: T }
+
+extend<T> W<T> {
+    fun g(&self, b: boolean) -> i64 {
+        match (b) {
+            true => 1,
+        }
+    }
+}
+
+fun main() { }
