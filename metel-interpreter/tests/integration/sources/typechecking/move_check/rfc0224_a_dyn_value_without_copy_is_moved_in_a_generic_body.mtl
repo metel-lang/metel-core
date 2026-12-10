@@ -1,0 +1,10 @@
+// RFC-0224 (metel-core#2370): an aspect object is never `Copy` (RFC-0008), so a `dyn Marker` in a generic body
+// is moved, and reusing it is T0019.
+aspect Marker;
+
+fun reuse<T>(value: dyn Marker, other: T) {
+    let first := value;
+    let again := value; // ERROR[T0019]
+}
+
+fun main() {}

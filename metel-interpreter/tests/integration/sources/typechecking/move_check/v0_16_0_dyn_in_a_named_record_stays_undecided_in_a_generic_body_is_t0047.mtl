@@ -1,8 +1,0 @@
-// v0.16.0 integration: undecided ownership x a record pattern over a struct in a generic body.
-aspect Marker;
-struct Holder { pub d: dyn Marker, pub n: i64 }
-fun reuse<T>(h: Holder, other: T) { // ERROR[T0047]
-    let .{ .n, .d: _ } := h;
-    let again := h;
-}
-fun main() {}

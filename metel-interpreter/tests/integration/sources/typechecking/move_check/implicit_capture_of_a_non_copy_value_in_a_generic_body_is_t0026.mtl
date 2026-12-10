@@ -1,0 +1,7 @@
+// A closure without a capture list may capture only a `Copy` value. In a generic body the move check decides that a
+// `String` is not, and reports T0026 as a non-generic body does, rather than failing to analyse the body.
+fun reuse<T>(d: String, other: T) {
+    let f := || { let x := d; }; // ERROR[T0026]
+}
+
+fun main() {}
