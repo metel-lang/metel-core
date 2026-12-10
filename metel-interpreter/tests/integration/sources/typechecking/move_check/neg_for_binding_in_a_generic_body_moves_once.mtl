@@ -1,0 +1,15 @@
+// An owned loop binding in a generic body moves like any other value of type `T`.
+fun twice<T>(items: List<T>) -> List<T> {
+    var out: List<T> := List::new();
+    for (item in items) {
+        out.push(item);
+        out.push(item);
+    }
+    out
+}
+
+fun main() {
+    var names: List<String> := List::new();
+    names.push("a");
+    assert(twice(names).len() == 2);
+}

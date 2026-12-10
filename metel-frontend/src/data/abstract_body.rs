@@ -266,8 +266,10 @@ pub enum AbstractStatement {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbstractIterationMode {
+    /// A `[T]` loop binding: an element of a borrowed view.
     BorrowedArrayElement,
-    OwnedArrayElement,
+    /// Any other iterable: the binding owns the element `Iterable::next` yields.
+    OwnedElement,
 }
 
 #[derive(Debug, Clone)]

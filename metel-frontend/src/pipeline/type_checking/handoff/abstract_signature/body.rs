@@ -450,17 +450,6 @@ impl BodyFreezer<'_, '_> {
     fn for_in(&self, loop_stmt: &crate::data::ast::ForInStmt) -> Result<AbstractStatement, String> {
         let iterable = self.expression(&loop_stmt.iterable)?;
         let (iterable_type, _) = peel_references(&iterable.ty);
-        let (element, mode) = match iterable_type {
-            AbstractType::Array(element) => (
-                element.as_ref(),
-                crate::data::abstract_body::AbstractIterationMode::BorrowedArrayElement,
-            ),
-            AbstractType::SizedArray(element, _) => (
-                element.as_ref(),
-                crate::data::abstract_body::AbstractIterationMode::OwnedArrayElement,
-            ),
-            _ => return Err("abstract iteration dispatch facts are not yet retained".to_string()),
-        };
         let recorded = self
             .facts
             .definition_binding_type(&loop_stmt.span)
@@ -469,7 +458,24 @@ impl BodyFreezer<'_, '_> {
             .types
             .freeze(recorded)
             .map_err(|error| error.to_string())?;
-        if &recorded != element {
+        // As in a non-generic body: a `[T]` binding is an element of a borrowed view; every other
+        // iterable, `[T; N]`, `List<T>`, `Range` or a user `Iterable<T>`, binds the owned element its
+        // `next` yields, and the loop does not consume the iterable.
+        let (element, mode) = match iterable_type {
+            AbstractType::Array(element) => (
+                Some(element.as_ref()),
+                crate::data::abstract_body::AbstractIterationMode::BorrowedArrayElement,
+            ),
+            AbstractType::SizedArray(element, _) => (
+                Some(element.as_ref()),
+                crate::data::abstract_body::AbstractIterationMode::OwnedElement,
+            ),
+            _ => (
+                None,
+                crate::data::abstract_body::AbstractIterationMode::OwnedElement,
+            ),
+        };
+        if element.is_some_and(|element| &recorded != element) {
             return Err("iteration binding disagrees with its retained element type".to_string());
         }
         let binding = self.binding(&loop_stmt.binding, &loop_stmt.span, recorded)?;
