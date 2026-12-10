@@ -219,6 +219,13 @@ impl MoveCheckReport {
 pub fn collect_graph_violations(graph: &TypedModuleGraph) -> MoveCheckReport {
     let mut checker = Checker::new(&graph.type_registry);
     for module in &graph.modules {
+        for decl in &module.decls {
+            if let TypedDecl::Fun(fun) = decl {
+                checker.note_function_item(fun);
+            }
+        }
+    }
+    for module in &graph.modules {
         checker.check_module(module);
     }
     checker.report
@@ -326,6 +333,10 @@ use crate::ownership::flow_state::{FlowState, MoveCause, MoveRecord};
 struct Checker<'a> {
     registry: &'a TypeDefinitionRegistry,
     report: MoveCheckReport,
+    /// The identities of every named function: top-level ones from every module up front, nested ones as
+    /// their declaration is walked. Reading one makes a new function value and moves nothing, whatever
+    /// slot the value flows to (RFC-0232 rule 4, metel-core#2365).
+    function_items: std::collections::HashSet<crate::identity::BindingId>,
     /// One frame per enclosing loop body currently being walked, innermost last.
     loop_frames: Vec<LoopFrame>,
 }
@@ -366,7 +377,19 @@ impl<'a> Checker<'a> {
         Self {
             registry,
             report: MoveCheckReport::default(),
+            function_items: std::collections::HashSet::new(),
             loop_frames: Vec::new(),
+        }
+    }
+
+    fn note_function_item(&mut self, fun: &crate::data::typed_ast::TypedFunDecl) {
+        if let Some(id) = fun.def_id {
+            self.function_items
+                .insert(crate::identity::BindingId::Global(id));
+        }
+        if let Some(id) = fun.local_id {
+            self.function_items
+                .insert(crate::identity::BindingId::Local(id));
         }
     }
 
@@ -403,6 +426,7 @@ impl<'a> Checker<'a> {
                 state.bind_typed(&mut_decl.name, mut_decl.value.ty());
             }
             TypedDecl::Fun(fun) => {
+                self.note_function_item(fun);
                 state.bind(&fun.name);
                 match &fun.body {
                     FunBody::Typed(body) => {
@@ -1262,6 +1286,11 @@ impl<'a> Checker<'a> {
         state: &mut FlowState,
         cause: MoveCause,
     ) {
+        if let TypedExpr::Ident(_, Some(binding), _, _) = expr
+            && self.function_items.contains(binding)
+        {
+            return;
+        }
         if let Some(place) = place_from_expr(expr) {
             let root_ty = state
                 .binding_type(place.root())
