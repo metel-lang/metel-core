@@ -957,7 +957,29 @@ fn infer_expr_inner(
             && keyword_callee_is_defined(callee, ctx) =>
         {
             // RFC-0223: bind the keywords against the callee's declared names, then type the call as
-            // the ordinary positional call it is equivalent to.
+            // the ordinary positional call it is equivalent to. A type path to a method is rejected
+            // first: binding would treat its receiver as the first value parameter (metel-core#2356).
+            if let Expr::Path(segments, _, path_span) = callee.as_ref()
+                && let [type_name, member_name] = segments.as_slice()
+            {
+                let receiver = match ctx
+                    .registry()
+                    .qualified_path(ctx.current_module_path(), path_span)
+                {
+                    Some(qualified) => ctx
+                        .registry()
+                        .method_receiver_kind_by_id(qualified.type_id, member_name),
+                    None => ctx.get_method_receiver_kind(type_name, member_name),
+                };
+                if let Some(receiver) = receiver {
+                    return Err(method_through_type_path(
+                        type_name,
+                        member_name,
+                        receiver,
+                        path_span,
+                    ));
+                }
+            }
             let positional = keyword_call_positional(callee, args, span, ctx)?;
             infer_expr(
                 &Expr::Call {
@@ -2838,6 +2860,14 @@ fn infer_expr_inner(
                     );
                 }
                 if let Some(fun_ty) = ctx.get_method_type(type_name, member_name).cloned() {
+                    if let Some(receiver) = ctx.get_method_receiver_kind(type_name, member_name) {
+                        return Err(method_through_type_path(
+                            type_name,
+                            member_name,
+                            receiver,
+                            span,
+                        ));
+                    }
                     ctx.record_definition_static_path(span, type_name, member_name);
                     return Ok(fun_ty);
                 }
@@ -3745,6 +3775,30 @@ fn inferred_construction(
     }
 }
 
+/// `Type::method` where `method` takes a receiver: a type path names only an associated function
+/// (spec.functions.associated-functions.legality-1), so the method is called on a value
+/// (metel-core#2356).
+fn method_through_type_path(
+    type_name: &str,
+    member_name: &str,
+    receiver: &crate::data::ast::ReceiverKind,
+    span: &crate::data::ast::Span,
+) -> MetelError {
+    let borrow = match receiver {
+        crate::data::ast::ReceiverKind::Value => "",
+        crate::data::ast::ReceiverKind::Ref => "&",
+        crate::data::ast::ReceiverKind::RefMut => "&var ",
+    };
+    MetelError::type_error(
+        TypeErrorCode::T0003,
+        format!(
+            "`{type_name}::{member_name}` is a method: it takes `{borrow}self`, and a type path names \
+             only an associated function; call it on a value, as in `value.{member_name}(..)`"
+        ),
+        span,
+    )
+}
+
 fn infer_qualified_type_member(
     qualified: &crate::pipeline::name_resolution::name_resolver::QualifiedPath,
     type_name: &str,
@@ -3753,6 +3807,17 @@ fn infer_qualified_type_member(
     ctx: &mut InferContext,
 ) -> Result<InferType, MetelError> {
     let owner = qualified.type_id;
+    if let Some(receiver) = ctx
+        .registry()
+        .method_receiver_kind_by_id(owner, member_name)
+    {
+        return Err(method_through_type_path(
+            type_name,
+            member_name,
+            receiver,
+            span,
+        ));
+    }
     if let Some(fun_ty) = ctx
         .registry()
         .method_type_by_id(owner, member_name)
