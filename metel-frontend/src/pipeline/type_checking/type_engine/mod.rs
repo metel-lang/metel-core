@@ -10898,6 +10898,25 @@ impl InferContext {
         &self.definition_callable_calls
     }
 
+    /// What literal, if any, the still-unsolved `var` stands for under `solved`: `Some(true)` for an
+    /// integer literal, `Some(false)` for a float literal, `None` for any other variable.
+    #[must_use]
+    pub(crate) fn unsolved_literal_kind(
+        &self,
+        solved: &Substitution,
+        var: TypeVar,
+    ) -> Option<bool> {
+        let reaches =
+            |literal: &TypeVar| solved.apply(&InferType::Var(*literal)) == InferType::Var(var);
+        if self.integer_literal_vars.iter().any(reaches) {
+            Some(true)
+        } else if self.float_literal_vars.iter().any(reaches) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn record_definition_static_path(&mut self, span: &Span, owner: &str, member: &str) {
         // A block-local type in scope shadows a module-level one of the same name.
         if let Some(owner) = self.registry.scoped_local_type_id(owner).or_else(|| {

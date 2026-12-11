@@ -1003,6 +1003,11 @@ fn infer_expr_inner(
             span,
             ..
         } => {
+            if let Some(ty) =
+                infer_path_call_by_arguments(callee, args, span, ctx, fun_generalizations)?
+            {
+                return Ok(ty);
+            }
             // RFC-0196: remember the arguments of a call to a monomorphic `let`-bound closure, so a
             // mismatch there reads "`id` has one type" instead of a bare `cannot unify`.
             if let Expr::Ident(name, _) = callee.as_ref()
@@ -2847,6 +2852,20 @@ fn infer_expr_inner(
             }
             // For 2-segment paths, first try TypeName::member (static methods, enum variants).
             if let [type_name, member_name] = segments.as_slice() {
+                // RFC-0228: two impls of one aspect, for different arguments, both supply
+                // `member`; a path through the type cannot say which (an inherent function of
+                // that name would come first).
+                // As a value, nothing says which; a call picks by its arguments
+                // (`infer_path_call_by_arguments`).
+                let competing = path_call_candidates(type_name, member_name, span, ctx);
+                if !competing.is_empty() {
+                    return Err(ambiguous_aspect_method(
+                        type_name,
+                        member_name,
+                        &competing,
+                        span,
+                    ));
+                }
                 // `module::Type::member` written in full: the type is the one the module prefix
                 // names, whether or not it is in scope here (metel-core#1683).
                 if let Some(qualified) = ctx
@@ -4260,29 +4279,167 @@ fn keyword_callee_is_defined(callee: &Expr, ctx: &mut InferContext) -> bool {
 
 /// The error for a method call that more than one impl of one aspect, for different type arguments, could
 /// answer (metel-core#1987).
+/// The distinct implementations of one aspect, for different type arguments, that each supply the
+/// function `X::member` names; empty when there are not two of them or an inherent `member` comes
+/// first (RFC-0228).
+fn path_call_candidates(
+    type_name: &str,
+    member: &str,
+    span: &crate::data::ast::Span,
+    ctx: &InferContext,
+) -> Vec<crate::pipeline::type_checking::type_engine::AspectMethodVariant> {
+    let owner = ctx
+        .registry()
+        .qualified_path(ctx.current_module_path(), span)
+        .map(|path| path.type_id)
+        .or_else(|| {
+            ctx.registry()
+                .resolve_type_id(ctx.current_module_path(), type_name)
+        });
+    let Some(owner) = owner else {
+        return Vec::new();
+    };
+    if ctx.registry().has_inherent_method(owner, member) {
+        return Vec::new();
+    }
+    let mut distinct: Vec<crate::pipeline::type_checking::type_engine::AspectMethodVariant> =
+        Vec::new();
+    for variant in ctx.registry().competing_aspect_methods(owner, member) {
+        if !distinct
+            .iter()
+            .any(|seen| seen.aspect == variant.aspect && seen.arguments == variant.arguments)
+        {
+            distinct.push(variant.clone());
+        }
+    }
+    distinct
+}
+
+/// RFC-0228: `X::f(..)`, where `X` implements one aspect for several argument lists and each
+/// supplies `f`, calls the implementation whose parameters the arguments fit. Several that fit (an
+/// integer literal where two take integers) is `T0013`; none is `T0001`. `None` when the callee is
+/// not such a path.
+fn infer_path_call_by_arguments(
+    callee: &Expr,
+    args: &[Expr],
+    span: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+    fun_generalizations: &mut Vec<FunGeneralization>,
+) -> Result<Option<InferType>, MetelError> {
+    let Expr::Path(segments, _, path_span) = callee else {
+        return Ok(None);
+    };
+    let [type_name, member] = segments.as_slice() else {
+        return Ok(None);
+    };
+    let candidates = path_call_candidates(type_name, member, path_span, ctx);
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let argument_types: Vec<InferType> = args
+        .iter()
+        .map(|arg| infer_expr(arg, ctx, fun_generalizations))
+        .collect::<Result<_, _>>()?;
+    let solved = ctx.solve()?;
+    let resolved: Vec<InferType> = argument_types.iter().map(|ty| solved.apply(ty)).collect();
+    let fitting: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| {
+            let crate::data::types::Type::Fun(params, ..) = &candidate.ty else {
+                return false;
+            };
+            params.len() == resolved.len()
+                && params
+                    .iter()
+                    .zip(&resolved)
+                    .all(|(param, argument)| argument_fits(argument, param, &solved, ctx))
+        })
+        .cloned()
+        .collect();
+    match fitting.as_slice() {
+        [chosen] => {
+            let InferType::Fun(params, ret, ..) =
+                crate::pipeline::type_checking::type_engine::type_to_infer(&chosen.ty)
+            else {
+                return Err(MetelError::internal(format!(
+                    "`{type_name}::{member}` is not a function"
+                )));
+            };
+            for (argument, param) in argument_types.into_iter().zip(params) {
+                ctx.add_expected_constraint(argument, param, span.clone());
+            }
+            ctx.record_definition_static_path(path_span, type_name, member);
+            Ok(Some(*ret))
+        }
+        [] => {
+            let shown: Vec<String> = resolved.iter().map(ToString::to_string).collect();
+            Err(MetelError::type_error(
+                TypeErrorCode::T0001,
+                format!(
+                    "no implementation of `{member}` for `{type_name}` takes ({}); it has {}",
+                    shown.join(", "),
+                    implementations_listed(&candidates)
+                ),
+                span,
+            ))
+        }
+        _ => Err(ambiguous_aspect_method(
+            type_name, member, &fitting, path_span,
+        )),
+    }
+}
+
+/// Whether an argument of the (partly solved) type `argument` can be passed for `param`: an
+/// unsolved literal fits a parameter of its own kind of number, any other unsolved type anything.
+fn argument_fits(
+    argument: &InferType,
+    param: &crate::data::types::Type,
+    solved: &crate::pipeline::type_checking::type_engine::Substitution,
+    ctx: &InferContext,
+) -> bool {
+    if let InferType::Var(var) = argument {
+        return match ctx.unsolved_literal_kind(solved, *var) {
+            Some(true) => param.is_integer(),
+            Some(false) => param.is_float(),
+            None => true,
+        };
+    }
+    crate::pipeline::type_checking::type_engine::unify(
+        argument,
+        &crate::pipeline::type_checking::type_engine::type_to_infer(param),
+    )
+    .is_ok()
+}
+
+fn implementations_listed(
+    candidates: &[crate::pipeline::type_checking::type_engine::AspectMethodVariant],
+) -> String {
+    let mut impls: Vec<String> = Vec::new();
+    for candidate in candidates {
+        let arguments: Vec<String> = candidate
+            .arguments
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let shown = format!("`{}<{}>`", candidate.aspect, arguments.join(", "));
+        if !impls.contains(&shown) {
+            impls.push(shown);
+        }
+    }
+    impls.join(" and ")
+}
+
 pub(crate) fn ambiguous_aspect_method(
     type_name: &str,
     method: &str,
     candidates: &[crate::pipeline::type_checking::type_engine::AspectMethodVariant],
     span: &crate::data::ast::Span,
 ) -> MetelError {
-    let mut impls: Vec<String> = candidates
-        .iter()
-        .map(|candidate| {
-            let arguments: Vec<String> = candidate
-                .arguments
-                .iter()
-                .map(ToString::to_string)
-                .collect();
-            format!("`{}<{}>`", candidate.aspect, arguments.join(", "))
-        })
-        .collect();
-    impls.dedup();
     MetelError::type_error(
         TypeErrorCode::T0013,
         format!(
             "ambiguous method call: `{type_name}` implements {} and each provides `{method}`; call it through a bound that names the type arguments",
-            impls.join(" and ")
+            implementations_listed(candidates)
         ),
         span,
     )
