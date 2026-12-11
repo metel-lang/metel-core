@@ -542,10 +542,20 @@ impl Cx<'_> {
                         return Err(MetelError::type_error(
                             TypeErrorCode::T0012,
                             if wants_row {
+                                // row-binders legality-5: a type where a row is expected is
+                                // an error suggesting the row of that type, `..T`.
+                                let suggestion = match a {
+                                    TypeExpr::Named(written, written_args, _)
+                                        if written_args.is_empty() =>
+                                    {
+                                        format!("; to use the public fields of `{written}`, write `..{written}`")
+                                    }
+                                    _ => String::new(),
+                                };
                                 format!(
                                     "{param} of `{name}` is `row`-kinded; its argument must be \
                                      a record type, a row variable (`..R`) or a literal row \
-                                     (`..{{ x: T, .. }}`)"
+                                     (`..{{ x: T, .. }}`){suggestion}"
                                 )
                             } else {
                                 format!(
@@ -781,7 +791,17 @@ impl Cx<'_> {
             // RFC-0121 item 2: `Session<..R>` -- a row variable as a generic
             // argument. It must name a declared `row`-kinded generic; once
             // bound, a row argument is an ordinary closed record type.
-            TypeExpr::RowArg(tail) => Self::row_var_use(tail, generics, span),
+            TypeExpr::RowArg(tail) => {
+                // RFC-0254 (row-extraction legality-1): `..Point` names a type, not a row
+                // parameter, and is the row of that type's public fields.
+                if let Some(name) = tail.var.as_deref()
+                    && !generics.contains(name)
+                    && self.is_type_name(name, generics, self_allowed, local_types)
+                {
+                    return Ok(());
+                }
+                Self::row_var_use(tail, generics, span)
+            }
         }
     }
 
