@@ -2755,6 +2755,15 @@ fn join_function_arguments(params: &[InferType], arg_types: &[&Type]) -> Substit
     subst
 }
 
+/// A scheme's renaming as a substitution, for types written in the scheme's own variables.
+fn renaming_substitution(renaming: &HashMap<TypeVar, TypeVar>) -> Substitution {
+    let mut substitution = Substitution::new();
+    for (from, to) in renaming {
+        substitution.bind(*from, InferType::Var(*to));
+    }
+    substitution
+}
+
 pub(super) fn instantiate_scheme_for_call(
     scheme: &TypeScheme,
     arg_types: &[&Type],
@@ -2809,13 +2818,18 @@ pub(super) fn instantiate_scheme_for_call(
         let (base_pos, aspect, assoc, placeholder_tv) = proj;
         let base_orig = scheme.quantified_vars[*base_pos];
         let fresh_base = renaming.get(&base_orig).copied().unwrap_or(base_orig);
+        let renamed = renaming_substitution(&renaming);
+        let arguments = type_engine::projection_bound_arguments(scheme, *base_pos, aspect, |ty| {
+            subst.apply(&renamed.apply(ty))
+        });
         if let InferType::Named(base_name, _, base_identity) =
             subst.apply(&InferType::Var(fresh_base))
-            && let Some(concrete_ty) = registry.impl_assoc_type_for(
+            && let Some(concrete_ty) = registry.impl_assoc_type_through(
                 current_module,
                 &base_name,
                 &base_identity,
                 aspect,
+                arguments.as_deref(),
                 assoc,
             )
             && let Some(fresh_placeholder) = renaming.get(placeholder_tv)
@@ -2988,13 +3002,17 @@ pub(super) fn instantiate_scheme_with_turbofish(
     // RFC-0082 backfill: bind projection placeholder vars to their concrete associated types.
     for proj in scheme.assoc_projections.iter().flatten() {
         let (base_pos, aspect, assoc, placeholder_tv) = proj;
+        let arguments = type_engine::projection_bound_arguments(scheme, *base_pos, aspect, |ty| {
+            subst.apply(ty)
+        });
         if let Some(Type::Named(base_name, _, base_identity)) =
             var_to_concrete.get(&scheme.quantified_vars[*base_pos])
-            && let Some(concrete_ty) = registry.impl_assoc_type_for(
+            && let Some(concrete_ty) = registry.impl_assoc_type_through(
                 current_module,
                 base_name,
                 base_identity,
                 aspect,
+                arguments.as_deref(),
                 assoc,
             )
         {
@@ -3060,13 +3078,18 @@ pub(super) fn instantiate_scheme_with_expected_ret(
         let (base_pos, aspect, assoc, placeholder_tv) = proj;
         let base_orig = scheme.quantified_vars[*base_pos];
         let fresh_base = renaming.get(&base_orig).copied().unwrap_or(base_orig);
+        let renamed = renaming_substitution(&renaming);
+        let arguments = type_engine::projection_bound_arguments(scheme, *base_pos, aspect, |ty| {
+            subst.apply(&renamed.apply(ty))
+        });
         if let InferType::Named(base_name, _, base_identity) =
             subst.apply(&InferType::Var(fresh_base))
-            && let Some(concrete_ty) = registry.impl_assoc_type_for(
+            && let Some(concrete_ty) = registry.impl_assoc_type_through(
                 current_module,
                 &base_name,
                 &base_identity,
                 aspect,
+                arguments.as_deref(),
                 assoc,
             )
             && let Some(fresh_placeholder) = renaming.get(placeholder_tv)
