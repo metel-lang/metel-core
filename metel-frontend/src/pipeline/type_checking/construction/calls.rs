@@ -126,6 +126,10 @@ pub(super) fn construction_of(
             member,
             path_span,
         } => {
+            // RFC-0282: `T::f` through a type parameter calls a function; it constructs nothing.
+            if ctx.generic_param_names.contains_key(type_name) {
+                return None;
+            }
             let qualified = ctx.qualified_type_id(path_span);
             let owner = qualified.or_else(|| ctx.written_type_id(type_name));
             let static_member = owner.is_some_and(|id| {
@@ -245,6 +249,28 @@ pub(super) fn construct_call(
             expected_ty,
             ctx,
         );
+    }
+    // RFC-0282: `T::f` or a default body's `Self::f` whose implementation is generic has a scheme,
+    // not a signature: the call instantiates it as the written path to the implementing type
+    // would, and the callee still names the aspect's implementation.
+    if let Expr::Path(segments, segment_spans, path_span) = callee
+        && let Some(function) =
+            super::expressions::resolve_aspect_function(segments, path_span, ctx)?
+        && function.declared.is_none()
+    {
+        let plain = Expr::Path(
+            vec![function.owner_name, function.member],
+            segment_spans.clone(),
+            path_span.clone(),
+        );
+        let mut call =
+            construct_call(&plain, type_args, args, span, expected_ty, ctx, input_first)?;
+        if let TypedExpr::Call { callee, .. } = &mut call
+            && let TypedExpr::Path { aspect, .. } = callee.as_mut()
+        {
+            *aspect = function.aspect;
+        }
+        return Ok(call);
     }
     // RFC-0161 (metel-core#2136): a local whose type implements the callable aspects is called through
     // the strongest one it implements. Any other callee is checked once it is constructed, below.
@@ -519,6 +545,7 @@ pub(super) fn construct_call(
                 segments: segments.clone(),
                 type_id,
                 variant_id: None,
+                aspect: None,
                 ty: concrete.clone(),
                 span: path_span.clone(),
             };

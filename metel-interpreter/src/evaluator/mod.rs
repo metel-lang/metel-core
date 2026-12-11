@@ -977,6 +977,38 @@ impl RuntimeRegistry {
         self.get_type_value_by_id(self.type_id_for_name(type_name)?, name)
     }
 
+    /// RFC-0282: the function without a receiver named `name` that the type's implementation of
+    /// `aspect_id` supplies, for `T::f` and a default body's `Self::f`; an inherent function of the
+    /// same name is not a candidate.
+    #[must_use]
+    pub fn get_aspect_value_by_id(
+        &self,
+        type_id: SymbolId,
+        aspect: &crate::data::typed_ast::AspectSelection,
+        name: &str,
+    ) -> Option<Value> {
+        let supplying: Vec<(&RuntimeAspectImpl, &RuntimeMethod)> = self
+            .types
+            .get(&type_id)?
+            .aspect_impls
+            .iter()
+            .filter(|aspect_impl| aspect_impl.aspect_id == Some(aspect.aspect_id))
+            .filter_map(|aspect_impl| {
+                let method = aspect_impl.methods.get(name)?;
+                method.receiver.is_none().then_some((aspect_impl, method))
+            })
+            .collect();
+        // The implementation for these aspect arguments; with none known, the only one there is.
+        let chosen = supplying
+            .iter()
+            .rev()
+            .find(|(aspect_impl, _)| aspect_impl.type_args == aspect.arguments)
+            .or_else(|| {
+                (aspect.arguments.is_empty() && supplying.len() == 1).then(|| &supplying[0])
+            })?;
+        Some(Value::Callable(chosen.1.body.clone()))
+    }
+
     /// Identity-first counterpart of `get_type_value` (metel-core#1093): the
     /// caller already has the owning type's `SymbolId` (from a `TypedExpr::
     /// Path`'s `type_id`), so this skips the name→`SymbolId` lookup
@@ -4081,6 +4113,7 @@ fn static_method_callee_fast_path(callee: &TypedExpr, runtime: &RuntimeRegistry)
     let TypedExpr::Path {
         segments,
         type_id: Some(id),
+        aspect,
         ..
     } = callee
     else {
@@ -4089,7 +4122,11 @@ fn static_method_callee_fast_path(callee: &TypedExpr, runtime: &RuntimeRegistry)
     if segments.len() < 2 {
         return None;
     }
-    runtime.get_type_value_by_id(*id, segments.last().map_or("", String::as_str))
+    let member = segments.last().map_or("", String::as_str);
+    match aspect {
+        Some(aspect) => runtime.get_aspect_value_by_id(*id, aspect, member),
+        None => runtime.get_type_value_by_id(*id, member),
+    }
 }
 
 #[inline(never)]
@@ -4345,6 +4382,7 @@ pub fn eval_expr(
             segments,
             type_id,
             variant_id,
+            aspect,
             ..
         } => {
             // Unit enum variant: `Colour::Red` → Value::Enum { name: "Colour", variant: "Red", fields: {} }
@@ -4363,10 +4401,20 @@ pub fn eval_expr(
                 // its carried SymbolId, skipping the name string lookup, before
                 // falling back to the name-based path unchanged. No name-map
                 // fallback remains (metel-core#1054).
+                let member = segments.last().map_or("", String::as_str);
+                if let (Some(id), Some(aspect)) = (type_id, aspect) {
+                    return runtime
+                        .get_aspect_value_by_id(*id, aspect, member)
+                        .map(Signal::Value)
+                        .ok_or_else(|| {
+                            MetelError::internal(format!(
+                                "no aspect implementation supplies `{}`",
+                                segments.join("::")
+                            ))
+                        });
+                }
                 if let Some(val) = type_id
-                    .and_then(|id| {
-                        runtime.get_type_value_by_id(id, segments.last().map_or("", String::as_str))
-                    })
+                    .and_then(|id| runtime.get_type_value_by_id(id, member))
                     .or_else(|| runtime.resolve_path_value(segments))
                 {
                     return Ok(Signal::Value(val));

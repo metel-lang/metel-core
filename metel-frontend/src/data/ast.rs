@@ -732,6 +732,27 @@ pub const DEFAULTS_COMPANION_SUFFIX: &str = "..defaults";
 /// ([`with_impl_type`]).
 pub const IMPL_TYPE_SEGMENT: &str = "Self..impl";
 
+/// RFC-0282: the middle segment of `[head, "..as A", f]`, the path a default body of aspect `A` makes
+/// of its written `Self::f`. It names the implementation's own `f`, found in `A` or an aspect `A`
+/// requires, never an inherent function of the same name. `..` cannot occur in a written name.
+pub const ASPECT_QUALIFIER_PREFIX: &str = "..as ";
+
+/// The middle segment that qualifies a path by `aspect` ([`ASPECT_QUALIFIER_PREFIX`]).
+#[must_use]
+pub fn aspect_qualifier(aspect: &str) -> String {
+    format!("{ASPECT_QUALIFIER_PREFIX}{aspect}")
+}
+
+/// `(head, aspect, member)` when `segments` is an aspect-qualified path `[head, "..as A", member]`.
+#[must_use]
+pub fn split_aspect_qualified(segments: &[String]) -> Option<(&str, &str, &str)> {
+    let [head, qualifier, member] = segments else {
+        return None;
+    };
+    let aspect = qualifier.strip_prefix(ASPECT_QUALIFIER_PREFIX)?;
+    Some((head, aspect, member))
+}
+
 /// `body`, a default body, with a companion's call through [`IMPL_TYPE_SEGMENT`] naming `target`, the
 /// implementing type, instead; `None` when the body makes no such call. Only a companion makes one, as
 /// its tail.
