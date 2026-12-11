@@ -857,6 +857,23 @@ fn infer_expr_inner(
                             tail,
                         })
                     }
+                    // A row parameter with named fields beside its remainder (`r: .{ .x: i64, R }`): the
+                    // spread keeps those fields and the remainder, with the additions beside them
+                    // (metel-core#2473).
+                    InferType::Var(tv)
+                        if let Some((mut known, Some(tail))) = ctx
+                            .row_decomposition_for_type_var(tv)
+                            .filter(|(known, _)| !known.is_empty()) =>
+                    {
+                        known.extend(additions);
+                        known.sort_by(|(left, _), (right, _)| {
+                            crate::data::types::label_cmp(left, right)
+                        });
+                        Ok(InferType::RowExtend {
+                            fields: known,
+                            tail: Box::new(InferType::RowView(Box::new(InferType::Var(tail)))),
+                        })
+                    }
                     // With nothing added (a bare spread, or only replacements) the literal's row is the
                     // spread's own, which is how `{ ..R }` is written.
                     var @ InferType::Var(_) if additions.is_empty() => {

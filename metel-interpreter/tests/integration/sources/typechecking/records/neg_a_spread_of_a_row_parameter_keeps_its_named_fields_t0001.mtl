@@ -1,0 +1,4 @@
+// metel-core#2473: the spread of `.{ .x: i64, R }` has `.x`, so a result row `.{ .tag: i64, R }` that
+// leaves it out is not the spread's row.
+fun with_tag<..R: !{ .tag }>(r: .{ .x: i64, R }) -> .{ .tag: i64, R } { .{ ..r, .tag = 1 } }
+fun main() {}
