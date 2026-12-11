@@ -501,6 +501,15 @@ pub(super) fn infer_stmt(
                 InferType::Array(elem) | InferType::SizedArray(elem, _) => {
                     ctx.add_constraint(elem_ty.clone(), *elem.clone(), fi.span.clone());
                 }
+                // A type parameter bounded by `Iterable<T>` iterates its `T` (spec
+                // runtime.built-in-aspects.iterable-t.legality-1, metel-core#2449).
+                InferType::Var(tv)
+                    if ctx.bounds_for_type_var(*tv).is_some()
+                        && let Some([elem]) =
+                            super::bound_aspect_arguments(ctx, *tv, "Iterable").as_deref() =>
+                {
+                    ctx.add_constraint(elem_ty.clone(), elem.clone(), fi.span.clone());
+                }
                 InferType::Var(_) => {
                     // Unknown type — constrain to Array as default.
                     ctx.add_constraint(

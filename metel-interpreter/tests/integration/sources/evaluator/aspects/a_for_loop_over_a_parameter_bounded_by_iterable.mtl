@@ -1,0 +1,35 @@
+// metel-core#2449: a value whose type is a parameter bounded by `Iterable<T>` is usable in `for-in`,
+// with the loop variable of type `T`: the bound's `T` as a parameter of its own or written as `i64`,
+// over a `List` and a user type that implements `Iterable`.
+fun count_from<I: Iterable<T>, T>(source: I) -> i64 {
+    var n := 0;
+    for (x in source) {
+        n += 1;
+    }
+    n
+}
+fun sum_all<I: Iterable<i64>>(source: I) -> i64 {
+    var s := 0;
+    for (x in source) {
+        s += x;
+    }
+    s
+}
+struct Countdown { n: i64 }
+extend Countdown: Iterable<i64> {
+    fun next(&var self) -> Option<i64> {
+        if (self.n == 0) {
+            return None;
+        }
+        self.n = self.n - 1;
+        Option::Some(self.n + 1)
+    }
+}
+fun main() {
+    var l: List<i64> := List::new();
+    l.push(4);
+    l.push(5);
+    assert(count_from(l) == 2);
+    assert(sum_all(Countdown(n = 3)) == 6);
+    assert(count_from(Countdown(n = 4)) == 4);
+}
