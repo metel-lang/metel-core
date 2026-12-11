@@ -996,6 +996,9 @@ fn register_program_decls(
                     }
                 }
             } else if ib.polarity == Polarity::Negative
+                // A negative impl that names the aspect's arguments removes one identity, not the
+                // aspect: the instance tables hold it (`erased_negatives`, metel-core#2061).
+                && ib.aspect_type_args.is_empty()
                 && let Some(aspect_name) = &ib.aspect_name
             {
                 if !ib.generics.is_empty() {
