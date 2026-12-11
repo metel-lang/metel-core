@@ -4023,6 +4023,11 @@ pub struct TypeDefinitionRegistry {
     /// Receiver kind (`self`/`&self`/`&var self`) per concrete method, mirroring
     /// `method_env`'s keying (metel-core#1124).
     method_receiver_env: HashMap<SymbolId, HashMap<String, ReceiverKind>>,
+    /// The `(owner, name)` entries of `method_env` and `method_receiver_env` that an inherent block
+    /// declared. An aspect implementation's function of the same name never replaces one: the
+    /// inherent function is found first, by a type path and by a dot call alike
+    /// (`implementing-an-aspect.legality-15`/`-16`, metel-core#2479).
+    inherent_methods: HashSet<(SymbolId, String)>,
     array_method_env: HashMap<String, InferType>,
     array_method_receiver_env: HashMap<String, ReceiverKind>,
     /// Variant list for impls whose target is a record type (`extend { x: f64 }: A`,
@@ -4538,6 +4543,7 @@ impl TypeDefinitionRegistry {
             local_type_ids: crate::identity::symbols::BlockLocalAllocator::new(),
             method_env: HashMap::new(),
             method_receiver_env: HashMap::new(),
+            inherent_methods: HashSet::new(),
             array_method_env: HashMap::new(),
             array_method_receiver_env: HashMap::new(),
             record_method_scheme_variants: HashMap::new(),
@@ -4857,11 +4863,42 @@ impl TypeDefinitionRegistry {
 
     /// `owner`: the target type's `SymbolId` (metel-core#1124). Callers resolve
     /// it once via [`resolve_type_id`](Self::resolve_type_id) before registering.
-    pub fn register_method(&mut self, owner: SymbolId, method_name: String, fun_ty: InferType) {
+    /// `inherent` says whether an inherent block declares the method: such an entry is never
+    /// replaced by an aspect implementation's method of the same name, whatever the order the
+    /// blocks are registered in (metel-core#2479).
+    pub fn register_method(
+        &mut self,
+        owner: SymbolId,
+        method_name: String,
+        fun_ty: InferType,
+        inherent: bool,
+    ) {
+        if !self.claim_method_slot(owner, &method_name, inherent) {
+            return;
+        }
         self.method_env
             .entry(owner)
             .or_default()
             .insert(method_name, fun_ty);
+    }
+
+    /// Whether a registration of `owner`'s `method_name` may write its slot: always for an inherent
+    /// method (which then owns the slot), and for an aspect's only while no inherent method owns it.
+    fn claim_method_slot(&mut self, owner: SymbolId, method_name: &str, inherent: bool) -> bool {
+        let key = (owner, method_name.to_string());
+        if inherent {
+            self.inherent_methods.insert(key);
+            true
+        } else {
+            !self.inherent_methods.contains(&key)
+        }
+    }
+
+    /// Whether an inherent block of `owner` declares `method_name`.
+    #[must_use]
+    pub fn has_inherent_method(&self, owner: SymbolId, method_name: &str) -> bool {
+        self.inherent_methods
+            .contains(&(owner, method_name.to_string()))
     }
 
     /// `owner`: see [`register_method`](Self::register_method)'s doc.
@@ -4870,7 +4907,15 @@ impl TypeDefinitionRegistry {
         owner: SymbolId,
         method_name: String,
         receiver_kind: ReceiverKind,
+        inherent: bool,
     ) {
+        if !inherent
+            && self
+                .inherent_methods
+                .contains(&(owner, method_name.clone()))
+        {
+            return;
+        }
         self.method_receiver_env
             .entry(owner)
             .or_default()
@@ -5091,6 +5136,20 @@ impl TypeDefinitionRegistry {
         {
             variants.push(variant);
         }
+    }
+
+    /// Every aspect implementation's method named `method_name` on `owner`, whether or not they
+    /// compete.
+    #[must_use]
+    pub fn aspect_method_variants(
+        &self,
+        owner: SymbolId,
+        method_name: &str,
+    ) -> &[AspectMethodVariant] {
+        self.aspect_method_variants
+            .get(&owner)
+            .and_then(|methods| methods.get(method_name))
+            .map_or(&[][..], Vec::as_slice)
     }
 
     /// The impls of one aspect, for different type arguments, that provide `method_name` on `owner`; empty
@@ -8041,21 +8100,35 @@ impl TypeDefinitionRegistry {
             // same foreign type (e.g. `impl Shower for Point` in one module and
             // `impl Debugger for Point` in another). A type-level or_insert would
             // silently drop whichever one is merged second.
+            // An inherent method from `other` replaces an aspect's entry merged earlier
+            // (metel-core#2479); otherwise the first module's entry stays.
             let entry = self.method_env.entry(*k).or_default();
             for (method_name, ty) in v {
-                entry
-                    .entry(method_name.clone())
-                    .or_insert_with(|| ty.clone());
+                let key = (*k, method_name.clone());
+                if other.inherent_methods.contains(&key) && !self.inherent_methods.contains(&key) {
+                    entry.insert(method_name.clone(), ty.clone());
+                } else {
+                    entry
+                        .entry(method_name.clone())
+                        .or_insert_with(|| ty.clone());
+                }
             }
         }
         for (k, v) in &other.method_receiver_env {
             let entry = self.method_receiver_env.entry(*k).or_default();
             for (method_name, receiver) in v {
-                entry
-                    .entry(method_name.clone())
-                    .or_insert_with(|| receiver.clone());
+                let key = (*k, method_name.clone());
+                if other.inherent_methods.contains(&key) && !self.inherent_methods.contains(&key) {
+                    entry.insert(method_name.clone(), receiver.clone());
+                } else {
+                    entry
+                        .entry(method_name.clone())
+                        .or_insert_with(|| receiver.clone());
+                }
             }
         }
+        self.inherent_methods
+            .extend(other.inherent_methods.iter().cloned());
         for (method_name, ty) in &other.array_method_env {
             self.array_method_env
                 .entry(method_name.clone())
@@ -8798,14 +8871,22 @@ impl InferContext {
         );
     }
 
-    pub fn register_method(&mut self, type_name: &str, method_name: String, fun_ty: InferType) {
+    /// `inherent`: see [`TypeDefinitionRegistry::register_method`].
+    pub fn register_method(
+        &mut self,
+        type_name: &str,
+        method_name: String,
+        fun_ty: InferType,
+        inherent: bool,
+    ) {
         let Some(owner) = self
             .registry
             .resolve_type_id(&self.current_module_path, type_name)
         else {
             return;
         };
-        self.registry.register_method(owner, method_name, fun_ty);
+        self.registry
+            .register_method(owner, method_name, fun_ty, inherent);
     }
 
     /// The receiver form of a method written in a block body for a type declared there (metel-core#1979):
@@ -8818,6 +8899,7 @@ impl InferContext {
         method_name: &str,
         method_span: &crate::data::ast::Span,
         receiver: crate::data::ast::ReceiverKind,
+        inherent: bool,
     ) {
         self.registry
             .register_definition_receiver(method_span.clone(), receiver.clone());
@@ -8825,8 +8907,12 @@ impl InferContext {
             .registry
             .resolve_type_id(&self.current_module_path, type_name)
         {
-            self.registry
-                .register_method_receiver(owner, method_name.to_string(), receiver);
+            self.registry.register_method_receiver(
+                owner,
+                method_name.to_string(),
+                receiver,
+                inherent,
+            );
         }
     }
 

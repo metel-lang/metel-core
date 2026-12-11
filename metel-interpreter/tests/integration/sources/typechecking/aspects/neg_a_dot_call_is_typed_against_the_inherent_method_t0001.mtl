@@ -1,0 +1,11 @@
+// metel-core#2479: the aspect implementation is declared last, but a dot call finds the inherent
+// `get`, which returns `i64`; it is not typed against the aspect's `get` either.
+aspect Probe { fun get(&self) -> boolean; }
+struct Early { n: i64 }
+extend Early { fun get(&self) -> i64 { self.n } }
+extend Early: Probe { fun get(&self) -> boolean { false } }
+
+fun main() {
+    let early := Early(n = 1);
+    let b: boolean := early.get();
+}

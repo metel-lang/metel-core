@@ -860,14 +860,21 @@ fn register_program_decls(
                         registry,
                     );
                 } else {
-                    register_impl_methods(
+                    let method_types = register_impl_methods(
                         ib.methods.iter(),
+                        ib.aspect_name.is_none(),
                         target_name,
                         current_module_path,
                         type_var_gen,
                         registry,
                     );
-                    register_aspect_method_variants(ib, target_name, current_module_path, registry);
+                    register_aspect_method_variants(
+                        ib,
+                        target_name,
+                        current_module_path,
+                        registry,
+                        &method_types,
+                    );
                     if ib.polarity == Polarity::Positive {
                         register_default_aspect_methods(
                             ib,
@@ -1516,7 +1523,12 @@ fn register_generic_impl_method_schemes(
             method.span.clone(),
         );
         registry.register_definition_receiver(method.span.clone(), receiver.clone());
-        registry.register_method_receiver(owner, method.name.clone(), receiver);
+        registry.register_method_receiver(
+            owner,
+            method.name.clone(),
+            receiver,
+            ib.aspect_name.is_none(),
+        );
     }
 }
 
@@ -1925,28 +1937,41 @@ fn impl_aspect_arguments(
 /// Keep the methods of an impl that applies an aspect to type arguments (`extend L: Conv<i64>`) beside the one
 /// `(owner, name)` entry the method table holds, so two impls of one aspect for different arguments can be told
 /// apart (metel-core#1987).
+/// Record each method of an aspect implementation for a non-generic target as a variant of the
+/// target's method of that name. Two impls of one aspect at different arguments are told apart by
+/// them (metel-core#1987). An impl of an aspect without arguments is recorded too, so a call through
+/// a bound reaches the aspect's method even where an inherent method of the same name is what a
+/// direct call finds (metel-core#2479). `method_types` are the signatures `register_impl_methods`
+/// computed from these methods' own declarations: the `method_env` slot may hold an inherent method.
 fn register_aspect_method_variants(
     ib: &crate::data::ast::ImplBlock,
     target_name: &str,
     current_module_path: &[String],
     registry: &mut TypeDefinitionRegistry,
+    method_types: &[(String, InferType)],
 ) {
     let Some(aspect) = &ib.aspect_name else {
         return;
     };
-    if ib.polarity != Polarity::Positive || ib.aspect_type_args.is_empty() {
+    if ib.polarity != Polarity::Positive {
         return;
     }
     let Some(owner) = registry.resolve_type_id(current_module_path, target_name) else {
         return;
     };
-    let Some(arguments) = impl_aspect_arguments(ib, current_module_path, registry) else {
-        return;
+    let arguments = if ib.aspect_type_args.is_empty() {
+        Vec::new()
+    } else {
+        let Some(arguments) = impl_aspect_arguments(ib, current_module_path, registry) else {
+            return;
+        };
+        arguments
     };
     for method in &ib.methods {
-        let Some(ty) = registry
-            .method_type_by_id(owner, &method.name)
-            .and_then(|ty| super::conversions::infer_type_to_type(ty, &method.span).ok())
+        let Some(ty) = method_types
+            .iter()
+            .find(|(name, _)| *name == method.name)
+            .and_then(|(_, ty)| super::conversions::infer_type_to_type(ty, &method.span).ok())
         else {
             continue;
         };
@@ -1965,11 +1990,12 @@ fn register_aspect_method_variants(
 
 fn register_impl_methods<'a>(
     methods: impl Iterator<Item = &'a crate::data::ast::FunDecl>,
+    inherent: bool,
     target_name: &str,
     current_module_path: &[String],
     type_var_gen: &mut TypeVarGenerator,
     registry: &mut TypeDefinitionRegistry,
-) {
+) -> Vec<(String, InferType)> {
     // `self` on a primitive target must be the concrete primitive type
     // (e.g. Concrete(I32), not Named("i32")) so call sites unify (METEL-181).
     let self_ty = || {
@@ -1990,8 +2016,9 @@ fn register_impl_methods<'a>(
     // resolvable, there is no id to register these methods under; skip
     // rather than inventing one.
     let Some(owner) = registry.resolve_type_id(current_module_path, target_name) else {
-        return;
+        return Vec::new();
     };
+    let mut method_types = Vec::new();
     for method in methods {
         let mut param_types = vec![];
         for p in &method.params {
@@ -2015,15 +2042,14 @@ fn register_impl_methods<'a>(
             .map_or_else(InferType::unit, |ann| {
                 type_expr_to_infer_with_self(ann, target_name)
             });
-        registry.register_method(
-            owner,
-            method.name.clone(),
-            InferType::fun(param_types, ret_ty),
-        );
+        let method_ty = InferType::fun(param_types, ret_ty);
+        method_types.push((method.name.clone(), method_ty.clone()));
+        registry.register_method(owner, method.name.clone(), method_ty, inherent);
         if let Some(receiver) = method.params.first().and_then(|p| p.receiver.clone()) {
-            registry.register_method_receiver(owner, method.name.clone(), receiver);
+            registry.register_method_receiver(owner, method.name.clone(), receiver, inherent);
         }
     }
+    method_types
 }
 
 fn register_default_aspect_methods(
@@ -2114,9 +2140,9 @@ fn register_default_aspect_method(
     // cannot redirect a method's signature by spelling.
     let mut method_ty = InferType::fun(param_types, ret_ty);
     resolve_declaring_nominals(&mut method_ty, registry, current_module_path);
-    registry.register_method(owner, method.name.clone(), method_ty);
+    registry.register_method(owner, method.name.clone(), method_ty, false);
     if let Some(receiver) = method.params.first().and_then(|p| p.receiver.clone()) {
-        registry.register_method_receiver(owner, method.name.clone(), receiver);
+        registry.register_method_receiver(owner, method.name.clone(), receiver, false);
     }
 }
 

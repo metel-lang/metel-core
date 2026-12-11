@@ -2195,7 +2195,10 @@ pub(super) fn infer_impl_method(
 
     // The aspect's type arguments, as the impl applies it (metel-core#1987).
     let variant_arguments: Option<Vec<crate::data::types::Type>> =
-        if ib.polarity == crate::data::ast::Polarity::Positive && !ib.aspect_type_args.is_empty() {
+        if ib.polarity == crate::data::ast::Polarity::Positive && ib.aspect_type_args.is_empty() {
+            // An aspect without arguments is recorded too (`register_aspect_method_variants`).
+            Some(Vec::new())
+        } else if ib.polarity == crate::data::ast::Polarity::Positive {
             ib.aspect_type_args
                 .iter()
                 .map(
@@ -2852,10 +2855,21 @@ pub(super) fn infer_impl_method(
                 &resolved_fun_ty,
             );
         }
-        ctx.register_method(target_name, method.name.clone(), resolved_fun_ty);
+        ctx.register_method(
+            target_name,
+            method.name.clone(),
+            resolved_fun_ty,
+            ib.aspect_name.is_none(),
+        );
     }
     if let Some(receiver) = method.params.first().and_then(|p| p.receiver.clone()) {
-        ctx.register_local_method_receiver(target_name, &method.name, &method.span, receiver);
+        ctx.register_local_method_receiver(
+            target_name,
+            &method.name,
+            &method.span,
+            receiver,
+            ib.aspect_name.is_none(),
+        );
     }
     Ok(())
 }
@@ -3157,7 +3171,7 @@ pub(super) fn infer_default_aspect_method(
     let partial_subst = ctx.default_literal_vars(&solved);
     let fun_ty = InferType::fun(param_types, ret_ty);
     let resolved_fun_ty = partial_subst.apply(&fun_ty);
-    ctx.register_method(target_name, method.name.clone(), resolved_fun_ty);
+    ctx.register_method(target_name, method.name.clone(), resolved_fun_ty, false);
     Ok(())
 }
 

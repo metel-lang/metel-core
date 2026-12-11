@@ -1279,7 +1279,9 @@ fn proven_bound_arguments(
         });
         for proven in proven {
             let witness = (proven.name, proven.arguments);
-            if !witness.1.is_empty() && !found.contains(&witness) {
+            // An aspect without arguments is a witness too: a call through its bound must reach its
+            // method even when the type has an inherent method of the same name (metel-core#2479).
+            if !found.contains(&witness) {
                 found.push(witness);
             }
         }
