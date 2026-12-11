@@ -279,6 +279,93 @@ fn canonical_instance(
     }
 }
 
+/// RFC-0228 section 1.1: whether one instantiation of both impls' parameters gives them the same
+/// aspect arguments and the same target. Each impl's parameters stand for one type each across its
+/// arguments and target, so `extend<T> W<T>: Conv<T>` and `extend W<i64>: Conv<String>` do not unify.
+fn identities_unify(names: &ResolvedNames, a: &CollectedImpl<'_>, b: &CollectedImpl<'_>) -> bool {
+    const B_PARAMS: usize = 1 << 20;
+    let identity = |imp: &CollectedImpl<'_>, offset: usize| {
+        let scope: HashMap<&str, CanonicalType> = imp
+            .generics
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.name.as_str(), CanonicalType::TypeParam(offset + i)))
+            .collect();
+        let mut all: Vec<CanonicalType> = imp
+            .arguments
+            .iter()
+            .map(|arg| canonicalize_in(names, imp.module, &scope, arg))
+            .collect();
+        all.push(canonicalize_in(names, imp.module, &scope, &imp.target));
+        all
+    };
+    let (xs, ys) = (identity(a, 0), identity(b, B_PARAMS));
+    let mut bound = HashMap::new();
+    xs.len() == ys.len()
+        && xs
+            .iter()
+            .zip(&ys)
+            .all(|(x, y)| canonical_unify(x, y, &mut bound))
+}
+
+/// Unify two canonical types whose `TypeParam`s are variables (one binding per index). Shapes this
+/// check does not model (open records, `impl` types) are taken to unify, as `canonical_types_compatible`
+/// takes them.
+fn canonical_unify(
+    x: &CanonicalType,
+    y: &CanonicalType,
+    bound: &mut HashMap<usize, CanonicalType>,
+) -> bool {
+    use CanonicalType as C;
+    let resolve = |t: &CanonicalType, bound: &HashMap<usize, CanonicalType>| {
+        let mut t = t.clone();
+        while let C::TypeParam(i) = t {
+            match bound.get(&i) {
+                Some(next) => t = next.clone(),
+                None => break,
+            }
+        }
+        t
+    };
+    let (x, y) = (resolve(x, bound), resolve(y, bound));
+    let all =
+        |xs: &[CanonicalType], ys: &[CanonicalType], bound: &mut HashMap<usize, CanonicalType>| {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| canonical_unify(x, y, bound))
+        };
+    match (&x, &y) {
+        (C::TypeParam(i), C::TypeParam(j)) if i == j => true,
+        (C::TypeParam(i), other) | (other, C::TypeParam(i)) => {
+            bound.insert(*i, other.clone());
+            true
+        }
+        (C::Resolved(a, xs), C::Resolved(b, ys)) => a == b && all(xs, ys, bound),
+        (C::Unresolved(a, xs), C::Unresolved(b, ys)) => a == b && all(xs, ys, bound),
+        (C::Record(xs), C::Record(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|((a, x), (b, y))| a == b && canonical_unify(x, y, bound))
+        }
+        (C::Array(x), C::Array(y))
+        | (C::Reference(x), C::Reference(y))
+        | (C::MutReference(x), C::MutReference(y)) => canonical_unify(x, y, bound),
+        (C::SizedArray(x, m), C::SizedArray(y, n)) => m == n && canonical_unify(x, y, bound),
+        (C::Fun(xs, x, once, var), C::Fun(ys, y, other_once, other_var)) => {
+            once == other_once
+                && var == other_var
+                && all(xs, ys, bound)
+                && match (x, y) {
+                    (Some(x), Some(y)) => canonical_unify(x, y, bound),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        (C::OpenRecord(_) | C::Opaque, _) | (_, C::OpenRecord(_) | C::Opaque) => true,
+        _ => false,
+    }
+}
+
 /// Canonicalize an impl's target type for overlap detection: top-level unresolved
 /// names (impl-scoped type parameters like `T` in `impl<T> ... for Pair<T, T>`)
 /// are mapped to `CanonicalType::TypeParam(i)` by position, so `Pair<T, T>` and
@@ -1307,9 +1394,10 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
             for j in (i + 1)..group.len() {
                 let a = group[i];
                 let b = group[j];
-                // Different aspect type-args (e.g. `From<i64>` vs `From<u8>`)
-                // never overlap regardless of target shape.
-                if a.canonical_key.0 != b.canonical_key.0 {
+                // Different aspect type-args (e.g. `From<i64>` vs `From<u8>`) overlap only
+                // when one instantiation gives both impls the same arguments and target
+                // (RFC-0228 section 1.1: `extend<T> L: Conv<T>` covers `L: Conv<i64>`).
+                if a.canonical_key.0 != b.canonical_key.0 && !identities_unify(names, a, b) {
                     continue;
                 }
                 if !canonical_types_compatible(&a.canonical_key.1, &b.canonical_key.1) {

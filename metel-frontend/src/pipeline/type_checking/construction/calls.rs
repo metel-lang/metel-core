@@ -1403,11 +1403,55 @@ fn check_aspect_arguments(
                 still_open.push(bound);
             }
         }
-        if still_open.is_empty() || still_open.len() == before {
+        if still_open.is_empty() {
             return Ok(());
+        }
+        if still_open.len() == before {
+            return undetermined_aspect_arguments(
+                fun_name,
+                &still_open,
+                var_to_type,
+                span,
+                registry,
+                current_module,
+            );
         }
         open = still_open;
     }
+}
+
+/// RFC-0228 section 2: a bound whose aspect arguments nothing at the call fixes, on a type that
+/// implements the aspect at several argument lists, leaves the call without one instance: `T0002`.
+fn undetermined_aspect_arguments(
+    fun_name: &str,
+    open: &[ArgumentBound<'_>],
+    var_to_type: &HashMap<TypeVar, Type>,
+    span: &Span,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> Result<(), MetelError> {
+    for (tv, aspect, _) in open {
+        let Some(concrete) = var_to_type.get(tv) else {
+            continue;
+        };
+        let instances = known_instances(registry, current_module, concrete, aspect);
+        if instances.len() < 2 {
+            continue;
+        }
+        let found: Vec<_> = instances
+            .iter()
+            .map(|instance| written_instance(aspect, instance))
+            .collect();
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0002,
+            format!(
+                "cannot determine the arguments of the bound `{aspect}` on `{concrete}` at this call of `{fun_name}`: it implements {}, and nothing in the call says which",
+                found.join(" and ")
+            ),
+            span,
+        ));
+    }
+    Ok(())
 }
 
 /// Check one bound, if what is known determines it or the type's only instance does. `false` leaves it
