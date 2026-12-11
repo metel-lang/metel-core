@@ -1,0 +1,10 @@
+// RFC-0228 (metel-core#2485): `X::make(5)` picks the impl its argument fits, and an integer literal fits
+// both `Make<i64>` and `Make<u8>`: ambiguous, rather than the last-declared impl's.
+aspect Make<A> { fun make(a: A) -> Self; }
+struct X { n: i64 }
+extend X: Make<i64> { fun make(a: i64) -> X { X(n = a) } }
+extend X: Make<u8> { fun make(a: u8) -> X { X(n = 2) } }
+
+fun main() {
+    let x := X::make(5);
+}

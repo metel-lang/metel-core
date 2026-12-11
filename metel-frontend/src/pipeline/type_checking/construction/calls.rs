@@ -215,16 +215,70 @@ fn callable_method_of(ty: &Type, ctx: &ConstructCtx) -> Option<&'static str> {
         .callable_method(ctx.current_module, &type_to_infer(inner))
 }
 
+/// See [`construct_call`]: the plain call to `X::f`, whose callee then names the implementation whose
+/// parameter types are the arguments' and takes its function type.
+fn construct_path_call_by_arguments(
+    (callee, type_args, args, span, expected_ty): (
+        &Expr,
+        &[TypeExpr],
+        &[Expr],
+        &Span,
+        Option<&Type>,
+    ),
+    owner: crate::identity::SymbolId,
+    member: &str,
+    ctx: &mut ConstructCtx,
+    input_first: bool,
+) -> Result<TypedExpr, MetelError> {
+    let variants = ctx
+        .registry
+        .competing_aspect_methods(owner, member)
+        .to_vec();
+    let mut call =
+        construct_call_plain(callee, type_args, args, span, expected_ty, ctx, input_first)?;
+    let TypedExpr::Call {
+        callee: typed_callee,
+        args: typed_args,
+        ty: call_ty,
+        ..
+    } = &mut call
+    else {
+        return Ok(call);
+    };
+    let argument_types: Vec<&Type> = typed_args.iter().map(TypedExpr::ty).collect();
+    let chosen = variants.iter().find(|variant| {
+        matches!(&variant.ty, Type::Fun(params, ..)
+            if params.len() == argument_types.len()
+                && params.iter().zip(&argument_types).all(|(param, argument)| param == *argument))
+    });
+    let Some(chosen) = chosen else {
+        return Err(MetelError::internal(format!(
+            "no implementation of `{member}` takes the arguments inference chose it for"
+        )));
+    };
+    let aspect_id = ctx
+        .registry
+        .resolve_type_id(ctx.current_module, &chosen.aspect)
+        .ok_or_else(|| MetelError::internal(format!("unknown aspect `{}`", chosen.aspect)))?;
+    if let TypedExpr::Path { aspect, ty, .. } = typed_callee.as_mut() {
+        *aspect = Some(crate::data::typed_ast::AspectSelection {
+            aspect_id,
+            arguments: chosen.arguments.iter().map(ToString::to_string).collect(),
+        });
+        *ty = chosen.ty.clone();
+    }
+    if let Type::Fun(_, ret, ..) = &chosen.ty {
+        *call_ty = ret.as_ref().clone();
+    }
+    Ok(call)
+}
+
 /// Build a typed Call expression.
 ///
 /// For polymorphic callees (Idents in `scheme_ids` whose type still contains free
 /// vars), re-instantiate the scheme against the concrete argument types using
 /// local unification. This is the Pass 2 counterpart of the inline
 /// solve-and-generalize done in `infer_fun_decl`.
-// Exhaustive match over every AST/type-system variant; splitting it up would
-// scatter one coherent dispatch table across many small functions with no
-// real gain in clarity.
-#[allow(clippy::too_many_lines)]
 // arch-implements: ["arch.move-check.requirement-3"]
 pub(super) fn construct_call(
     callee: &Expr,
@@ -235,7 +289,6 @@ pub(super) fn construct_call(
     ctx: &mut ConstructCtx,
     input_first: bool,
 ) -> Result<TypedExpr, MetelError> {
-    let order = crate::data::typed_ast::CallOrder::from_input_first(input_first);
     // RFC-0100 (metel-core#2199/#2201): a call that constructs a struct or a variant is typed as
     // the brace literal it is equivalent to. The unified namespace (metel-core#2198) guarantees a
     // name is never both a type and a function, so no argument-shape heuristic participates.
@@ -272,6 +325,46 @@ pub(super) fn construct_call(
         }
         return Ok(call);
     }
+    // RFC-0228: `X::f(..)` through one of several impls of an aspect runs the one whose
+    // parameters the arguments have, as inference chose it.
+    if let Expr::Path(segments, _, path_span) = callee
+        && let [type_name, member] = segments.as_slice()
+        && let Some(owner) = ctx
+            .qualified_type_id(path_span)
+            .or_else(|| ctx.written_type_id(type_name))
+        && !ctx.registry.has_inherent_method(owner, member)
+        && !ctx
+            .registry
+            .competing_aspect_methods(owner, member)
+            .is_empty()
+        && !ctx.generic_param_names.contains_key(type_name)
+    {
+        return construct_path_call_by_arguments(
+            (callee, type_args, args, span, expected_ty),
+            owner,
+            member,
+            ctx,
+            input_first,
+        );
+    }
+    construct_call_plain(callee, type_args, args, span, expected_ty, ctx, input_first)
+}
+
+/// [`construct_call`] past its construction, `T::f` and by-arguments forms.
+// Exhaustive match over every AST/type-system variant; splitting it up would
+// scatter one coherent dispatch table across many small functions with no
+// real gain in clarity.
+#[allow(clippy::too_many_lines)]
+fn construct_call_plain(
+    callee: &Expr,
+    type_args: &[TypeExpr],
+    args: &[Expr],
+    span: &Span,
+    expected_ty: Option<&Type>,
+    ctx: &mut ConstructCtx,
+    input_first: bool,
+) -> Result<TypedExpr, MetelError> {
+    let order = crate::data::typed_ast::CallOrder::from_input_first(input_first);
     // RFC-0161 (metel-core#2136): a local whose type implements the callable aspects is called through
     // the strongest one it implements. Any other callee is checked once it is constructed, below.
     if let Expr::Ident(_, ident_span) = callee
