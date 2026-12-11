@@ -2844,6 +2844,30 @@ fn infer_expr_inner(
         Expr::Path(segments, _, span) => {
             // For 2-segment paths, first try TypeName::member (static methods, enum variants).
             if let [type_name, member_name] = segments.as_slice() {
+                // RFC-0228: two impls of one aspect, for different arguments, both supply
+                // `member`; a path through the type cannot say which (an inherent function of
+                // that name would come first).
+                let owner = ctx
+                    .registry()
+                    .qualified_path(ctx.current_module_path(), span)
+                    .map(|path| path.type_id)
+                    .or_else(|| {
+                        ctx.registry()
+                            .resolve_type_id(ctx.current_module_path(), type_name)
+                    });
+                if let Some(owner) = owner
+                    && !ctx.registry().has_inherent_method(owner, member_name)
+                {
+                    let competing = ctx.registry().competing_aspect_methods(owner, member_name);
+                    if !competing.is_empty() {
+                        return Err(ambiguous_aspect_method(
+                            type_name,
+                            member_name,
+                            competing,
+                            span,
+                        ));
+                    }
+                }
                 // `module::Type::member` written in full: the type is the one the module prefix
                 // names, whether or not it is in scope here (metel-core#1683).
                 if let Some(qualified) = ctx

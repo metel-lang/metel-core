@@ -1,0 +1,10 @@
+// RFC-0228: `X` implements `Make` for two argument lists and each supplies `make`; the path `X::make`
+// names no type arguments, so it is ambiguous rather than the last-declared impl's.
+aspect Make<A> { fun make(a: A) -> Self; }
+struct X { n: i64 }
+extend X: Make<i64> { fun make(a: i64) -> X { X(n = a) } }
+extend X: Make<boolean> { fun make(a: boolean) -> X { X(n = 7) } }
+
+fun main() {
+    let x := X::make(3);
+}
