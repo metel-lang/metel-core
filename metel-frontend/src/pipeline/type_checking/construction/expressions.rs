@@ -2157,6 +2157,22 @@ fn construct_expr_inner(
                         "no method `{method}` on `{struct_name}`"
                     )));
                 }
+                let spans = match struct_id.or_else(|| ctx.written_type_id(&struct_name)) {
+                    Some(id) => ctx.registry.method_variant_spans_by_id(id, method).to_vec(),
+                    None => Vec::new(),
+                };
+                let witnessed = witnessed_generic_variants(
+                    ctx,
+                    &candidates,
+                    &spans,
+                    &typed_receiver.ty().clone(),
+                    &receiver_type_args,
+                    (&struct_name, method, span),
+                )?;
+                let (candidates, spans) = match witnessed {
+                    Some(kept) => kept,
+                    None => (candidates, spans),
+                };
                 let (ty, typed_args, winning_aspect, winning_index) = resolve_generic_method_call(
                     &candidates,
                     &receiver_type_args,
@@ -2170,13 +2186,8 @@ fn construct_expr_inner(
                 let dispatch = dispatch_for_resolved_method(ctx, winning_aspect.as_deref());
                 // Several variants can provide one method name (inherent blocks told
                 // apart only by their bounds): record which one the type checker chose.
-                let impl_site = (candidates.len() > 1)
-                    .then(|| {
-                        ctx.registry
-                            .method_variant_spans_for(ctx.current_module, &struct_name, method)
-                            .get(winning_index)
-                            .cloned()
-                    })
+                let impl_site = (candidates.len() > 1 || spans.len() == 1)
+                    .then(|| spans.get(winning_index).cloned())
                     .flatten();
                 (ty, typed_args, dispatch, impl_site)
             };
@@ -3125,6 +3136,109 @@ fn keyword_callee_is_defined(callee: &Expr, ctx: &ConstructCtx) -> bool {
         }
         _ => true,
     }
+}
+
+type GenericMethodCandidate = (
+    crate::pipeline::type_checking::TypeScheme,
+    Vec<TypeVar>,
+    Option<String>,
+);
+
+/// The candidates a bound keeps, with their declaration spans.
+type WitnessedVariants = (Vec<GenericMethodCandidate>, Vec<Span>);
+
+/// RFC-0228 section 3 (#2488): the variants of a generic target's method that a call answers. In a
+/// generic body rebuilt for the receiver, a bound naming the receiver's aspect arguments keeps the
+/// variants of that identity. A call no bound speaks for, where impls of one aspect at different
+/// arguments both apply to the receiver, is `T0013`. `None` leaves the candidates as they are.
+fn witnessed_generic_variants(
+    ctx: &ConstructCtx,
+    candidates: &[GenericMethodCandidate],
+    spans: &[Span],
+    receiver: &Type,
+    receiver_type_args: &[Type],
+    (struct_name, method, span): (&str, &str, &Span),
+) -> Result<Option<WitnessedVariants>, MetelError> {
+    if candidates.len() < 2 || spans.len() != candidates.len() {
+        return Ok(None);
+    }
+    let receiver = peel_type_references(receiver);
+    let mut kept = (Vec::new(), Vec::new());
+    let mut applying: Vec<crate::pipeline::type_checking::type_engine::AspectMethodVariant> =
+        Vec::new();
+    for (candidate, declared) in candidates.iter().zip(spans) {
+        let (scheme, struct_tvars, Some(aspect)) = candidate else {
+            continue;
+        };
+        let Some(written) = ctx.registry.generic_method_aspect_arguments(declared) else {
+            continue;
+        };
+        let mut at_receiver = Substitution::new();
+        for (tv, ty) in struct_tvars.iter().zip(receiver_type_args) {
+            at_receiver.bind(*tv, type_to_infer(ty));
+        }
+        let Ok(arguments) = written
+            .iter()
+            .map(|argument| infer_type_to_type(&at_receiver.apply(argument), declared))
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            continue;
+        };
+        if ctx.aspect_witnesses.iter().any(|witness| {
+            &witness.receiver == receiver
+                && &witness.aspect == aspect
+                && witness.arguments == arguments
+        }) {
+            kept.0.push(candidate.clone());
+            kept.1.push(declared.clone());
+        }
+        // The impl applies to this receiver when its `self` type, at the receiver's arguments, is
+        // the receiver's type (`extend W<i64>` does not apply to a `W<String>`).
+        let applies = match &scheme.ty {
+            InferType::Fun(params, ..) => params.first().is_some_and(|this| {
+                let this = match this {
+                    InferType::Reference(inner) | InferType::MutReference(inner) => inner,
+                    other => other,
+                };
+                infer_type_to_type(&at_receiver.apply(this), declared)
+                    .is_ok_and(|this| &this == receiver)
+            }),
+            _ => false,
+        };
+        if applies
+            && !applying
+                .iter()
+                .any(|seen| &seen.aspect == aspect && seen.arguments == arguments)
+        {
+            applying.push(
+                crate::pipeline::type_checking::type_engine::AspectMethodVariant {
+                    aspect: aspect.clone(),
+                    arguments,
+                    ty: receiver.clone(),
+                    span: declared.clone(),
+                },
+            );
+        }
+    }
+    if !kept.0.is_empty() {
+        return Ok(Some(kept));
+    }
+    let competing = applying.iter().enumerate().any(|(index, variant)| {
+        applying[index + 1..]
+            .iter()
+            .any(|other| other.aspect == variant.aspect)
+    });
+    if competing {
+        return Err(
+            super::super::inference::expressions::ambiguous_aspect_method(
+                struct_name,
+                method,
+                &applying,
+                span,
+            ),
+        );
+    }
+    Ok(None)
 }
 
 /// The impl of an aspect that a method call answers when two impls of one aspect, for different type arguments,

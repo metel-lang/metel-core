@@ -1527,6 +1527,21 @@ fn register_generic_impl_method_schemes(
             ib.aspect_name.clone(),
             method.span.clone(),
         );
+        if ib.aspect_name.is_some() && !ib.aspect_type_args.is_empty() {
+            let arguments = ib
+                .aspect_type_args
+                .iter()
+                .map(|te| {
+                    type_expr_to_infer_for_registry(
+                        te,
+                        &type_gen_map,
+                        registry,
+                        current_module_path,
+                    )
+                })
+                .collect();
+            registry.register_generic_method_aspect_arguments(method.span.clone(), arguments);
+        }
         registry.register_definition_receiver(method.span.clone(), receiver.clone());
         registry.register_method_receiver(
             owner,
