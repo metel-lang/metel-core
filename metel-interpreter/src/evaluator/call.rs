@@ -443,6 +443,12 @@ pub(super) fn call_method_function(
                 ReceiverBinding::Value(value) => value,
                 ReceiverBinding::Shared(cell) => cell.borrow().clone(),
             };
+            // A native method takes the value itself: a borrow of an indexed or field place
+            // (`&xs[0]`, `&b.items[1]`, or one a function returned) reaches here as a field
+            // reference, which a user method reads through `self` but a native one cannot
+            // (metel-core#2448).
+            let receiver_value =
+                super::deref_value(&receiver_value, span)?.unwrap_or(receiver_value);
             args.insert(0, receiver_value);
             call_runtime_callable(callable, &args, static_arg_tys, expected_ret, span, runtime)
         }
