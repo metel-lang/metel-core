@@ -3977,6 +3977,9 @@ pub struct TypeDefinitionRegistry {
     /// Unlike the name-keyed environments above, this remains unambiguous when
     /// several conditional impls provide the same method name.
     generic_method_schemes_by_span: HashMap<Span, TypeScheme>,
+    /// The aspect arguments of a generic target's impl method, over the target's type variables
+    /// (`Conv<T>` in `extend<T> W<T>: Conv<T>`), by the method's declaration (RFC-0228, #2488).
+    generic_method_aspect_arguments: HashMap<Span, Vec<InferType>>,
     method_receivers_by_span: HashMap<Span, ReceiverKind>,
     method_aspects_by_span: HashMap<Span, SymbolId>,
     // Candidate variables restart in each module. Provenance follows registration
@@ -4558,6 +4561,7 @@ impl TypeDefinitionRegistry {
             array_method_scheme_env: HashMap::new(),
             array_method_scheme_variants: HashMap::new(),
             generic_method_schemes_by_span: HashMap::new(),
+            generic_method_aspect_arguments: HashMap::new(),
             method_receivers_by_span: HashMap::new(),
             method_aspects_by_span: HashMap::new(),
             record_method_definition_spans: HashMap::new(),
@@ -5297,6 +5301,24 @@ impl TypeDefinitionRegistry {
             .get(&owner)
             .and_then(|methods| methods.get(method_name))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Record the aspect arguments of a generic target's impl method (RFC-0228, #2488).
+    pub fn register_generic_method_aspect_arguments(
+        &mut self,
+        method_span: Span,
+        arguments: Vec<InferType>,
+    ) {
+        self.generic_method_aspect_arguments
+            .insert(method_span, arguments);
+    }
+
+    /// The aspect arguments of a generic target's impl method, over the target's type variables.
+    #[must_use]
+    pub fn generic_method_aspect_arguments(&self, method_span: &Span) -> Option<&[InferType]> {
+        self.generic_method_aspect_arguments
+            .get(method_span)
+            .map(Vec::as_slice)
     }
 
     #[must_use]
@@ -8146,6 +8168,11 @@ impl TypeDefinitionRegistry {
             self.generic_method_schemes_by_span
                 .entry(span.clone())
                 .or_insert_with(|| scheme.clone());
+        }
+        for (span, arguments) in &other.generic_method_aspect_arguments {
+            self.generic_method_aspect_arguments
+                .entry(span.clone())
+                .or_insert_with(|| arguments.clone());
         }
         for (k, v) in &other.type_param_bounds {
             self.type_param_bounds

@@ -807,6 +807,27 @@ impl RuntimeRegistry {
                 .cloned()
                 .filter(|m| m.receiver.is_some())
         };
+        let exact = |ai: &&RuntimeAspectImpl| {
+            ai.aspect_id == Some(aspect_id)
+                && ai.target_type_args.as_deref() == Some(receiver.names.as_slice())
+        };
+        let blanket = |ai: &&RuntimeAspectImpl| {
+            ai.aspect_id == Some(aspect_id)
+                && ai.target_type_args.is_none()
+                && row_guards_hold(&ai.row_guards, receiver)
+        };
+        // RFC-0228 section 3 (metel-core#2488): the impl the type checker chose through a bound's
+        // aspect arguments wins over a more specific impl of another identity (`extend<T> W<T>:
+        // Conv<i64>` beside `extend W<i64>: Conv<String>`), as long as it applies to the receiver.
+        if let Some(prefer) = receiver.prefer.as_ref()
+            && let Some(chosen) = aspect_impls
+                .iter()
+                .filter(|ai| exact(ai) || blanket(ai))
+                .filter_map(method_of)
+                .find(|m| m.decl_span.as_ref() == Some(prefer))
+        {
+            return Some(chosen);
+        }
         // See `get_inherent_method`: the preference only breaks ties within a matching tier.
         let pick = |tier: Vec<&RuntimeAspectImpl>| {
             receiver
@@ -819,27 +840,8 @@ impl RuntimeRegistry {
                 })
                 .or_else(|| tier.iter().rev().find_map(|ai| method_of(ai)))
         };
-        pick(
-            aspect_impls
-                .iter()
-                .filter(|ai| {
-                    ai.aspect_id == Some(aspect_id)
-                        && ai.target_type_args.as_deref() == Some(receiver.names.as_slice())
-                })
-                .collect(),
-        )
-        .or_else(|| {
-            pick(
-                aspect_impls
-                    .iter()
-                    .filter(|ai| {
-                        ai.aspect_id == Some(aspect_id)
-                            && ai.target_type_args.is_none()
-                            && row_guards_hold(&ai.row_guards, receiver)
-                    })
-                    .collect(),
-            )
-        })
+        pick(aspect_impls.iter().filter(exact).collect())
+            .or_else(|| pick(aspect_impls.iter().filter(blanket).collect()))
     }
 
     pub fn register_pattern_method(
