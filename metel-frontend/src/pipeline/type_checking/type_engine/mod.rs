@@ -8443,6 +8443,9 @@ pub struct InferContext {
     /// `TypeVar` → aspect names for the current generic function's bounded type params.
     /// Parallel to `current_type_params`; swapped in/out alongside it.
     current_type_param_bounds: HashMap<TypeVar, Vec<GenericBound>>,
+    /// The type whose implementation is being checked, for an aspect-qualified `Self` path in a
+    /// default body (RFC-0282): what `[Self, "..as A", f]` resolves against.
+    current_self_type: Option<String>,
     /// Concrete or enclosing-generic arguments of the body's declared aspect bounds.
     current_aspect_type_arguments: AspectTypeArguments,
     /// Negative bounds for the current generic body, kept separate so a
@@ -8653,6 +8656,7 @@ impl InferContext {
             registry,
             current_type_params: HashMap::new(),
             current_type_param_bounds: HashMap::new(),
+            current_self_type: None,
             current_aspect_type_arguments: HashMap::new(),
             current_negative_type_param_bounds: HashMap::new(),
             current_row_exclusions: HashMap::new(),
@@ -9229,6 +9233,16 @@ impl InferContext {
     #[must_use]
     pub fn type_params(&self) -> &HashMap<String, TypeVar> {
         &self.current_type_params
+    }
+
+    /// Set the type whose implementation is being checked; returns the previous one, to restore.
+    pub fn swap_self_type(&mut self, target: Option<String>) -> Option<String> {
+        std::mem::replace(&mut self.current_self_type, target)
+    }
+
+    #[must_use]
+    pub fn current_self_type(&self) -> Option<&str> {
+        self.current_self_type.as_deref()
     }
 
     pub fn enter_aspect_type_arguments(

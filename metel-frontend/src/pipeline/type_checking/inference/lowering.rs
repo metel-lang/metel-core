@@ -361,7 +361,7 @@ fn expand_impl_defaults(
 ) -> ImplBlock {
     use crate::data::ast::Visibility;
     use std::collections::HashMap;
-
+    let self_target = super::super::impl_target_head(&ib.target_type).map(str::to_string);
     // A record target (RFC-0121 §3) has no nominal type to pre-register a
     // default against either, so it takes the same expansion.
     let generic_target = !ib.generics.is_empty()
@@ -457,6 +457,7 @@ fn expand_impl_defaults(
                 if crate::pipeline::parsing::type_alias::substitute_type_names_in_block(
                     &mut rewritten,
                     &subst,
+                    self_target.as_deref(),
                 )
                 .is_ok()
                 {

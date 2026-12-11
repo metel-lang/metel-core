@@ -425,10 +425,19 @@ fn method_names<'a>(
             .collect(),
         None => Vec::new(),
     };
-    let pool: Vec<&MethodParams> = if narrowed.is_empty() {
-        candidates.iter().collect()
-    } else {
+    // RFC-0282: a default body's `Self::f` (`..as A`) and a path through a type parameter, which no
+    // `extend` block targets, both call an aspect's function; its declaration's names and defaults
+    // apply, not an inherent function's of the same name.
+    let through_aspect =
+        head.is_some_and(|head| head.starts_with(crate::data::ast::ASPECT_QUALIFIER_PREFIX));
+    let aspect_only: Vec<&MethodParams> =
+        candidates.iter().filter(|c| is_aspect_method(c)).collect();
+    let pool: Vec<&MethodParams> = if !narrowed.is_empty() && !through_aspect {
         narrowed
+    } else if (through_aspect || head.is_some()) && !aspect_only.is_empty() {
+        aspect_only
+    } else {
+        candidates.iter().collect()
     };
     let Some(first) = pool.first() else {
         return Err(MetelError::not_implemented(format!(

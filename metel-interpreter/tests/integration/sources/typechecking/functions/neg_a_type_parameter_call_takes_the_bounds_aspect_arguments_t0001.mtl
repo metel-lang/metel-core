@@ -1,0 +1,5 @@
+// RFC-0282: through `T: Make<i64>`, `T::make` takes an `i64`.
+aspect Make<A> { fun make(a: A) -> Self; }
+fun build<T: Make<i64>>(w: T) -> T { T::make(false) }
+
+fun main() {}

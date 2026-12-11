@@ -627,6 +627,19 @@ pub(super) fn construct_impl_decl(
     let target_name = super::super::impl_target_head(&ib.target_type)
         .map(ToString::to_string)
         .unwrap_or_default();
+    // RFC-0282: a default body's `Self::f`, built here or written out into the block's methods,
+    // selects this implementation; its aspect arguments say which when the type has several.
+    let impl_aspect = ib.aspect_name.as_ref().and_then(|aspect| {
+        let arguments = ib
+            .aspect_type_args
+            .iter()
+            .map(|argument| {
+                resolved_to_type(&ctx.type_expr_to_infer_ctx(argument), ctx.subst, &ib.span).ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((aspect.clone(), arguments))
+    });
+    let outer_aspect = std::mem::replace(&mut ctx.impl_aspect, impl_aspect);
     let mut methods = ib
         .methods
         .iter()
@@ -649,6 +662,7 @@ pub(super) fn construct_impl_decl(
     if !defers_bodies && ib.polarity == crate::data::ast::Polarity::Positive {
         methods.extend(construct_default_aspect_methods(ib, &target_name, ctx)?);
     }
+    ctx.impl_aspect = outer_aspect;
 
     // Resolve aspect_id from the symbol table when available.
     let aspect_id = ib
@@ -979,7 +993,6 @@ pub(super) fn construct_default_aspect_methods(
     };
     let provided: std::collections::HashSet<&str> =
         ib.methods.iter().map(|m| m.name.as_str()).collect();
-
     methods
         .iter()
         .filter(|method| method.default_body.is_some() && !provided.contains(method.name.as_str()))

@@ -1,6 +1,6 @@
 [options]
 error = ["T0001"]
-spec = ["spec.declarations.aspects.implementing-an-aspect.legality-1"]
+spec = ["spec.declarations.aspects.implementing-an-aspect.legality-16"]
 
 [expect]
 status = "typecheck_error"

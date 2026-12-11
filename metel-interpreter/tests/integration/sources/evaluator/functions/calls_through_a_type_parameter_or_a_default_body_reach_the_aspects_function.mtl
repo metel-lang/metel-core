@@ -1,0 +1,82 @@
+// RFC-0282: `T::f` through a type parameter's bounds and `Self::f` in an aspect's default body both
+// run the implementation of the aspect's function for the type that `T` or `Self` stands for. They
+// never reach an inherent function of the same name, which the written path `X::f` finds first.
+aspect Base { fun zero() -> Self; }
+aspect Build requires Base {
+    fun make(a: i64 := 3) -> Self;
+    fun twice(a: i64) -> Self { Self::make(a * 2) }
+    fun fresh() -> Self { Self::make(..) }
+    fun named() -> Self { Self::make(a = 9) }
+    // A function the required aspect declares, from a closure in the default body.
+    fun via_closure() -> Self {
+        let local := || { Self::zero() };
+        local()
+    }
+}
+
+struct X { n: i64 }
+extend X {
+    fun make(flag: boolean) -> X { if (flag) { return X(n = 100); } X(n = 200) }
+    fun zero() -> X { X(n = -1) }
+}
+extend X: Base { fun zero() -> X { X(n = 0) } }
+extend X: Build { fun make(a: i64) -> X { X(n = a) } }
+
+extend i64: Base { fun zero() -> i64 { 0 } }
+
+struct Holder<T> { s: i64, items: [T] }
+extend<T> Holder<T>: Base { fun zero() -> Holder<T> { Holder(s = 0, items = []) } }
+extend<T> Holder<T>: Build { fun make(a: i64) -> Holder<T> { Holder(s = a, items = []) } }
+
+// `Make` is implemented twice for `X`; the bound's arguments say which implementation runs.
+aspect Make<A> {
+    fun build(a: A) -> Self;
+    fun again(a: A) -> Self { Self::build(a) }
+}
+extend X: Make<i64> { fun build(a: i64) -> X { X(n = a) } }
+extend X: Make<boolean> { fun build(a: boolean) -> X { if (a) { return X(n = 1); } X(n = 0) } }
+
+fun from_result<T: Build>(a: i64) -> T { T::make(a) }
+fun from_argument<T: Build>(old: T, a: i64) -> T { T::make(a) }
+fun base_zero<T: Base>(witness: T) -> T { T::zero() }
+fun as_value<T: Build>(a: i64) -> T {
+    let f := T::make;
+    f(a)
+}
+fun with_defaults<T: Build>(w: T) -> T { T::make(..) }
+fun with_keyword<T: Build>(w: T) -> T { T::make(a = 5) }
+fun from_int<T: Make<i64>>(w: T) -> T { T::build(41) }
+fun from_bool<T: Make<boolean>>(w: T) -> T { T::build(true) }
+fun again_int<T: Make<i64>>(w: T) -> T { T::again(42) }
+fun again_bool<T: Make<boolean>>(w: T) -> T { T::again(false) }
+
+fun main() {
+    let a: X := from_result(4);
+    assert(a.n == 4);
+    assert(from_argument(X(n = 1), 5).n == 5);
+    assert(base_zero(X(n = 9)).n == 0);
+    assert(base_zero(7) == 0);
+    let v: X := as_value(8);
+    assert(v.n == 8);
+    assert(with_defaults(X(n = 0)).n == 3);
+    assert(with_keyword(X(n = 0)).n == 5);
+
+    assert(X::twice(3).n == 6);
+    assert(X::fresh().n == 3);
+    assert(X::named().n == 9);
+    assert(X::via_closure().n == 0);
+
+    let h: Holder<i64> := from_result(6);
+    assert(h.s == 6);
+    let doubled: Holder<boolean> := Holder::twice(4);
+    assert(doubled.s == 8);
+
+    assert(from_int(X(n = 0)).n == 41);
+    assert(from_bool(X(n = 0)).n == 1);
+    assert(again_int(X(n = 0)).n == 42);
+    assert(again_bool(X(n = 7)).n == 0);
+
+    // The written type path still finds the inherent functions.
+    assert(X::make(true).n == 100);
+    assert(X::zero().n == -1);
+}

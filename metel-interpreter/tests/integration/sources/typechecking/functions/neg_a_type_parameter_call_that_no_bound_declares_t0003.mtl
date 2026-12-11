@@ -1,0 +1,5 @@
+// RFC-0282: no aspect in `T`'s bounds declares `nope`.
+aspect A { fun make() -> Self; }
+fun g<T: A>() -> T { T::nope() }
+
+fun main() {}
