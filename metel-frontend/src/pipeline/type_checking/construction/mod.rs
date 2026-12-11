@@ -168,6 +168,7 @@ struct ConstructCtx<'a> {
     aspect_witnesses: Vec<AspectWitness>,
     /// The rebuilt generic body's type parameters by name, for `T::f` (RFC-0282). Empty outside
     /// construction-at-call-time.
+    // resolution-freeze-allow: the type parameter names of the one generic body being rebuilt, unique within that function's scheme; a `T` written in its body is a path segment, read once at `T::f` (RFC-0282).
     generic_param_names: HashMap<String, TypeVar>,
     /// The aspect, with its type arguments, of the implementation whose default bodies are being
     /// built: what a default body's `Self::f` selects (RFC-0282).
@@ -3162,6 +3163,7 @@ fn typed_place_field_ty(
 fn generic_param_names(
     scheme: &TypeScheme,
     renaming: &HashMap<TypeVar, TypeVar>,
+    // resolution-freeze-allow: the type parameter names of the one generic body being rebuilt, unique within that function's scheme; a `T` written in its body is a path segment, read once at `T::f` (RFC-0282).
 ) -> HashMap<String, TypeVar> {
     scheme
         .param_names
