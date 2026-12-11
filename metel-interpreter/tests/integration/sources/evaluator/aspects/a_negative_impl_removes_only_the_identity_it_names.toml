@@ -1,0 +1,2 @@
+[options]
+spec = ["spec.declarations.aspects.negative-impls.legality-7"]

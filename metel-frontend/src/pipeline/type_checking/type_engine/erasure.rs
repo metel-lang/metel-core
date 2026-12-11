@@ -103,7 +103,9 @@ impl TypeDefinitionRegistry {
         else {
             return;
         };
-        if implementation.polarity != Polarity::Positive {
+        let negated_identity = implementation.polarity == Polarity::Negative
+            && !implementation.aspect_type_args.is_empty();
+        if implementation.polarity != Polarity::Positive && !negated_identity {
             return;
         }
         let mut generator = TypeVarGenerator::new();
@@ -134,7 +136,12 @@ impl TypeDefinitionRegistry {
             implementation.where_clause.iter(),
             &scope,
         );
-        let candidates = self.erased_impls.entry(aspect_id).or_default();
+        let table = if negated_identity {
+            &mut self.erased_negatives
+        } else {
+            &mut self.erased_impls
+        };
+        let candidates = table.entry(aspect_id).or_default();
         if !candidates
             .iter()
             .any(|entry| entry.span == implementation.span)
@@ -262,6 +269,9 @@ impl TypeDefinitionRegistry {
         if matches!(source, InferType::Fun(..)) && is_callable_aspect(aspect_id) {
             return function_supply(source, aspect_id, arguments);
         }
+        if self.identity_negated(source, aspect_id, arguments, depth) {
+            return InstanceSupply::Refused;
+        }
         let mut found = InstanceSupply::Untracked;
         let mut undecided = false;
         for candidate in self.erased_impls.get(&aspect_id).into_iter().flatten() {
@@ -277,6 +287,23 @@ impl TypeDefinitionRegistry {
         } else {
             found
         }
+    }
+
+    /// Whether a negative impl removes the identity `source: aspect<arguments>` (RFC-0228 section 1.3).
+    fn identity_negated(
+        &self,
+        source: &InferType,
+        aspect_id: SymbolId,
+        arguments: &[InferType],
+        depth: usize,
+    ) -> bool {
+        self.erased_negatives
+            .get(&aspect_id)
+            .into_iter()
+            .flatten()
+            .any(|negative| {
+                self.match_impl_header(negative, source, arguments, depth) == HeaderMatch::Applies
+            })
     }
 
     fn match_impl_header(
@@ -646,7 +673,13 @@ impl TypeDefinitionRegistry {
                 continue;
             };
             match self.solve_conditions(candidate, &renaming, &mut substitution, fresh, depth) {
-                InstanceSolution::Solved(_) => solutions.push(substitution),
+                InstanceSolution::Solved(_) => {
+                    let instance: Vec<_> =
+                        arguments.iter().map(|ty| substitution.apply(ty)).collect();
+                    if !self.identity_negated(source, aspect_id, &instance, depth) {
+                        solutions.push(substitution);
+                    }
+                }
                 InstanceSolution::Refused => {}
                 InstanceSolution::Undecided => undecided = true,
             }

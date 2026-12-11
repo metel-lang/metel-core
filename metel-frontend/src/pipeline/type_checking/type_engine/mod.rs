@@ -4086,6 +4086,9 @@ pub struct TypeDefinitionRegistry {
     /// one for this bookkeeping — a real regression caught by that exact test.
     impl_aspect_env: HashMap<(SymbolId, String), Vec<Vec<Type>>>,
     erased_impls: HashMap<SymbolId, Vec<ErasedImpl>>,
+    /// Negative impls that name the aspect's arguments (`extend L: !Conv<String>`), by aspect: each
+    /// removes the one identity it names, not the aspect (RFC-0228 section 1.3, metel-core#2061).
+    erased_negatives: HashMap<SymbolId, Vec<ErasedImpl>>,
     /// Unlike the legacy name-keyed table, these entries identify the aspect
     /// and certify an unrestricted target rather than a concrete specialization.
     unconditional_ownership_impls: HashSet<(SymbolId, SymbolId)>,
@@ -4556,6 +4559,7 @@ impl TypeDefinitionRegistry {
             symbolic_named_aspects: HashMap::new(),
             impl_aspect_env: HashMap::new(),
             erased_impls: HashMap::new(),
+            erased_negatives: HashMap::new(),
             unconditional_ownership_impls: HashSet::new(),
             uncertain_ownership_impls: HashSet::new(),
             ownership_rules: HashMap::new(),
@@ -5350,6 +5354,11 @@ impl TypeDefinitionRegistry {
                 .collect()
         };
         if ib.polarity == Polarity::Negative {
+            // A negative impl that names the aspect's arguments removes that one identity, which the
+            // instance tables decide (`erased_negatives`); the aspect stays for the type's other impls.
+            if !ib.aspect_type_args.is_empty() {
+                return;
+            }
             // A negative impl (RFC-0081): conditional on the target's parameters, or for one instantiation.
             if !ib.generics.is_empty() {
                 self.neg_conditional_impl_bounds
