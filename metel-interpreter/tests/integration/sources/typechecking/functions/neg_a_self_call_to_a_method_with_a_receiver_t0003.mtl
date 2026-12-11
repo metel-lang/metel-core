@@ -1,0 +1,8 @@
+// RFC-0282: `Self::f` names only a function without a receiver; `get` takes `&self`.
+struct X { n: i64 }
+extend X {
+    fun get(&self) -> i64 { self.n }
+    fun other() -> i64 { Self::get() }
+}
+
+fun main() {}

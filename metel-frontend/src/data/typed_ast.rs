@@ -15,6 +15,15 @@ use crate::identity::{BindingId, FieldId, LocalId, VariantId};
 use crate::pipeline::name_resolution::name_resolver::ResolvedNames;
 use crate::pipeline::type_checking::type_engine::{TypeDefinitionRegistry, TypeScheme};
 
+/// RFC-0282: one aspect implementation of a type, by the aspect's identity and its type arguments,
+/// each spelled as the runtime keys an implementation's (`i64`, `Pair<i64, boolean>`). `arguments`
+/// is empty for an aspect without type parameters, and when they are not known at the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AspectSelection {
+    pub aspect_id: SymbolId,
+    pub arguments: Vec<String>,
+}
+
 /// How a method call is dispatched, resolved by the elaboration pass.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MethodDispatch {
@@ -453,6 +462,10 @@ pub enum TypedExpr {
         segments: Vec<String>,
         type_id: Option<SymbolId>,
         variant_id: Option<VariantId>,
+        /// RFC-0282: the aspect implementation for `type_id` that supplies the function this path
+        /// names, for `T::f` and a default body's `Self::f`. Such a path never reaches an inherent
+        /// function of the same name. `None` for a path written through a type's name.
+        aspect: Option<AspectSelection>,
         ty: Type,
         span: Span,
     },

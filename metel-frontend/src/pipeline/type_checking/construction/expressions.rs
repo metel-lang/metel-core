@@ -2695,6 +2695,9 @@ fn construct_expr_inner(
             })
         }
         Expr::Path(segments, _, span) => {
+            if let Some(path) = construct_aspect_function_path(segments, span, ctx)? {
+                return Ok(path);
+            }
             // For 2-segment paths, try method_env first (static methods, enum variant constructors).
             if let [type_name, member_name] = segments.as_slice() {
                 // A `module::Type::member` path written in full names the type through its module
@@ -2711,6 +2714,7 @@ fn construct_expr_inner(
                         segments: segments.clone(),
                         type_id: qualified.or_else(|| ctx.type_symbol_id(type_name)),
                         variant_id: None,
+                        aspect: None,
                         ty,
                         span: span.clone(),
                     });
@@ -2765,6 +2769,7 @@ fn construct_expr_inner(
                         segments: segments.clone(),
                         type_id,
                         variant_id: ctx.variant_id_for(type_id, member_name),
+                        aspect: None,
                         ty,
                         span: span.clone(),
                     });
@@ -3177,4 +3182,204 @@ fn chosen_aspect_method(
                 span,
             )
         })
+}
+
+/// RFC-0282: what `T::f` or a default body's `Self::f` names, once `T` or `Self` is a concrete type.
+pub(super) struct AspectFunction {
+    pub(super) owner_name: String,
+    pub(super) type_id: crate::identity::symbols::SymbolId,
+    pub(super) aspect: Option<crate::data::typed_ast::AspectSelection>,
+    pub(super) member: String,
+    /// The implementation's own signature, when it has one that is not a scheme: a generic
+    /// implementing type's function is instantiated at its call instead.
+    pub(super) declared: Option<Type>,
+}
+
+/// RFC-0282: `T::f`, in a generic body rebuilt for the call's types, and a default body's `Self::f`
+/// (`[Self, "..as A", f]`), as the path to the function that the type's implementation of the
+/// declaring aspect supplies; never an inherent function of the same name. `None` for any other path.
+fn construct_aspect_function_path(
+    segments: &[String],
+    span: &Span,
+    ctx: &mut ConstructCtx,
+) -> Result<Option<TypedExpr>, MetelError> {
+    let Some(function) = resolve_aspect_function(segments, span, ctx)? else {
+        return Ok(None);
+    };
+    let ty = match function.declared {
+        Some(ty) => ty,
+        None => ctx
+            .concrete_method_with_id(
+                &function.owner_name,
+                Some(function.type_id),
+                &function.member,
+            )
+            .cloned()
+            .ok_or_else(|| {
+                MetelError::internal(format!(
+                    "no type for `{}::{}`",
+                    function.owner_name, function.member
+                ))
+            })?,
+    };
+    Ok(Some(TypedExpr::Path {
+        segments: vec![function.owner_name, function.member],
+        type_id: Some(function.type_id),
+        variant_id: None,
+        aspect: function.aspect,
+        ty,
+        span: span.clone(),
+    }))
+}
+
+/// See [`construct_aspect_function_path`]; `None` for a path that is not `T::f` or `[Self, "..as A", f]`.
+pub(super) fn resolve_aspect_function(
+    segments: &[String],
+    span: &Span,
+    ctx: &mut ConstructCtx,
+) -> Result<Option<AspectFunction>, MetelError> {
+    let module = ctx.current_module.to_vec();
+    let Some(ConstructionPathHead {
+        owner,
+        aspects,
+        member,
+        known,
+    }) = construction_path_head(segments, span, ctx)?
+    else {
+        return Ok(None);
+    };
+    let Some(declaring) = aspects.into_iter().find(|aspect| {
+        ctx.registry
+            .aspect_method_defs_in(&module, aspect)
+            .is_some_and(|defs| defs.iter().any(|def| def.name == member))
+    }) else {
+        return Err(MetelError::internal(format!(
+            "no aspect supplies `{}::{member}` for `{owner}`",
+            segments[0]
+        )));
+    };
+    // A primitive is found by its name, as the written path `i64::f` is.
+    let (owner_name, type_id) = match &owner {
+        Type::Named(name, _, crate::data::types::NominalId(Some(type_id))) => {
+            (name.clone(), Some(*type_id))
+        }
+        other => {
+            let name = other.to_string();
+            let type_id = ctx.type_symbol_id(&name);
+            (name, type_id)
+        }
+    };
+    let Some(type_id) = type_id else {
+        return Err(MetelError::internal(format!(
+            "`{}::{member}` through `{owner}`, which has no declaration identity",
+            segments[0]
+        )));
+    };
+    // The implementation's aspect arguments, when the bound or the implementation being built says
+    // which; a function a super-aspect declares is selected by its aspect alone.
+    let arguments: Option<Vec<Type>> = known
+        .iter()
+        .find(|(aspect, _)| *aspect == declaring)
+        .map(|(_, arguments)| arguments.clone());
+    let spelled = |arguments: &[Type]| {
+        arguments
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    let declared = ctx
+        .registry
+        .aspect_method_variants(type_id, &member)
+        .iter()
+        .find(|variant| {
+            variant.aspect == declaring
+                && arguments
+                    .as_ref()
+                    .is_none_or(|arguments| spelled(&variant.arguments) == spelled(arguments))
+        })
+        .map(|variant| variant.ty.clone());
+    let aspect = ctx
+        .registry
+        .resolve_type_id(&module, &declaring)
+        .map(|aspect_id| crate::data::typed_ast::AspectSelection {
+            aspect_id,
+            arguments: arguments.as_deref().map(spelled).unwrap_or_default(),
+        });
+    Ok(Some(AspectFunction {
+        owner_name,
+        type_id,
+        aspect,
+        member,
+        declared,
+    }))
+}
+
+/// What `T::f` or `[Self, "..as A", f]` is written through, once `T` or `Self` is concrete.
+struct ConstructionPathHead {
+    owner: Type,
+    /// Where `f` is looked for, in order, without repeats.
+    aspects: Vec<String>,
+    member: String,
+    /// The aspect arguments of the implementations a bound or the implementation being built
+    /// names, by aspect.
+    known: Vec<(String, Vec<Type>)>,
+}
+
+fn construction_path_head(
+    segments: &[String],
+    span: &Span,
+    ctx: &ConstructCtx,
+) -> Result<Option<ConstructionPathHead>, MetelError> {
+    let module = ctx.current_module;
+    let mut head =
+        if let Some((head, aspect, member)) = crate::data::ast::split_aspect_qualified(segments) {
+            let target = if head == "Self" {
+                ctx.current_self_type_name.clone()
+            } else {
+                Some(head.to_string())
+            };
+            let Some(target) = target else {
+                return Err(MetelError::internal(format!(
+                    "`Self::{member}` constructed outside an implementation"
+                )));
+            };
+            let owner = match super::super::inference::primitive_type_from_name(&target) {
+                Some(primitive) => primitive,
+                None => Type::Named(
+                    target.clone(),
+                    Vec::new(),
+                    crate::data::types::NominalId(ctx.type_symbol_id(&target)),
+                ),
+            };
+            let mut aspects = vec![aspect.to_string()];
+            aspects.extend(ctx.registry.aspect_super_closure(module, aspect));
+            ConstructionPathHead {
+                owner,
+                aspects,
+                member: member.to_string(),
+                known: ctx.impl_aspect.iter().cloned().collect(),
+            }
+        } else if let [head, member] = segments
+            && let Some(tv) = ctx.generic_param_names.get(head).copied()
+        {
+            let owner = resolved_to_type(&InferType::Var(tv), ctx.subst, span)?;
+            let mut aspects = Vec::new();
+            let mut known = Vec::new();
+            for witness in ctx.aspect_witnesses.iter().filter(|w| w.receiver == owner) {
+                aspects.push(witness.aspect.clone());
+                aspects.extend(ctx.registry.aspect_super_closure(module, &witness.aspect));
+                known.push((witness.aspect.clone(), witness.arguments.clone()));
+            }
+            ConstructionPathHead {
+                owner,
+                aspects,
+                member: member.clone(),
+                known,
+            }
+        } else {
+            return Ok(None);
+        };
+    let mut seen = std::collections::HashSet::new();
+    head.aspects.retain(|aspect| seen.insert(aspect.clone()));
+    Ok(Some(head))
 }

@@ -234,6 +234,7 @@ pub fn expand(graph: &mut ModuleGraph) -> Result<(), MetelError> {
             synthetic_imports: Vec::new(),
             synthetic_type_names: HashMap::new(),
             self_target: None,
+            self_aspect: None,
         };
         ex.walk_program(&mut m.program)?;
         prune_erased_alias_paths(
@@ -626,13 +627,16 @@ fn expand_refs(
 /// traversal alias expansion does with the names as one block-local frame of
 /// parameterless aliases. For code lifted out of the scope that gave those names meaning
 /// (an aspect's inherited default method copied into an impl: its type parameters and
-/// associated types stand for the impl's arguments and definitions).
+/// associated types stand for the impl's arguments and definitions). `self_target`, the impl's
+/// target, is what the copy's `Self` paths name (RFC-0282): `[Self, "..as A", f]` becomes the
+/// target's implementation of `f`.
 ///
 /// # Errors
 /// Propagates an error the traversal raises; none is expected for parameterless frames.
 pub(crate) fn substitute_type_names_in_block(
     block: &mut Block,
     names: &HashMap<&str, &TypeExpr>,
+    self_target: Option<&str>,
 ) -> Result<(), MetelError> {
     let span = Span {
         start: 0,
@@ -668,7 +672,8 @@ pub(crate) fn substitute_type_names_in_block(
         local_type_names: &local_type_names,
         synthetic_imports: Vec::new(),
         synthetic_type_names: HashMap::new(),
-        self_target: None,
+        self_target: self_target.map(|target| target.split("::").map(str::to_string).collect()),
+        self_aspect: None,
     };
     ex.walk_block(block)
 }
@@ -688,6 +693,9 @@ struct Expander<'a> {
     /// The written type of the innermost `extend` block whose methods are being walked: what `Self`
     /// names at the head of a brace literal or as a constructor callee (RFC-0100 section 3).
     self_target: Option<Vec<String>>,
+    /// The aspect whose default bodies are being walked: a `Self::f` there names the
+    /// implementation's own `f` (RFC-0282), so it becomes `[Self, "..as A", f]`.
+    self_aspect: Option<String>,
 }
 
 impl Expander<'_> {
@@ -824,14 +832,25 @@ impl Expander<'_> {
     /// type. A parameterised alias, or one whose target is a tuple / function /
     /// reference type, is left untouched — it is meaningless in value position and
     /// the later passes will say so.
-    /// `Self` at the head of a brace literal's path or a constructor callee, inside an `extend`
-    /// block, is the type that block extends (RFC-0100 section 3): `Self { .. }`, `Self::V { .. }`
-    /// and `Self(..)` construct it as its written name would.
+    /// `Self` at the head of a brace literal's path, a constructor callee or a value path, inside an
+    /// `extend` block, is the type that block extends (RFC-0100 section 3, RFC-0282): `Self { .. }`,
+    /// `Self::V { .. }`, `Self(..)` and `Self::f(..)` mean what the type's written name would.
     fn rewrite_self_head(&self, segs: &mut Vec<String>) {
         if segs.first().is_some_and(|head| head == "Self")
             && let Some(target) = &self.self_target
         {
             segs.splice(0..1, target.iter().cloned());
+        }
+    }
+
+    /// RFC-0282: in a default body of aspect `A`, `Self::f` names the implementation's `f`. So does
+    /// a defaults companion's call through the implementing type (RFC-0248), which must not reach
+    /// an inherent `f` of the same name either.
+    fn qualify_self_path(&self, segs: &mut Vec<String>) {
+        if let (Some(aspect), [head, _]) = (&self.self_aspect, segs.as_slice())
+            && (head == "Self" || head == crate::data::ast::IMPL_TYPE_SEGMENT)
+        {
+            segs.insert(1, crate::data::ast::aspect_qualifier(aspect));
         }
     }
 
@@ -938,6 +957,7 @@ impl Expander<'_> {
                     _ => None,
                 };
                 let outer = std::mem::replace(&mut self.self_target, target);
+                let outer_aspect = self.self_aspect.take();
                 for m in &mut ib.methods {
                     self.walk_generics(&mut m.generics)?;
                     if let Some(wc) = &mut m.where_clause {
@@ -949,22 +969,14 @@ impl Expander<'_> {
                     }
                     self.walk_block(&mut m.body)?;
                 }
+                self.self_aspect = outer_aspect;
                 self.self_target = outer;
             }
             Decl::Aspect(ad) => {
                 for argument in ad.supers.iter_mut().flat_map(|entry| &mut entry.args) {
                     self.subst_type(argument)?;
                 }
-                for m in &mut ad.methods {
-                    self.walk_generics(&mut m.generics)?;
-                    self.walk_params(&mut m.params)?;
-                    if let Some(rt) = &mut m.return_type {
-                        self.subst_type(rt)?;
-                    }
-                    if let Some(body) = &mut m.default_body {
-                        self.walk_block(body)?;
-                    }
-                }
+                self.walk_aspect_methods(&ad.name, &mut ad.methods)?;
             }
             Decl::Let(ld) => {
                 if let Some(t) = &mut ld.type_ann {
@@ -981,6 +993,31 @@ impl Expander<'_> {
             }
             Decl::Stmt(s) => self.walk_stmt(s)?,
         }
+        Ok(())
+    }
+
+    /// An aspect's methods. A default body's `Self` is no type known here: it is bound to each
+    /// implementation when the body is checked for it, and its `Self::f` names that
+    /// implementation's `f` (RFC-0282).
+    fn walk_aspect_methods(
+        &mut self,
+        aspect: &str,
+        methods: &mut [crate::data::ast::AspectMethod],
+    ) -> Result<(), MetelError> {
+        let outer = self.self_target.take();
+        let outer_aspect = self.self_aspect.replace(aspect.to_string());
+        for m in methods {
+            self.walk_generics(&mut m.generics)?;
+            self.walk_params(&mut m.params)?;
+            if let Some(rt) = &mut m.return_type {
+                self.subst_type(rt)?;
+            }
+            if let Some(body) = &mut m.default_body {
+                self.walk_block(body)?;
+            }
+        }
+        self.self_aspect = outer_aspect;
+        self.self_target = outer;
         Ok(())
     }
 
@@ -1195,8 +1232,14 @@ impl Expander<'_> {
             | Expr::ResolvedPath { .. }
             | Expr::Continue(_) => {}
             // A value path (`E::Variant`, `Alias::assoc()`) or a record
-            // projection (`P.{ f }`) may lead with a type-alias name.
-            Expr::Path(segs, _, _) => self.rewrite_value_path(segs)?,
+            // projection (`P.{ f }`) may lead with a type-alias name. RFC-0282: inside an `extend`
+            // block, `Self::f` is exactly the path `X::f` through the type the block extends,
+            // in nested local functions too.
+            Expr::Path(segs, _, _) => {
+                self.rewrite_self_head(segs);
+                self.qualify_self_path(segs);
+                self.rewrite_value_path(segs)?;
+            }
             Expr::RecordProjection { path, .. } => self.rewrite_value_path(path)?,
             Expr::Array(elems, _) => {
                 for e in elems {

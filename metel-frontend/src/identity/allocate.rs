@@ -770,6 +770,9 @@ pub(crate) fn allocate_inherited_body(
             .filter(|(_, binding)| matches!(binding, BindingId::Global(_)))
             .map(|(span, binding)| (span.clone(), *binding))
             .collect(),
+        // Keyed by method name, not by position: a keyword call in the inherited body binds
+        // against the same declarations the source body's does (RFC-0223, RFC-0282).
+        method_params: source.method_params(),
         ..BindingSpans::default()
     };
     spans
