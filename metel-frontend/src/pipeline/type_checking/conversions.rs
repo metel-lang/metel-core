@@ -590,12 +590,25 @@ fn type_expr_to_infer_in_context(
         // A bare binder is already a row. A written `..T` instead defers extraction
         // until T is known. An anonymous `..` stays a placeholder until freshened.
         TypeExpr::RowArg(tail) => generics.and_then(|g| g.var_for_tail(tail)).map_or_else(
-            || {
-                InferType::Named(
+            || match &tail.var {
+                // RFC-0254 (row-extraction legality-1): `..Point` is the row of the type's public
+                // fields, extracted once the type is known (metel-core#2472).
+                Some(name) if !tail.bare => {
+                    let view = InferType::RowView(Box::new(type_expr_to_infer_in_context(
+                        &TypeExpr::Named(name.clone(), vec![], tail.span.clone().into()),
+                        generics,
+                        self_ty_name,
+                        assoc_ctx,
+                    )));
+                    assoc_ctx.map_or(view.clone(), |ctx| {
+                        ctx.registry.resolve_row_views(ctx.current_module, &view)
+                    })
+                }
+                _ => InferType::Named(
                     ANONYMOUS_ROW_PLACEHOLDER.to_string(),
                     vec![],
                     crate::data::types::NominalId::NONE,
-                )
+                ),
             },
             |tv| {
                 let variable = InferType::Var(tv);

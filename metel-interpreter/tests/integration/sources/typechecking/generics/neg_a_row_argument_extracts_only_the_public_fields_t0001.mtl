@@ -1,0 +1,7 @@
+// metel-core#2472: `..Secret` is `.{ .id: i64 }`: the private `hidden` is not part of the row, so a value
+// that carries it is not a `Packet<..Secret>`.
+struct Secret { pub id: i64, hidden: i64 }
+struct Packet<..R> { pub data: .{ R } }
+fun main() {
+    let p: Packet<..Secret> := Packet(data = .{ .id = 7, .hidden = 1 });
+}
