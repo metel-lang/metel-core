@@ -990,6 +990,8 @@ fn register_program_decls(
                                 current_module_path,
                                 target_name,
                                 aspect_name,
+                                impl_aspect_arguments(ib, current_module_path, registry)
+                                    .unwrap_or_default(),
                                 bindings,
                             );
                         }

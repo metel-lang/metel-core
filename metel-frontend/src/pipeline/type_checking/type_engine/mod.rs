@@ -3205,7 +3205,36 @@ pub type RowDecompositions = HashMap<TypeVar, RowDecomposition>;
 /// The argument lists of the bounds that name each aspect on a parameter, one per bound and in the order
 /// written: a parameter may be bounded by one aspect more than once (`X: Conv<i64> + Conv<String>`,
 /// metel-core#2317). A bound without arguments contributes an empty list.
+/// One impl's associated-type bindings, with the aspect arguments it implements (RFC-0228 section 1.4).
+pub type AssocTypesAt = (Vec<Type>, HashMap<String, Type>);
+
 pub type AspectTypeArguments = HashMap<(TypeVar, String), Vec<Vec<InferType>>>;
+
+/// The arguments of the one bound of `aspect` on the scheme's quantified variable `base`, with `apply`
+/// taking them to the call's types; `None` when no bound or several name arguments, or they are not
+/// concrete yet.
+pub fn projection_bound_arguments(
+    scheme: &TypeScheme,
+    base: usize,
+    aspect: &str,
+    apply: impl Fn(&InferType) -> InferType,
+) -> Option<Vec<Type>> {
+    let mut lists = scheme
+        .aspect_arguments
+        .get(base)?
+        .iter()
+        .filter(|(name, arguments)| name == aspect && !arguments.is_empty());
+    let (_, arguments) = lists.next()?;
+    if lists.next().is_some() {
+        return None;
+    }
+    arguments
+        .iter()
+        .map(|argument| {
+            super::conversions::infer_type_to_type(&apply(argument), &Span::new(0, 0, "")).ok()
+        })
+        .collect()
+}
 
 /// Add the bounds of a second source to `into`, leaving out those it already states.
 pub fn merge_aspect_arguments(into: &mut AspectTypeArguments, from: AspectTypeArguments) {
@@ -4133,6 +4162,9 @@ pub struct TypeDefinitionRegistry {
     /// (`target_type_id`, `aspect_name`) → assoc-type-name → concrete Type, RFC-0082 §2.
     /// Populated only for concrete (non-generic) impls.
     impl_assoc_types: HashMap<(SymbolId, String), HashMap<String, Type>>,
+    /// The same bindings per aspect argument list: two impls of one aspect for different
+    /// arguments may bind different associated types (RFC-0228 section 1.4, metel-core#2063).
+    impl_assoc_types_at: HashMap<(SymbolId, String), Vec<AssocTypesAt>>,
     /// Where each positive impl of an aspect for a nominal type came from, to say why it does not apply to a
     /// residual (RFC-0211 rule 7): written at a span, or derived by a clause.
     impl_origins: HashMap<(SymbolId, String), ImplOrigin>,
@@ -4574,6 +4606,7 @@ impl TypeDefinitionRegistry {
             symbols: Rc::new(HashMap::new()),
             scopes: Rc::new(HashMap::new()),
             impl_assoc_types: HashMap::new(),
+            impl_assoc_types_at: HashMap::new(),
             impl_origins: HashMap::new(),
         }
     }
@@ -5401,7 +5434,8 @@ impl TypeDefinitionRegistry {
                 }
             }
             if !bindings.is_empty() {
-                self.register_impl_assoc_types(module, name, aspect, bindings);
+                let arguments = concrete(&ib.aspect_type_args, self);
+                self.register_impl_assoc_types(module, name, aspect, arguments, bindings);
             }
         }
     }
@@ -7716,15 +7750,58 @@ impl TypeDefinitionRegistry {
         current_module: &[String],
         target: &str,
         aspect: &str,
+        arguments: Vec<Type>,
         bindings: HashMap<String, Type>,
     ) {
         let Some(target_id) = self.resolve_type_key(current_module, target) else {
             return;
         };
+        let at = self
+            .impl_assoc_types_at
+            .entry((target_id, aspect.to_string()))
+            .or_default();
+        if !at.iter().any(|(known, _)| *known == arguments) {
+            at.push((arguments, bindings.clone()));
+        }
         self.impl_assoc_types
             .entry((target_id, aspect.to_string()))
             .or_default()
             .extend(bindings);
+    }
+
+    /// As [`impl_assoc_type_for`](Self::impl_assoc_type_for), in the impl of `aspect` at `arguments`
+    /// when the projection's bound names them (RFC-0228 section 1.4). Without arguments, a type
+    /// whose impls of the aspect bind `assoc` differently has no one answer: `None`.
+    #[must_use]
+    pub fn impl_assoc_type_through(
+        &self,
+        current_module: &[String],
+        target: &str,
+        identity: &crate::data::types::NominalId,
+        aspect: &str,
+        arguments: Option<&[Type]>,
+        assoc_name: &str,
+    ) -> Option<&Type> {
+        let target_id = identity
+            .get()
+            .or_else(|| self.resolve_type_key(current_module, target))?;
+        if let Some(impls) = self
+            .impl_assoc_types_at
+            .get(&(target_id, aspect.to_string()))
+        {
+            if let Some(arguments) = arguments {
+                return impls
+                    .iter()
+                    .find(|(known, _)| known.as_slice() == arguments)
+                    .and_then(|(_, bindings)| bindings.get(assoc_name));
+            }
+            let mut found = impls
+                .iter()
+                .filter_map(|(_, bindings)| bindings.get(assoc_name));
+            let first = found.next()?;
+            return found.all(|other| other == first).then_some(first);
+        }
+        self.impl_assoc_type_for(current_module, target, identity, aspect, assoc_name)
     }
 
     /// Remember how the impl of `aspect` for the nominal type `target` came to exist (RFC-0211 rule 7). The first

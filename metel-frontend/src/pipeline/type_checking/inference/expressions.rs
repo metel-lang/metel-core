@@ -1119,6 +1119,7 @@ fn infer_expr_inner(
                     ctx.add_expected_constraint(arg_ty.clone(), param_ty.clone(), span.clone());
                 }
                 note_closure_arguments(args, &params, span, ctx);
+                constrain_call_projections(callee_name, &scheme, &renaming, span, ctx)?;
                 return Ok(*ret);
             }
 
@@ -2347,13 +2348,26 @@ fn infer_expr_inner(
                         }
                         let aspect_arguments = super::bound_aspect_arguments(ctx, *tv, aspect_name)
                             .ok_or_else(|| ambiguous_bound_arguments(aspect_name, span))?;
-                        let alias_types = ctx
+                        let mut alias_types: HashMap<String, InferType> = ctx
                             .aspect_generics(aspect_name)
                             .into_iter()
                             .flatten()
                             .cloned()
                             .zip(aspect_arguments)
                             .collect();
+                        // `Self::Item` in the method's signature is the projection through this
+                        // bound, the same placeholder a bare `Item` gets below (metel-core#2063).
+                        let assoc_names: Vec<String> = ctx
+                            .aspect_assoc_type_decls(aspect_name)
+                            .into_iter()
+                            .flatten()
+                            .map(|decl| decl.name.clone())
+                            .collect();
+                        for assoc in assoc_names {
+                            let projection =
+                                ctx.fresh_assoc_projection_var(*tv, aspect_name, &assoc);
+                            alias_types.insert(assoc, InferType::Var(projection));
+                        }
                         let signature_env = SignatureEnv {
                             generic_vars: method_generic_map,
                             alias_types,
@@ -4279,6 +4293,70 @@ fn keyword_callee_is_defined(callee: &Expr, ctx: &mut InferContext) -> bool {
 
 /// The error for a method call that more than one impl of one aspect, for different type arguments, could
 /// answer (metel-core#1987).
+/// RFC-0082 section 3 with RFC-0228 section 1.4: a projection `X::Item` in a generic callee's signature
+/// is, at a call whose arguments make `X` concrete, the `Item` of `X`'s impl of the aspect the bound
+/// names (at its arguments). Unresolved here, it was free and took any type the call site wanted
+/// (metel-core#2063).
+fn constrain_call_projections(
+    callee_name: &str,
+    scheme: &crate::pipeline::type_checking::type_engine::TypeScheme,
+    renaming: &HashMap<TypeVar, TypeVar>,
+    span: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+) -> Result<(), MetelError> {
+    if scheme.assoc_projections.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    // A callee of this module, still being inferred, has its bounds' arguments in the registry only.
+    let with_arguments;
+    let scheme = match ctx.registry().fun_aspect_arguments_for(callee_name) {
+        Some(arguments) if scheme.aspect_arguments.iter().all(Vec::is_empty) => {
+            with_arguments = scheme.clone().with_aspect_arguments(arguments);
+            &with_arguments
+        }
+        _ => scheme,
+    };
+    let solved = ctx.solve()?;
+    let mut renamed = Substitution::new();
+    for (from, to) in renaming {
+        renamed.bind(*from, InferType::Var(*to));
+    }
+    let mut resolved = Vec::new();
+    for (base_pos, aspect, assoc, placeholder) in scheme.assoc_projections.iter().flatten() {
+        let base = scheme.quantified_vars[*base_pos];
+        let fresh_base = renaming.get(&base).copied().unwrap_or(base);
+        let InferType::Named(name, _, identity) = solved.apply(&InferType::Var(fresh_base)) else {
+            continue;
+        };
+        let Some(&fresh_placeholder) = renaming.get(placeholder) else {
+            continue;
+        };
+        let arguments = crate::pipeline::type_checking::type_engine::projection_bound_arguments(
+            scheme,
+            *base_pos,
+            aspect,
+            |ty| solved.apply(&renamed.apply(ty)),
+        );
+        if let Some(ty) = ctx.registry().impl_assoc_type_through(
+            ctx.current_module_path(),
+            &name,
+            &identity,
+            aspect,
+            arguments.as_deref(),
+            assoc,
+        ) {
+            resolved.push((
+                fresh_placeholder,
+                crate::pipeline::type_checking::type_engine::type_to_infer(ty),
+            ));
+        }
+    }
+    for (placeholder, ty) in resolved {
+        ctx.add_expected_constraint(InferType::Var(placeholder), ty, span.clone());
+    }
+    Ok(())
+}
+
 /// The distinct implementations of one aspect, for different type arguments, that each supply the
 /// function `X::member` names; empty when there are not two of them or an inherent `member` comes
 /// first (RFC-0228).
