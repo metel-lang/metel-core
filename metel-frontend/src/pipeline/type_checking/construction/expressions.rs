@@ -3136,11 +3136,28 @@ fn chosen_aspect_method(
     let Some(owner) = struct_id.or_else(|| ctx.written_type_id(struct_name)) else {
         return Ok(None);
     };
+    let receiver = peel_type_references(receiver);
     let competing = ctx.registry.competing_aspect_methods(owner, method);
     if competing.is_empty() {
-        return Ok(None);
+        // A direct call finds an inherent method of this name first (metel-core#2478). In a
+        // generic body rebuilt for this receiver, a call through a bound that proves an aspect
+        // providing the method reaches the aspect's instead (metel-core#2479).
+        if !ctx.registry.has_inherent_method(owner, method) {
+            return Ok(None);
+        }
+        return Ok(ctx
+            .registry
+            .aspect_method_variants(owner, method)
+            .iter()
+            .find(|variant| {
+                ctx.aspect_witnesses.iter().any(|witness| {
+                    &witness.receiver == receiver
+                        && witness.aspect == variant.aspect
+                        && witness.arguments == variant.arguments
+                })
+            })
+            .cloned());
     }
-    let receiver = peel_type_references(receiver);
     competing
         .iter()
         .find(|variant| {

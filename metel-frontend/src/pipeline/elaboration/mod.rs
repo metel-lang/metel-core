@@ -207,6 +207,13 @@ fn build_aspect_method_map(
         }
     }
 
+    // A type's inherent method of the same name is found first, so its dot calls dispatch to
+    // the inherent method, not the aspect's (`implementing-an-aspect.legality-16`,
+    // metel-core#2478). The aspect's method stays reachable through a bound.
+    map.retain(|(type_id, method), _| {
+        !type_id.is_some_and(|owner| registry.has_inherent_method(owner, method))
+    });
+
     Ok(map)
 }
 
