@@ -1,0 +1,11 @@
+runner = "full_pipeline"
+[options]
+error = ["T0013"]
+spec = ["spec.declarations.aspects.implementing-an-aspect.legality-17"]
+
+[expect]
+status = "typecheck_error"
+code = "T0013"
+contains = "both `B` and `A` provide"
+line = 7
+col = 15
