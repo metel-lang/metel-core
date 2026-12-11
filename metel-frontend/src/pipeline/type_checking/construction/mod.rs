@@ -166,6 +166,13 @@ struct ConstructCtx<'a> {
     /// its concrete types implement (`X: Conv<i64>` with `X := L`: `L` implements `Conv<i64>`). A method call
     /// on such a type that two impls of one aspect could answer follows them (metel-core#1987).
     aspect_witnesses: Vec<AspectWitness>,
+    /// The rebuilt generic body's type parameters by name, for `T::f` (RFC-0282). Empty outside
+    /// construction-at-call-time.
+    // resolution-freeze-allow: the type parameter names of the one generic body being rebuilt, unique within that function's scheme; a `T` written in its body is a path segment, read once at `T::f` (RFC-0282).
+    generic_param_names: HashMap<String, TypeVar>,
+    /// The aspect, with its type arguments, of the implementation whose default bodies are being
+    /// built: what a default body's `Self::f` selects (RFC-0282).
+    impl_aspect: Option<(String, Vec<Type>)>,
     /// Module path being constructed; used to assign `def_id` to
     /// top-level functions and to resolve constructed struct/enum types to their
     /// type `SymbolId` (METEL-185 / ADR-0041).
@@ -265,6 +272,8 @@ impl<'a> ConstructCtx<'a> {
             loop_depth: 0,
             generic_params: HashMap::new(),
             aspect_witnesses: Vec::new(),
+            generic_param_names: HashMap::new(),
+            impl_aspect: None,
             current_module,
             resolved_facts,
             inherited_method_ordinals: HashMap::new(),
@@ -1473,6 +1482,7 @@ pub(super) fn construct_generic_body(
         }
         ctx.generic_params = gp;
     }
+    ctx.generic_param_names = generic_param_names(scheme, &renaming);
 
     ctx.aspect_witnesses = aspect_witnesses(
         scheme,
@@ -3147,4 +3157,18 @@ fn typed_place_field_ty(
             field_span,
         )),
     }
+}
+
+/// A rebuilt generic body's type parameters by name, each as its fresh variable (RFC-0282 `T::f`).
+fn generic_param_names(
+    scheme: &TypeScheme,
+    renaming: &HashMap<TypeVar, TypeVar>,
+    // resolution-freeze-allow: the type parameter names of the one generic body being rebuilt, unique within that function's scheme; a `T` written in its body is a path segment, read once at `T::f` (RFC-0282).
+) -> HashMap<String, TypeVar> {
+    scheme
+        .param_names
+        .iter()
+        .zip(&scheme.quantified_vars)
+        .filter_map(|(name, orig_var)| Some((name.clone(), *renaming.get(orig_var)?)))
+        .collect()
 }

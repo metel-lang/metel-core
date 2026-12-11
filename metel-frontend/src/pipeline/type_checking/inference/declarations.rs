@@ -1499,6 +1499,7 @@ pub(super) fn infer_fun_decl(
         .iter()
         .map(|var| names_by_var.get(var).cloned().unwrap_or_default())
         .collect();
+    reject_unreachable_type_parameter_calls(&fun.generics, &fun.body, &scheme, &fun.name)?;
     // Keep declared bounds on the locally callable scheme as well as in the
     // registry.  Construction has historically consulted the latter, but the
     // definition-time forwarding check instantiates this scheme directly.
@@ -2468,7 +2469,11 @@ pub(super) fn infer_impl_method(
         install_assoc_eq_facts(ctx, &method_assoc_eq_with_impl, &method.span);
         let saved_row_field_vars = ctx.swap_row_field_vars();
         let saved_ret = ctx.push_return_type(ret_ty.clone());
-        let body_ty = infer_block(&method.body, ctx, fun_generalizations)?;
+        // A generic impl's copy of a default body keeps its aspect-qualified `Self` paths (RFC-0282).
+        let saved_self = ctx.swap_self_type(Some(target_name.to_string()));
+        let body_ty = infer_block(&method.body, ctx, fun_generalizations);
+        ctx.swap_self_type(saved_self);
+        let body_ty = body_ty?;
         let return_span = method
             .body
             .tail
@@ -3158,10 +3163,12 @@ pub(super) fn infer_default_aspect_method(
         ctx.bind_mono(&p.name, pt.clone(), is_mutable);
     }
     let saved_type_params = ctx.swap_type_params(generic_map);
+    let saved_self = ctx.swap_self_type(Some(target_name.to_string()));
     let saved_ret = ctx.push_return_type(ret_ty.clone());
     let body_ty = infer_block(body, ctx, fun_generalizations)?;
     constrain_at_declared_boundary(ctx, body_ty, ret_ty.clone(), body.span.clone());
     ctx.pop_return_type(saved_ret);
+    ctx.swap_self_type(saved_self);
     ctx.swap_type_params(saved_type_params);
     ctx.flow_exit_body(saved_flow);
     ctx.leave_enclosing_fun();
@@ -3230,5 +3237,42 @@ fn freshen_anonymous_row_args_with_vars(
 fn defer_closure_checks(value: &Expr, ctx: &mut InferContext) {
     if let Expr::Closure { span, .. } = value {
         ctx.defer_closure_checks(span);
+    }
+}
+
+/// RFC-0282: `T::f` runs in a generic body rebuilt for the call's types, which are recovered from the
+/// arguments and the result. A type parameter that occurs in neither is not in the scheme, so no call
+/// can say what it stands for. Until a call carries its type arguments (metel-core#2482), a `T::f`
+/// through such a parameter is rejected here rather than failing when the body is rebuilt.
+fn reject_unreachable_type_parameter_calls(
+    generics: &[crate::data::ast::GenericParam],
+    body: &crate::data::ast::Block,
+    scheme: &crate::pipeline::type_checking::TypeScheme,
+    fun_name: &str,
+) -> Result<(), MetelError> {
+    let quantified: std::collections::HashSet<&str> =
+        scheme.param_names.iter().map(String::as_str).collect();
+    let mut found: Option<(String, String, crate::data::ast::Span)> = None;
+    crate::data::decl_walk::for_each_expression(body, &mut |expr| {
+        if found.is_none()
+            && let crate::data::ast::Expr::Path(segments, _, span) = expr
+            && let [head, member] = segments.as_slice()
+            && generics
+                .iter()
+                .any(|generic| generic.name == *head && !generic.is_row && !generic.is_record)
+            && !quantified.contains(head.as_str())
+        {
+            found = Some((head.clone(), member.clone(), span.clone()));
+        }
+    });
+    match found {
+        Some((head, member, span)) => Err(MetelError::type_error(
+            TypeErrorCode::T0002,
+            format!(
+                "cannot call `{head}::{member}`: `{head}` occurs in no parameter and not in the result of `{fun_name}`, so a call cannot yet say what it stands for (metel-core#2482)"
+            ),
+            &span,
+        )),
+        None => Ok(()),
     }
 }

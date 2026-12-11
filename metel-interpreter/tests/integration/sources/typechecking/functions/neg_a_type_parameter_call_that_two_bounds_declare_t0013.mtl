@@ -1,0 +1,6 @@
+// RFC-0282: two aspects in `T`'s bounds both declare `make`; there is no qualified spelling.
+aspect A { fun make() -> Self; }
+aspect B { fun make() -> Self; }
+fun both<T: A + B>() -> T { T::make() }
+
+fun main() {}

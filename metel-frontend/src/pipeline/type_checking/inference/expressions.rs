@@ -2842,6 +2842,9 @@ fn infer_expr_inner(
             Ok(break_var)
         }
         Expr::Path(segments, _, span) => {
+            if let Some(ty) = infer_aspect_function_path(segments, span, ctx)? {
+                return Ok(ty);
+            }
             // For 2-segment paths, first try TypeName::member (static methods, enum variants).
             if let [type_name, member_name] = segments.as_slice() {
                 // `module::Type::member` written in full: the type is the one the module prefix
@@ -3720,6 +3723,10 @@ fn inferred_construction(
             member,
             path_span,
         } => {
+            // RFC-0282: `T::f` through a type parameter calls a function; it constructs nothing.
+            if ctx.type_params().contains_key(type_name) {
+                return None;
+            }
             let qualified = registry
                 .qualified_path(module, path_span)
                 .map(|path| path.type_id);
@@ -4518,4 +4525,245 @@ fn ambiguous_bound_arguments(aspect: &str, span: &crate::data::ast::Span) -> Met
         ),
         span,
     )
+}
+
+/// RFC-0282: a path call through a type parameter, `T::f`, or a default body's `Self::f`, which the
+/// alias pass made `[Self, "..as A", f]`. Both name a function without a receiver that an aspect
+/// declares: one in `T`'s bounds, or `A` and the aspects it requires. The function is typed from
+/// that declaration with `Self` standing for `T` or the implementing type. `None` for any other path.
+fn infer_aspect_function_path(
+    segments: &[String],
+    span: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+) -> Result<Option<InferType>, MetelError> {
+    let Some(path) = aspect_path_head(segments, ctx) else {
+        return Ok(None);
+    };
+    let (aspect, def) = declaring_aspect_function(&path, span, ctx)?;
+    let ty = aspect_function_type(&path, &aspect, &def, span, ctx)?;
+    // The path names a function value the declaring aspect owns; a generic body's abstract form
+    // reads it as that static member.
+    let module = ctx.current_module_path().to_vec();
+    if let Some(aspect_id) = ctx.registry().resolve_type_id(&module, &aspect) {
+        ctx.record_definition_static_path_of(span, aspect_id, &path.member);
+    }
+    Ok(Some(ty))
+}
+
+/// What an aspect-function path (`T::f`, `[Self, "..as A", f]`) is written through.
+struct AspectPathHead {
+    head: String,
+    member: String,
+    /// What `Self` stands for in the declaration: `T`, or the implementing type.
+    self_ty: InferType,
+    /// Where `f` is looked for, in order, without repeats.
+    aspects: Vec<String>,
+    /// `A` of a default body's `[Self, "..as A", f]`.
+    qualifying: Option<String>,
+    /// `T` of `T::f`.
+    bound_var: Option<TypeVar>,
+}
+
+fn aspect_path_head(segments: &[String], ctx: &mut InferContext) -> Option<AspectPathHead> {
+    let module = ctx.current_module_path().to_vec();
+    let mut path =
+        if let Some((head, aspect, member)) = crate::data::ast::split_aspect_qualified(segments) {
+            let mut aspects = vec![aspect.to_string()];
+            aspects.extend(ctx.registry().aspect_super_closure(&module, aspect));
+            AspectPathHead {
+                head: head.to_string(),
+                member: member.to_string(),
+                self_ty: implementing_self_type(&module, ctx),
+                aspects,
+                qualifying: Some(aspect.to_string()),
+                bound_var: None,
+            }
+        } else if let [head, member] = segments
+            && let Some(tv) = ctx.type_params().get(head.as_str()).copied()
+        {
+            let mut aspects = Vec::new();
+            for bound in ctx.bounds_for_type_var(tv).unwrap_or_default() {
+                if let Some(name) = bound.aspect_name() {
+                    aspects.push(name.to_string());
+                    aspects.extend(ctx.registry().aspect_super_closure(&module, name));
+                }
+            }
+            AspectPathHead {
+                head: head.clone(),
+                member: member.clone(),
+                self_ty: InferType::Var(tv),
+                aspects,
+                qualifying: None,
+                bound_var: Some(tv),
+            }
+        } else {
+            return None;
+        };
+    let mut seen = std::collections::HashSet::new();
+    path.aspects.retain(|aspect| seen.insert(aspect.clone()));
+    Some(path)
+}
+
+/// The type whose implementation a default body is checked for, as `Self` there: a generic type
+/// stands for some instance of itself. Without one, the body's own `Self`, or a fresh variable.
+fn implementing_self_type(module: &[String], ctx: &mut InferContext) -> InferType {
+    let Some(target) = ctx.current_self_type().map(str::to_string) else {
+        return match ctx.type_params().get("Self") {
+            Some(tv) => InferType::Var(*tv),
+            None => ctx.fresh_var(),
+        };
+    };
+    if let Some(primitive) = super::primitive_type_from_name(&target) {
+        return InferType::Concrete(primitive);
+    }
+    let id = ctx.registry().resolve_type_id(module, &target);
+    let arity = id
+        .and_then(|id| {
+            ctx.registry()
+                .struct_generic_names_by_id(id)
+                .map(Vec::len)
+                .or_else(|| {
+                    ctx.registry()
+                        .enum_info_by_id(id)
+                        .map(|info| info.type_params.len())
+                })
+        })
+        .unwrap_or(0);
+    let arguments = (0..arity).map(|_| ctx.fresh_var()).collect();
+    InferType::Named(target, arguments, crate::data::types::NominalId(id))
+}
+
+/// The one aspect among `path.aspects` that declares `path.member`, with that declaration: an error
+/// when none does (`T0003`), when more than one does (`T0013`), or when it takes a receiver (`T0003`).
+fn declaring_aspect_function(
+    path: &AspectPathHead,
+    span: &crate::data::ast::Span,
+    ctx: &InferContext,
+) -> Result<(String, crate::data::ast::AspectMethod), MetelError> {
+    let module = ctx.current_module_path();
+    let (head, member) = (&path.head, &path.member);
+    let declaring: Vec<(String, crate::data::ast::AspectMethod)> = path
+        .aspects
+        .iter()
+        .filter_map(|aspect| {
+            let def = ctx
+                .registry()
+                .aspect_method_defs_in(module, aspect)?
+                .iter()
+                .find(|def| def.name == *member)?;
+            Some((aspect.clone(), def.clone()))
+        })
+        .collect();
+    let (aspect, def) = match declaring.as_slice() {
+        [] => {
+            let searched = match &path.qualifying {
+                Some(aspect) => format!("neither `{aspect}` nor an aspect it requires"),
+                None => format!("no aspect in the bounds of `{head}`"),
+            };
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0003,
+                format!(
+                    "unresolved path `{head}::{member}`: {searched} declares a function `{member}`"
+                ),
+                span,
+            ));
+        }
+        [(aspect, def)] => (aspect.clone(), def.clone()),
+        [(first, _), (second, _), ..] => {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0013,
+                format!(
+                    "ambiguous call `{head}::{member}`: both `{first}` and `{second}` declare a function `{member}`"
+                ),
+                span,
+            ));
+        }
+    };
+    if let Some(receiver) = def.params.first().and_then(|param| param.receiver.as_ref()) {
+        let receiver = match receiver {
+            crate::data::ast::ReceiverKind::Ref => "&self",
+            crate::data::ast::ReceiverKind::RefMut => "&var self",
+            crate::data::ast::ReceiverKind::Value => "self",
+        };
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0003,
+            format!(
+                "`{head}::{member}` is a method of `{aspect}`: it takes `{receiver}`, and a path through `{head}` names only a function without a receiver; call it on a value, as in `value.{member}(..)`"
+            ),
+            span,
+        ));
+    }
+    Ok((aspect, def))
+}
+
+/// `def`'s function type, with `Self` standing for `path.self_ty` and, for `T: A<..>`, the
+/// aspect's parameters for the bound's arguments. Two bounds on `A` with different arguments make
+/// the call ambiguous (`T0013`), as two aspects declaring `f` do.
+fn aspect_function_type(
+    path: &AspectPathHead,
+    aspect: &str,
+    def: &crate::data::ast::AspectMethod,
+    span: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+) -> Result<InferType, MetelError> {
+    let module = ctx.current_module_path().to_vec();
+    let mut generics: std::collections::HashMap<String, TypeVar> = std::collections::HashMap::new();
+    let self_var = ctx.fresh_type_var_raw();
+    generics.insert("Self".to_string(), self_var);
+    let aspect_generics = ctx
+        .registry()
+        .aspect_entry_in(&module, aspect)
+        .map(|entry| entry.generics.clone())
+        .unwrap_or_default();
+    for name in aspect_generics
+        .iter()
+        .chain(def.generics.iter().map(|generic| &generic.name))
+    {
+        generics.insert(name.clone(), ctx.fresh_type_var_raw());
+    }
+    if let Some(tv) = path.bound_var
+        && !aspect_generics.is_empty()
+    {
+        match ctx.aspect_type_arguments_for(tv, aspect).as_slice() {
+            [] => {}
+            [arguments] => {
+                for (name, argument) in aspect_generics.iter().zip(arguments) {
+                    if let Some(var) = generics.get(name) {
+                        ctx.add_constraint(InferType::Var(*var), argument.clone(), span.clone());
+                    }
+                }
+            }
+            [first, second, ..] => {
+                let spell = |arguments: &Vec<InferType>| {
+                    let arguments: Vec<String> =
+                        arguments.iter().map(ToString::to_string).collect();
+                    format!("`{aspect}<{}>`", arguments.join(", "))
+                };
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0013,
+                    format!(
+                        "ambiguous call `{}::{}`: the bounds {} and {} both declare it",
+                        path.head,
+                        path.member,
+                        spell(first),
+                        spell(second)
+                    ),
+                    span,
+                ));
+            }
+        }
+    }
+    let mut params = Vec::with_capacity(def.params.len());
+    for param in &def.params {
+        params.push(match &param.type_ann {
+            Some(ann) => super::type_expr_to_infer_with_ctx(ann, &generics, ctx),
+            None => ctx.fresh_var(),
+        });
+    }
+    let ret = match &def.return_type {
+        Some(ann) => super::type_expr_to_infer_with_ctx(ann, &generics, ctx),
+        None => InferType::unit(),
+    };
+    ctx.add_constraint(InferType::Var(self_var), path.self_ty.clone(), span.clone());
+    Ok(InferType::fun(params, ret))
 }
