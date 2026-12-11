@@ -1,0 +1,13 @@
+// RFC-0228 section 2: the call's expected result fixes `U` in `X: Conv<U>`, and then the bound
+// is met by the impl at that argument.
+aspect Conv<T> { fun conv(&self) -> T; }
+struct L { n: i64 }
+extend L: Conv<i64> { fun conv(&self) -> i64 { self.n } }
+extend L: Conv<String> { fun conv(&self) -> String { "s" } }
+fun get<X: Conv<U>, U>(x: &X) -> U { x.conv() }
+fun main() {
+    let s: String := get(&L(n = 1));
+    assert(s == "s");
+    let i: i64 := get(&L(n = 5));
+    assert(i == 5);
+}

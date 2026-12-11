@@ -1,0 +1,17 @@
+// RFC-0228 section 1.1: impls of one aspect overlap only at the same identity. `L` has `Conv<i64>` and
+// `Conv<String>`; `extend<T> W<T>: Conv<T>` and `extend W<i64>: Conv<String>` never give one
+// instantiation both identities, since the generic impl's argument is its target's argument.
+aspect Conv<T> { fun conv(&self) -> i64; }
+struct L {}
+extend L: Conv<String> { fun conv(&self) -> i64 { 1 } }
+extend L: Conv<i64> { fun conv(&self) -> i64 { 2 } }
+struct W<T> { t: T }
+extend<T> W<T>: Conv<T> { fun conv(&self) -> i64 { 3 } }
+extend W<i64>: Conv<String> { fun conv(&self) -> i64 { 4 } }
+fun c<X: Conv<String>>(x: &X) -> i64 { x.conv() }
+fun d<X: Conv<i64>>(x: &X) -> i64 { x.conv() }
+fun main() {
+    assert(c(&L()) == 1);
+    assert(d(&L()) == 2);
+    assert(c(&W(t = "s")) == 3);
+}
