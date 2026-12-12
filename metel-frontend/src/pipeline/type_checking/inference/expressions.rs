@@ -82,6 +82,74 @@ fn record_implicit_closure_captures(
     ctx.record_definition_implicit_captures(span.clone(), captures);
 }
 
+/// RFC-0282: a type parameter that carries evidence but occurs in no parameter and not in the
+/// result is named at a call only by explicit type arguments (metel-core#2482). Without them
+/// nothing in the call says what it stands for (`T0002`).
+fn reject_undetermined_evidence(
+    callee_name: &str,
+    scheme: &TypeScheme,
+    span: &crate::data::ast::Span,
+) -> Result<(), MetelError> {
+    let Some(&position) = scheme.evidence_positions().first() else {
+        return Ok(());
+    };
+    let parameter = scheme
+        .param_names
+        .get(position)
+        .filter(|name| !name.is_empty())
+        .map_or_else(
+            || "a type parameter".to_string(),
+            |name| format!("`{name}`"),
+        );
+    let written = vec!["_"; scheme.quantified_vars.len()].join(", ");
+    Err(MetelError::type_error(
+        TypeErrorCode::T0002,
+        format!(
+            "cannot determine {parameter} at this call of `{callee_name}`: it occurs in no \
+             parameter and not in the result, so the call names it with type arguments, as in \
+             `{callee_name}::<{written}>(..)`"
+        ),
+        span,
+    ))
+}
+
+/// RFC-0282: a function whose evidence parameter occurs in no parameter and not in the result used
+/// other than in a direct call. A direct call names that parameter with type arguments; a function
+/// value would have to close over it, which is not done yet (metel-core#2500). A direct generic call
+/// is typed before its callee reaches the identifier rule, so only a value use gets here.
+fn reject_evidence_function_value(
+    name: &str,
+    span: &crate::data::ast::Span,
+    ctx: &InferContext,
+) -> Result<(), MetelError> {
+    if ctx.has_local_binding(name) {
+        return Ok(());
+    }
+    let Some(scheme) = ctx.poly_scheme(name) else {
+        return Ok(());
+    };
+    let Some(&position) = scheme.evidence_positions().first() else {
+        return Ok(());
+    };
+    let parameter = scheme
+        .param_names
+        .get(position)
+        .filter(|parameter| !parameter.is_empty())
+        .map_or_else(
+            || "a type parameter".to_string(),
+            |parameter| format!("`{parameter}`"),
+        );
+    Err(MetelError::type_error(
+        TypeErrorCode::T0002,
+        format!(
+            "cannot use `{name}` as a value: its type parameter {parameter} occurs in no parameter \
+             and not in the result, and a function value cannot carry it yet (metel-core#2500); \
+             call it in a closure with type arguments instead, as in `|| {name}::<..>(..)`"
+        ),
+        span,
+    ))
+}
+
 fn constrain_explicit_call_arguments(
     callee_name: &str,
     scheme: &TypeScheme,
@@ -91,7 +159,7 @@ fn constrain_explicit_call_arguments(
     ctx: &mut InferContext,
 ) -> Result<(), MetelError> {
     if annotations.is_empty() {
-        return Ok(());
+        return reject_undetermined_evidence(callee_name, scheme, span);
     }
     // A function with an open-record parameter (`{ x: i64, ..R }`) quantifies a synthetic
     // variable for that parameter's own type, so its quantified variables are not the
@@ -661,6 +729,7 @@ fn infer_expr_inner(
             if let Some(narrowed) = ctx.narrowed_infertype(name) {
                 return Ok(narrowed);
             }
+            reject_evidence_function_value(name, span, ctx)?;
             if let Some(ty) = ctx.lookup(name) {
                 return Ok(ty);
             }
@@ -692,6 +761,7 @@ fn infer_expr_inner(
             if let Some(err) = ctx.check_glob_conflict(resolved, span) {
                 return Err(err);
             }
+            reject_evidence_function_value(resolved, span, ctx)?;
             ctx.lookup(resolved).ok_or_else(|| {
                 ctx.private_import_error(resolved, span).unwrap_or_else(|| {
                     MetelError::type_error(

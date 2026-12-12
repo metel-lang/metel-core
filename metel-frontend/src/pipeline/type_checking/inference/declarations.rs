@@ -148,6 +148,7 @@ pub(super) fn infer_decl(
                         row_remainders: HashMap::new(),
                         row_view_consumes: HashSet::new(),
                         open_row_params: HashSet::new(),
+                        evidence_vars: Vec::new(),
                     });
                     return Ok(InferType::unit());
                 }
@@ -1045,6 +1046,7 @@ pub(super) fn infer_fun_decl(
             row_remainders: HashMap::new(),
             row_view_consumes: HashSet::new(),
             open_row_params,
+            evidence_vars: Vec::new(),
         });
         return Ok(());
     }
@@ -1484,7 +1486,18 @@ pub(super) fn infer_fun_decl(
             .apply(&fun_ty)
     };
 
-    let mut scheme = generalize(resolved_ty.clone(), &env_fvs);
+    let evidence_vars =
+        evidence_type_params(
+            fun,
+            &generic_map,
+            &type_var_bounds,
+            ctx,
+            |var| match partial_subst.apply(&InferType::Var(var)) {
+                InferType::Var(resolved) if !env_fvs.contains(&resolved) => Some(resolved),
+                _ => None,
+            },
+        );
+    let mut scheme = generalize(resolved_ty.clone(), &env_fvs).with_evidence_vars(&evidence_vars);
     let names_by_var: HashMap<TypeVar, String> = orig_name_map
         .iter()
         .filter_map(
@@ -1499,7 +1512,12 @@ pub(super) fn infer_fun_decl(
         .iter()
         .map(|var| names_by_var.get(var).cloned().unwrap_or_default())
         .collect();
-    reject_unreachable_type_parameter_calls(&fun.generics, &fun.body, &scheme, &fun.name)?;
+    reject_unreachable_type_parameter_calls(
+        &fun.generics,
+        &fun.body,
+        &scheme.param_names.iter().map(String::as_str).collect(),
+        (&fun.name, "metel-core#2482"),
+    )?;
     // Keep declared bounds on the locally callable scheme as well as in the
     // registry.  Construction has historically consulted the latter, but the
     // definition-time forwarding check instantiates this scheme directly.
@@ -1758,6 +1776,7 @@ pub(super) fn infer_fun_decl(
         row_remainders,
         row_view_consumes,
         open_row_params,
+        evidence_vars,
     });
     Ok(())
 }
@@ -2573,6 +2592,23 @@ pub(super) fn infer_impl_method(
         .collect();
     let method_tvars_free: std::collections::HashSet<TypeVar> =
         method_tvars_resolved.iter().copied().collect();
+    // RFC-0282: a method's own type parameter that occurs in no parameter and not in the result
+    // carries no evidence to the rebuilt body yet (metel-core#2500).
+    let mentioned = free_vars(&resolved_fun_ty);
+    // `method_tvars_resolved` starts with the method's declared parameters, in order.
+    let determined: std::collections::HashSet<&str> = method
+        .generics
+        .iter()
+        .zip(&method_tvars_resolved)
+        .filter(|(_, var)| mentioned.contains(var))
+        .map(|(generic, _)| generic.name.as_str())
+        .collect();
+    reject_unreachable_type_parameter_calls(
+        &method.generics,
+        &method.body,
+        &determined,
+        (&method.name, "metel-core#2500"),
+    )?;
     // Definition retention is independent of whether call sites need a
     // polymorphic method scheme. A structural target or a body-only parameter
     // can otherwise lose its artifact merely because it has no caller quantifier.
@@ -3240,18 +3276,68 @@ fn defer_closure_checks(value: &Expr, ctx: &mut InferContext) {
     }
 }
 
-/// RFC-0282: `T::f` runs in a generic body rebuilt for the call's types, which are recovered from the
-/// arguments and the result. A type parameter that occurs in neither is not in the scheme, so no call
-/// can say what it stands for. Until a call carries its type arguments (metel-core#2482), a `T::f`
-/// through such a parameter is rejected here rather than failing when the body is rebuilt.
+/// RFC-0282 decision 1: whether `bounds`, with the aspects they require, declare a function without
+/// a receiver. Such a type parameter carries evidence: a call passes the type it stands for.
+pub(super) fn bounds_declare_receiverless_function(
+    bounds: &[GenericBound],
+    ctx: &InferContext,
+) -> bool {
+    let module = ctx.current_module_path();
+    let registry = ctx.registry();
+    bounds
+        .iter()
+        .filter_map(GenericBound::aspect_name)
+        .flat_map(|aspect| {
+            std::iter::once(aspect.to_string()).chain(registry.aspect_super_closure(module, aspect))
+        })
+        .any(|aspect| {
+            registry
+                .aspect_method_defs_in(module, &aspect)
+                .is_some_and(|defs| {
+                    defs.iter().any(|def| {
+                        def.params
+                            .first()
+                            .is_none_or(|param| param.receiver.is_none())
+                    })
+                })
+        })
+}
+
+/// The solved variables of `fun`'s declared type parameters that carry evidence (RFC-0282 decision
+/// 1), each through `solved`, which gives `None` for one that is not free to quantify. The scheme
+/// keeps them even where the signature does not mention them (metel-core#2482).
+fn evidence_type_params(
+    fun: &FunDecl,
+    generic_map: &HashMap<String, TypeVar>,
+    type_var_bounds: &HashMap<TypeVar, Vec<GenericBound>>,
+    ctx: &InferContext,
+    solved: impl Fn(TypeVar) -> Option<TypeVar>,
+) -> Vec<TypeVar> {
+    fun.generics
+        .iter()
+        .filter(|generic| !generic.is_row && !generic.is_record)
+        .filter_map(|generic| generic_map.get(&generic.name).copied())
+        .filter(|var| {
+            type_var_bounds
+                .get(var)
+                .is_some_and(|bounds| bounds_declare_receiverless_function(bounds, ctx))
+        })
+        .filter_map(solved)
+        .collect()
+}
+
+/// RFC-0282: `T::f` runs in a generic body rebuilt for the call's types, recovered from the arguments,
+/// the result and the evidence a call passes. A type parameter in `generics` that is none of
+/// `determined` cannot be named by any call, so a `T::f` through it is rejected here (`T0002`) rather
+/// than failing when the body is rebuilt. For a function every evidence parameter is in its scheme
+/// (metel-core#2482), so this is a safety net; for a method's own parameters evidence is not passed
+/// yet (`pending`, metel-core#2500).
 fn reject_unreachable_type_parameter_calls(
     generics: &[crate::data::ast::GenericParam],
     body: &crate::data::ast::Block,
-    scheme: &crate::pipeline::type_checking::TypeScheme,
-    fun_name: &str,
+    determined: &std::collections::HashSet<&str>,
+    (fun_name, pending): (&str, &str),
 ) -> Result<(), MetelError> {
-    let quantified: std::collections::HashSet<&str> =
-        scheme.param_names.iter().map(String::as_str).collect();
     let mut found: Option<(String, String, crate::data::ast::Span)> = None;
     crate::data::decl_walk::for_each_expression(body, &mut |expr| {
         if found.is_none()
@@ -3260,7 +3346,7 @@ fn reject_unreachable_type_parameter_calls(
             && generics
                 .iter()
                 .any(|generic| generic.name == *head && !generic.is_row && !generic.is_record)
-            && !quantified.contains(head.as_str())
+            && !determined.contains(head.as_str())
         {
             found = Some((head.clone(), member.clone(), span.clone()));
         }
@@ -3269,7 +3355,7 @@ fn reject_unreachable_type_parameter_calls(
         Some((head, member, span)) => Err(MetelError::type_error(
             TypeErrorCode::T0002,
             format!(
-                "cannot call `{head}::{member}`: `{head}` occurs in no parameter and not in the result of `{fun_name}`, so a call cannot yet say what it stands for (metel-core#2482)"
+                "cannot call `{head}::{member}`: `{head}` occurs in no parameter and not in the result of `{fun_name}`, so a call cannot yet say what it stands for ({pending})"
             ),
             &span,
         )),

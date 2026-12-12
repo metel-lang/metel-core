@@ -1,0 +1,8 @@
+aspect Build { fun size() -> i64; }
+struct X { n: i64 }
+struct Y { s: String }
+extend X: Build { fun size() -> i64 { 7 } }
+extend Y: Build { fun size() -> i64 { 9 } }
+struct Z { k: i64 }
+fun count<T: Build>() -> i64 { T::size() }
+fun main() { assert(count::<Z>() == 7); }

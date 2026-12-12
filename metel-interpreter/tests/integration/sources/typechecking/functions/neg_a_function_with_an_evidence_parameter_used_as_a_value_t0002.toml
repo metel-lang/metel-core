@@ -1,0 +1,10 @@
+[options]
+error = ["T0002"]
+spec = ["spec.functions.self-and-type-parameter-calls.legality-8"]
+
+[expect]
+status = "typecheck_error"
+code = "T0002"
+contains = "cannot use `count` as a value"
+line = 9
+col = 27

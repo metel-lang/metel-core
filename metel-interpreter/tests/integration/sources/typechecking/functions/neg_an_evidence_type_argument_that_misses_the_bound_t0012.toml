@@ -1,0 +1,10 @@
+[options]
+error = ["T0012"]
+spec = ["spec.functions.turbofish.legality-1", "spec.functions.self-and-type-parameter-calls.legality-8"]
+
+[expect]
+status = "typecheck_error"
+code = "T0012"
+contains = "`Z` does not implement `Build`"
+line = 8
+col = 26

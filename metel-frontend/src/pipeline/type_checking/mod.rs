@@ -36,6 +36,9 @@ mod signature_advice;
 pub struct GenericBodyOptions<'a> {
     pub expected_ret: Option<&'a crate::data::types::Type>,
     pub capture_types: &'a [crate::data::typed_ast::CaptureType],
+    /// The types the call passes for the callee's evidence parameters, in the order of
+    /// `TypeScheme::evidence_positions` (RFC-0282 decision 1, metel-core#2482).
+    pub type_arguments: &'a [crate::data::types::Type],
 }
 pub mod type_engine;
 
@@ -156,6 +159,9 @@ struct FunGeneralization {
     /// Preserved when rebuilding the construction-pass scheme so callers can
     /// distinguish an abstract open row from an ordinary type parameter.
     open_row_params: HashSet<TypeVar>,
+    /// Declared type parameters that carry evidence (RFC-0282 decision 1), quantified even where
+    /// the signature does not mention them (metel-core#2482).
+    evidence_vars: Vec<TypeVar>,
 }
 
 // ── CorePrelude ────────────────────────────────────────────────────────────────
@@ -1788,6 +1794,7 @@ fn build_module_scheme_env(
         // Applying the final module-level subst would collapse generic TypeVars that
         // happened to appear in other functions' constraints. (METEL-137)
         let mut scheme = generalize_with_names(fg.fun_ty, &fg.env_fvs, &fg.name_map)
+            .with_evidence_vars(&fg.evidence_vars)
             .with_row_remainders(&fg.row_remainders)
             .with_row_view_consumes(&fg.row_view_consumes)
             .with_bounds(&fg.bounds)

@@ -510,6 +510,11 @@ pub enum TypedExpr {
         /// evaluator dispatches through its symbol registry instead of evaluating `callee` by
         /// name.
         callee_id: Option<SymbolId>,
+        /// The types a generic callee's evidence parameters stand for at this call, in the order of
+        /// `TypeScheme::evidence_positions`: type parameters with a function without a receiver in
+        /// their bounds that occur in no parameter and not in the result (RFC-0282 decision 1,
+        /// metel-core#2482). Handed to the rebuild of the callee's body; empty for most calls.
+        type_arguments: Vec<Type>,
         span: Span,
     },
     MethodCall {
