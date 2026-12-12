@@ -889,6 +889,36 @@ fn collect_row_view_consumes(actual: &InferType, expected: &InferType, out: &mut
     }
 }
 
+/// Whether `Self` is the implementing type of a target with no type parameters: a primitive, or a
+/// struct or enum declared without generics.
+fn self_target_is_concrete(ctx: &InferContext) -> bool {
+    ctx.current_self_type().is_some_and(|target| {
+        ctx.registry()
+            .struct_generic_names_for(ctx.current_module_path(), target)
+            .is_none_or(Vec::is_empty)
+    })
+}
+
+/// The T0003 message for a nested function that names `name`, a type parameter of `enclosing`.
+/// `Self` under a generic target is that target, which names the block's own parameters; a nested
+/// function cannot use those yet (metel-core#2498).
+fn enclosing_type_parameter_message(
+    name: &str,
+    enclosing: &str,
+    nested: &str,
+    ctx: &InferContext,
+) -> String {
+    match ctx.current_self_type().filter(|_| name == "Self") {
+        Some(target) => format!(
+            "`Self` here is the generic target `{target}`, whose type parameters a nested function \
+             cannot use; declare a type parameter on `{nested}` in its place, or use a closure"
+        ),
+        None => format!(
+            "`{name}` is a type parameter of `{enclosing}`; declare `<{name}>` on `{nested}`"
+        ),
+    }
+}
+
 /// RFC-0195: a `fun` declared inside another function is an item, not a value with an
 /// environment. Its body does not see the locals of the enclosing function (parameters,
 /// `let`/`var` bindings, `self`, a closure's captures) and its signature does not see the
@@ -897,6 +927,11 @@ fn reject_enclosing_names(fun: &FunDecl, ctx: &InferContext) -> Result<(), Metel
     let own_generics: HashSet<&str> = fun.generics.iter().map(|g| g.name.as_str()).collect();
     let mut outer = ctx.enclosing_type_param_names();
     outer.retain(|name| !own_generics.contains(name));
+    // `Self` keeps its meaning in a nested function: under a target with no type parameters it
+    // is that type, which the nested function can name (RFC-0282 decision 4, metel-core#2483).
+    if self_target_is_concrete(ctx) {
+        outer.remove("Self");
+    }
     let enclosing = ctx.enclosing_fun_name().unwrap_or("the enclosing function");
     let mut names: Vec<&str> = outer.iter().copied().collect();
     names.sort_unstable();
@@ -911,10 +946,7 @@ fn reject_enclosing_names(fun: &FunDecl, ctx: &InferContext) -> Result<(), Metel
         if in_signature {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0003,
-                format!(
-                    "`{name}` is a type parameter of `{enclosing}`; declare `<{name}>` on `{}`",
-                    fun.name
-                ),
+                enclosing_type_parameter_message(name, enclosing, &fun.name, ctx),
                 &fun.span,
             ));
         }

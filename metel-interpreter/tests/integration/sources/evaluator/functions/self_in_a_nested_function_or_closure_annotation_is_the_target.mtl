@@ -1,0 +1,49 @@
+// metel-core#2483: `Self` written in a local function nested in a method, in a `let` annotation or in a
+// closure annotation is the block's target, as in the method's own signature: in a default body checked
+// for an implementation, in an explicit method and for a primitive target.
+aspect Keep {
+    fun id(self) -> Self {
+        fun local(x: Self) -> Self { x }
+        let y: Self := local(self);
+        let f := |z: Self| -> Self { z };
+        f(y)
+    }
+    fun first(self, other: Self) -> Self {
+        fun pick(a: Self, b: Self) -> Self { a }
+        pick(self, other)
+    }
+}
+
+struct X { n: i64 }
+struct Y { s: String }
+extend X: Keep {}
+extend Y: Keep {}
+extend i64: Keep {}
+
+struct Z { n: i64 }
+extend Z {
+    fun bump(self) -> Self {
+        fun next(z: Self) -> Self { Z(n = z.n + 1) }
+        next(self)
+    }
+}
+
+// Under a generic target only the closure and `let` forms work yet (metel-core#2498).
+aspect Echo {
+    fun echo(self) -> Self {
+        let y: Self := self;
+        let f := |z: Self| -> Self { z };
+        f(y)
+    }
+}
+struct W<T> { t: T }
+extend<T> W<T>: Echo {}
+
+fun main() {
+    assert(X(n = 3).id().n == 3);
+    assert(Y(s = "a").first(Y(s = "b")).s == "a");
+    assert(7.id() == 7);
+    assert(Z(n = 1).bump().n == 2);
+    assert(W(t = 5).echo().t == 5);
+    assert(W(t = "w").echo().t == "w");
+}
