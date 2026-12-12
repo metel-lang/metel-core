@@ -8174,6 +8174,18 @@ impl TypeDefinitionRegistry {
                 .entry(span.clone())
                 .or_insert_with(|| arguments.clone());
         }
+        // Which of a struct's parameters are rows or records, for a use of an imported struct
+        // (metel-core#2495): without them every parameter of it reads as an ordinary type.
+        for (k, v) in &other.type_param_row_kinds {
+            self.type_param_row_kinds
+                .entry(*k)
+                .or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.type_param_record_kinds {
+            self.type_param_record_kinds
+                .entry(*k)
+                .or_insert_with(|| v.clone());
+        }
         for (k, v) in &other.type_param_bounds {
             self.type_param_bounds
                 .entry(*k)
