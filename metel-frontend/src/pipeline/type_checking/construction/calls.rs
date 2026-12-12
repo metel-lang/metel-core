@@ -1037,18 +1037,27 @@ pub(super) fn try_generic_method_scheme(
     method: &str,
     span: &Span,
     ctx: &mut ConstructCtx,
-) -> Result<(Type, Vec<TypedExpr>), MetelError> {
+) -> Result<(Type, Vec<TypedExpr>, Vec<Type>), MetelError> {
     let mut subst = Substitution::new();
     for (&tv, concrete) in struct_tvars.iter().zip(receiver_type_args.iter()) {
         subst.bind(tv, type_to_infer(concrete));
     }
     if let Some(explicit) = explicit_method_tys {
+        // The method's own parameters, in variable (declaration) order, an evidence parameter the
+        // signature does not mention included (RFC-0282, metel-core#2500).
         let free: Vec<TypeVar> = {
             let mut fv: Vec<TypeVar> = type_engine::free_vars(&scheme.ty)
                 .into_iter()
+                .chain(
+                    scheme
+                        .evidence_positions()
+                        .into_iter()
+                        .filter_map(|position| scheme.quantified_vars.get(position).copied()),
+                )
                 .filter(|v| !struct_tvars.contains(v))
                 .collect();
             fv.sort();
+            fv.dedup();
             fv
         };
         if explicit.len() != free.len() {
@@ -1168,7 +1177,20 @@ pub(super) fn try_generic_method_scheme(
         ctx.current_module,
     )?;
     let method_fun_ty = infer_type_to_type(&subst.apply(&scheme.ty), span)?;
-    Ok((method_fun_ty, typed_args))
+    let type_arguments = evidence_type_arguments(scheme, &var_to_type, span)?;
+    Ok((method_fun_ty, typed_args, type_arguments))
+}
+
+/// A method call resolved against one of its candidate schemes.
+pub(super) struct GenericMethodCall {
+    pub ty: Type,
+    pub args: Vec<TypedExpr>,
+    /// The aspect of the winning candidate, if it belongs to one.
+    pub aspect: Option<String>,
+    /// The winner's index into the candidates.
+    pub index: usize,
+    /// The types the call passes for the method's evidence parameters (metel-core#2500).
+    pub type_arguments: Vec<Type>,
 }
 
 /// Resolve a method call against every candidate scheme registered for
@@ -1197,7 +1219,7 @@ pub(super) fn resolve_generic_method_call(
     method: &str,
     span: &Span,
     ctx: &mut ConstructCtx,
-) -> Result<(Type, Vec<TypedExpr>, Option<String>, usize), MetelError> {
+) -> Result<GenericMethodCall, MetelError> {
     let mut last_err = None;
     for (index, (scheme, struct_tvars, aspect_name)) in candidates.iter().enumerate() {
         match try_generic_method_scheme(
@@ -1213,7 +1235,15 @@ pub(super) fn resolve_generic_method_call(
         ) {
             // The winner's index into `candidates`, so a caller can say *which* impl's
             // method it chose (metel-core#1322), not only which aspect it belongs to.
-            Ok((ty, typed_args)) => return Ok((ty, typed_args, aspect_name.clone(), index)),
+            Ok((ty, args, type_arguments)) => {
+                return Ok(GenericMethodCall {
+                    ty,
+                    args,
+                    aspect: aspect_name.clone(),
+                    index,
+                    type_arguments,
+                });
+            }
             Err(e) => last_err = Some(e),
         }
     }
