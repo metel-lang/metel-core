@@ -1071,7 +1071,30 @@ pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
 
                 let env_fvs = ctx.env_free_vars();
                 let provisional_fun_ty = InferType::fun(param_types, ret_ty);
-                let provisional_scheme = generalize(provisional_fun_ty, &env_fvs);
+                let mut provisional_scheme = generalize(provisional_fun_ty, &env_fvs);
+                // A forward call names a type parameter that carries evidence with explicit type
+                // arguments as a later one does, so the provisional scheme quantifies it too, with
+                // the bound that makes it evidence (RFC-0282 decision 1, metel-core#2482).
+                let evidence_bounds: HashMap<TypeVar, Vec<GenericBound>> = type_var_bounds
+                    .iter()
+                    .filter(|(var, bounds)| {
+                        !env_fvs.contains(var)
+                            && fun.generics.iter().any(|generic| {
+                                !generic.is_row
+                                    && !generic.is_record
+                                    && generic_map.get(&generic.name) == Some(*var)
+                            })
+                            && !free_vars(&provisional_scheme.ty).contains(var)
+                            && declarations::bounds_declare_receiverless_function(bounds, ctx)
+                    })
+                    .map(|(var, bounds)| (*var, bounds.clone()))
+                    .collect();
+                if !evidence_bounds.is_empty() {
+                    let vars: Vec<TypeVar> = evidence_bounds.keys().copied().collect();
+                    provisional_scheme = provisional_scheme
+                        .with_evidence_vars(&vars)
+                        .with_bounds(&evidence_bounds);
+                }
                 ctx.bind_poly(&fun.name, provisional_scheme);
             }
         }

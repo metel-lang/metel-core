@@ -190,7 +190,7 @@ fn construct_construction(
         Some(type_name) if !type_args.is_empty() => {
             let resolved_args: Vec<Type> = type_args
                 .iter()
-                .map(|te| infer_type_to_type(&ctx.type_expr_to_infer_ctx(te), span))
+                .map(|te| explicit_type_argument(te, span, ctx))
                 .collect::<Result<_, _>>()?;
             let nominal = crate::data::types::NominalId(
                 construction
@@ -414,11 +414,13 @@ fn construct_call_plain(
         Some(
             type_args
                 .iter()
-                .map(|te| infer_type_to_type(&ctx.type_expr_to_infer_ctx(te), span))
+                .map(|te| explicit_type_argument(te, span, ctx))
                 .collect::<Result<_, _>>()?,
         )
     };
 
+    // RFC-0282: the types this call passes for the callee's evidence parameters (metel-core#2482).
+    let mut type_arguments: Vec<Type> = Vec::new();
     let (typed_callee, fun_ty) = match callee {
         Expr::Ident(name, ident_span) if ctx.lookup_at(ident_span).is_none() => {
             let scheme = ctx.scheme_at(ident_span).ok_or_else(|| {
@@ -510,6 +512,7 @@ fn construct_call_plain(
                 ctx.registry,
                 ctx.current_module,
             )?;
+            type_arguments = evidence_type_arguments(scheme, &var_map, span)?;
             check_fun_call_neg_bounds(name, &var_map, span, ctx.registry, ctx.current_module)?;
             check_scheme_neg_bounds(
                 name,
@@ -615,6 +618,7 @@ fn construct_call_plain(
                 ctx.registry,
                 ctx.current_module,
             )?;
+            type_arguments = evidence_type_arguments(scheme, &var_map, span)?;
             check_fun_call_neg_bounds(&joined, &var_map, span, ctx.registry, ctx.current_module)?;
             check_scheme_neg_bounds(
                 &joined,
@@ -712,6 +716,7 @@ fn construct_call_plain(
                 ctx.registry,
                 ctx.current_module,
             )?;
+            type_arguments = evidence_type_arguments(scheme, &var_map, span)?;
             check_fun_call_neg_bounds(resolved, &var_map, span, ctx.registry, ctx.current_module)?;
             check_scheme_neg_bounds(
                 resolved,
@@ -903,6 +908,7 @@ fn construct_call_plain(
                 args: typed_args,
                 ty: *ret.clone(),
                 callee_id: ctx.resolved_callee_id(callee),
+                type_arguments,
                 span: span.clone(),
             })
         }
@@ -2806,6 +2812,44 @@ fn renaming_substitution(renaming: &HashMap<TypeVar, TypeVar>) -> Substitution {
         substitution.bind(*from, InferType::Var(*to));
     }
     substitution
+}
+
+/// A written type argument (`f::<U>`, `Pair::<U>(..)`) as a type. In a generic body rebuilt for a
+/// call, a type parameter of that body is its fresh variable, solved through the body's
+/// substitution (RFC-0282, metel-core#2482).
+fn explicit_type_argument(
+    te: &crate::data::ast::TypeExpr,
+    span: &Span,
+    ctx: &ConstructCtx,
+) -> Result<Type, MetelError> {
+    super::super::conversions::resolved_to_type(&ctx.type_expr_to_infer_ctx(te), ctx.subst, span)
+}
+
+/// The types a call passes for `scheme`'s evidence parameters, read from the call's instantiation
+/// (RFC-0282 decision 1, metel-core#2482). Inference rejects a call that does not name one, so a
+/// missing type here is an internal error.
+fn evidence_type_arguments(
+    scheme: &TypeScheme,
+    var_map: &HashMap<TypeVar, Type>,
+    span: &Span,
+) -> Result<Vec<Type>, MetelError> {
+    scheme
+        .evidence_positions()
+        .into_iter()
+        .map(|position| {
+            scheme
+                .quantified_vars
+                .get(position)
+                .and_then(|var| var_map.get(var))
+                .cloned()
+                .ok_or_else(|| {
+                    MetelError::internal(format!(
+                        "a call at {}:{}:{} does not name the type of an evidence parameter",
+                        span.filename, span.line, span.col
+                    ))
+                })
+        })
+        .collect()
 }
 
 pub(super) fn instantiate_scheme_for_call(

@@ -1,0 +1,9 @@
+aspect Build { fun size() -> i64; }
+struct X { n: i64 }
+struct Y { s: String }
+extend X: Build { fun size() -> i64 { 7 } }
+extend Y: Build { fun size() -> i64 { 9 } }
+fun count<T: Build>() -> i64 { T::size() }
+fun apply(f: fun(): i64) -> i64 { f() }
+// metel-core#2500: a function value does not carry the type `T` stands for yet.
+fun main() { assert(apply(count) == 7); }

@@ -1396,6 +1396,8 @@ pub(super) fn construct_generic_body(
         subst = subst.compose(&s);
     }
 
+    bind_evidence(scheme, &renaming, options.type_arguments, &mut subst);
+
     calls::backfill_row_remainders(
         scheme,
         &renaming,
@@ -3156,6 +3158,27 @@ fn typed_place_field_ty(
             "cannot infer struct type for field assignment; add a type annotation",
             field_span,
         )),
+    }
+}
+
+/// RFC-0282 decision 1 (metel-core#2482): bind each evidence parameter of a rebuilt body to the type the
+/// call passed for it. It occurs in no parameter and not in the result, so the argument types and the
+/// expected result never name it.
+fn bind_evidence(
+    scheme: &TypeScheme,
+    renaming: &HashMap<TypeVar, TypeVar>,
+    type_arguments: &[crate::data::types::Type],
+    subst: &mut Substitution,
+) {
+    for (position, ty) in scheme.evidence_positions().into_iter().zip(type_arguments) {
+        if let Some(&fresh) = scheme
+            .quantified_vars
+            .get(position)
+            .and_then(|var| renaming.get(var))
+            && subst.lookup(fresh).is_none()
+        {
+            subst.bind(fresh, super::conversions::type_to_infer(ty));
+        }
     }
 }
 

@@ -2867,6 +2867,42 @@ impl TypeScheme {
         self
     }
 
+    /// Quantify `vars` too, in variable order with the others, so explicit type arguments still
+    /// match the declared parameters by position. For a type parameter that carries evidence
+    /// (RFC-0282 decision 1) but occurs in no parameter and not in the result; call before the
+    /// `with_*` methods that build per-variable tables.
+    #[must_use]
+    pub fn with_evidence_vars(mut self, vars: &[TypeVar]) -> Self {
+        for var in vars {
+            if !self.quantified_vars.contains(var) {
+                self.quantified_vars.push(*var);
+            }
+        }
+        self.quantified_vars.sort();
+        self
+    }
+
+    /// The positions of the quantified variables a call passes as type evidence: those the
+    /// function type does not mention, kept in the scheme for the aspect bound they carry
+    /// (RFC-0282 decision 1, metel-core#2482). A call names them only through explicit type
+    /// arguments or the caller's own type parameters, and hands them to the rebuild of the body.
+    #[must_use]
+    pub fn evidence_positions(&self) -> Vec<usize> {
+        let mentioned = free_vars(&self.ty);
+        self.quantified_vars
+            .iter()
+            .enumerate()
+            .filter(|(i, var)| {
+                !mentioned.contains(var)
+                    && self
+                        .bounds
+                        .get(*i)
+                        .is_some_and(|bounds| bounds.iter().any(|b| b.aspect_name().is_some()))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     #[must_use]
     pub fn with_open_row_params(mut self, vars: &std::collections::HashSet<TypeVar>) -> Self {
         if vars.is_empty() {

@@ -4077,6 +4077,7 @@ fn call_function_value(
         &parameters,
         Some(&types),
         Some(expected_ret),
+        &[],
         span,
         runtime,
     )
@@ -4135,7 +4136,7 @@ fn static_method_callee_fast_path(callee: &TypedExpr, runtime: &RuntimeRegistry)
 fn eval_call_expr(
     callee: &TypedExpr,
     (args, order): (&[TypedExpr], &CallOrder),
-    callee_id: Option<SymbolId>,
+    (callee_id, type_arguments): (Option<SymbolId>, &[crate::data::types::Type]),
     expected_ret: &crate::data::types::Type,
     span: &Span,
     env: &mut Environment,
@@ -4208,6 +4209,7 @@ fn eval_call_expr(
         &arg_vals,
         Some(&static_arg_tys),
         Some(expected_ret),
+        type_arguments,
         span,
         runtime,
     )
@@ -4782,6 +4784,7 @@ pub fn eval_expr(
                         &[v],
                         None,
                         None,
+                        &[],
                         span,
                         runtime,
                     );
@@ -5079,8 +5082,17 @@ pub fn eval_expr(
             order,
             ty,
             callee_id,
+            type_arguments,
             span,
-        } => eval_call_expr(callee, (args, order), *callee_id, ty, span, env, runtime),
+        } => eval_call_expr(
+            callee,
+            (args, order),
+            (*callee_id, type_arguments),
+            ty,
+            span,
+            env,
+            runtime,
+        ),
 
         TypedExpr::Closure {
             captures,

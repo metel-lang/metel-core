@@ -1,0 +1,4 @@
+pub aspect Build { fun size() -> i64; }
+pub struct X { pub n: i64 }
+extend X: Build { fun size() -> i64 { 7 } }
+pub fun count<T: Build>() -> i64 { T::size() }

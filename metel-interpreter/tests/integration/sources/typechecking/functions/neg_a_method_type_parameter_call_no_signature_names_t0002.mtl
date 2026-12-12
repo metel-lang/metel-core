@@ -1,0 +1,9 @@
+aspect Build { fun size() -> i64; }
+struct X { n: i64 }
+struct Y { s: String }
+extend X: Build { fun size() -> i64 { 7 } }
+extend Y: Build { fun size() -> i64 { 9 } }
+struct W { k: i64 }
+// metel-core#2500: a method's own `T` that occurs in no parameter and not in the result is not passed yet.
+extend W { fun with<T: Build>(self) -> i64 { T::size() + self.k } }
+fun main() { assert(W(k = 1).with::<X>() == 8); }

@@ -1,9 +1,0 @@
-[options]
-error = ["T0002"]
-
-[expect]
-status = "typecheck_error"
-code = "T0002"
-contains = "occurs in no parameter and not in the result of `count`"
-line = 7
-col = 5
