@@ -110,7 +110,10 @@ fn type_expr_to_infer_with_ctx(
         current_aspect: None,
         local_types: &[],
     };
-    type_expr_to_infer_with_assoc_ctx(te, generics, None, &assoc_ctx)
+    // In a default body checked for an implementation, `Self` in an annotation is the
+    // implementing type, as it is in the body's own signature (RFC-0282 decision 4,
+    // metel-core#2483).
+    type_expr_to_infer_with_assoc_ctx(te, generics, ctx.current_self_type(), &assoc_ctx)
 }
 
 /// Build the per-quantified-var `assoc_projections` map from the body's recorded

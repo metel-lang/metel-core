@@ -1,0 +1,10 @@
+[options]
+error = ["T0003"]
+spec = ["spec.functions.self-and-type-parameter-calls.legality-6", "spec.functions.local-functions.legality-1"]
+
+[expect]
+status = "typecheck_error"
+code = "T0003"
+contains = "`Self` here is the generic target `W`"
+line = 5
+col = 9
