@@ -783,6 +783,55 @@ pub(super) fn check_declared_parameters_rigid(
     Ok(())
 }
 
+/// RFC-0173 D1 for an associated type: a projection of a declared parameter (`G::Out`) that the
+/// declaration's bounds do not fix is as opaque as the parameter. After the body is solved it must
+/// still be a variable, and not one of the declared parameters (metel-core#2375); otherwise the
+/// body took `G::Out` to be a particular type, which only some instantiations satisfy.
+fn check_open_projections_rigid(
+    span: &crate::data::ast::Span,
+    declared: &[(&str, TypeVar)],
+    projections: &[(TypeVar, String, String, TypeVar)],
+    resolve: &dyn Fn(&InferType) -> InferType,
+    ctx: &InferContext,
+) -> Result<(), MetelError> {
+    for (base, aspect, assoc, placeholder) in projections {
+        let base_resolved = resolve(&InferType::Var(*base));
+        let Some((name, _)) = declared
+            .iter()
+            .find(|(_, var)| resolve(&InferType::Var(*var)) == base_resolved)
+        else {
+            continue;
+        };
+        if ctx
+            .declared_assoc_equality_base(*base, aspect, assoc)
+            .is_some()
+        {
+            continue;
+        }
+        let found = match resolve(&InferType::Var(*placeholder)) {
+            InferType::Var(var) => match declared.iter().find(|(_, declared_var)| {
+                resolve(&InferType::Var(*declared_var)) == InferType::Var(var)
+            }) {
+                Some((other, _)) => format!("type parameter `{other}`"),
+                None => continue,
+            },
+            concrete => format!("`{concrete}`"),
+        };
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0001,
+            format!(
+                "expected {found}, found `{name}::{assoc}`: the bounds of `{name}` do not say what \
+                 its `{aspect}::{assoc}` is, so it is opaque inside its own definition; state it in \
+                 the bound, as in `{name}: {aspect}<{assoc} = ..>`"
+            ),
+            &ctx.rigidity_origin(*placeholder)
+                .cloned()
+                .unwrap_or_else(|| span.clone()),
+        ));
+    }
+    Ok(())
+}
+
 /// RFC-0173 D1: associated-type bindings in a generic declaration are facts of
 /// the body check, not merely obligations deferred to a concrete call.  Each
 /// `T: Aspect<Item = X>` therefore constrains the same projection placeholder
@@ -794,6 +843,7 @@ fn install_assoc_eq_facts(
 ) {
     for (&base, equalities) in constraints {
         for (aspect, assoc, expected) in equalities {
+            ctx.declare_assoc_equality(base, aspect, assoc);
             let projection = ctx.fresh_assoc_projection_var(base, aspect, assoc);
             ctx.add_constraint(InferType::Var(projection), expected.clone(), span.clone());
         }
@@ -1444,6 +1494,13 @@ pub(super) fn infer_fun_decl(
         &declared,
         &|ty| partial_subst.apply(ty),
         &|var| ctx.rigidity_origin(var).cloned(),
+    )?;
+    check_open_projections_rigid(
+        &fun.span,
+        &declared,
+        &body_assoc_log,
+        &|ty| partial_subst.apply(ty),
+        ctx,
     )?;
     ctx.restore_rigidity_tracking(rigidity_tracking_checkpoint);
 
@@ -2585,6 +2642,13 @@ pub(super) fn infer_impl_method(
         &declared,
         &|ty| partial_subst.apply(ty),
         &|var| ctx.rigidity_origin(var).cloned(),
+    )?;
+    check_open_projections_rigid(
+        &method.span,
+        &declared,
+        &body_assoc_log,
+        &|ty| partial_subst.apply(ty),
+        ctx,
     )?;
     ctx.restore_rigidity_tracking(rigidity_tracking_checkpoint);
     let fun_ty = InferType::fun(param_types, ret_ty);

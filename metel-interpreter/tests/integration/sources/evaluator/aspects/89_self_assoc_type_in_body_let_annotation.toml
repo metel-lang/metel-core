@@ -1,2 +1,2 @@
 [options]
-spec = ["spec.declarations.aspects.associated-types.legality-3", "spec.declarations.aspects.associated-types.legality-5"]
+spec = ["spec.declarations.aspects.associated-types.legality-3", "spec.declarations.aspects.associated-types.legality-5", "spec.declarations.aspects.associated-types.legality-8"]

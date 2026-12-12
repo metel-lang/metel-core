@@ -1,0 +1,6 @@
+aspect Step { type Out; fun s(&self) -> Out; }
+struct W<F> { f: F }
+extend<F> W<F> where F: Step<Out = i64> { fun t(&self) -> i64 { self.f.s() + 1 } }
+// The method exists for `W<F>` only where `F::Out` is `i64`, which `G: Step` does not say.
+fun use<G: Step>(w: &W<G>) -> i64 { w.t() }
+fun main() { }

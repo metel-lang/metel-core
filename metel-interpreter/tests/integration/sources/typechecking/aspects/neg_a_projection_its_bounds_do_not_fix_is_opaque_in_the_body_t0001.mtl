@@ -1,0 +1,6 @@
+aspect Step { type Out; fun s(&self) -> Out; }
+// `G: Step` does not say what `G::Out` is, so the body cannot take it to be `i64`.
+fun use<G: Step>(g: &G) -> i64 { let x: i64 := g.s(); x }
+struct Show {}
+extend Show: Step { type Out := String; fun s(&self) -> String { "1" } }
+fun main() { println(use(&Show())); }

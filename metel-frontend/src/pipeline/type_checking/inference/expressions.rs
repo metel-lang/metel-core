@@ -1224,6 +1224,7 @@ fn infer_expr_inner(
                 }
                 note_closure_arguments(args, &params, span, ctx);
                 constrain_call_projections(callee_name, &scheme, &renaming, span, ctx)?;
+                constrain_call_assoc_equalities(callee_name, &scheme, &renaming, None, span, ctx)?;
                 return Ok(*ret);
             }
 
@@ -2094,6 +2095,14 @@ fn infer_expr_inner(
                         }
                     }
                     ctx.stamp_row_remainders(span);
+                    constrain_call_assoc_equalities(
+                        method,
+                        &scheme,
+                        &renaming,
+                        Some(&pin),
+                        span,
+                        ctx,
+                    )?;
                     pin.apply(&instance)
                 } else if let Some((param, _)) = declared_receiver_param
                     && !generic_candidates.is_empty()
@@ -4401,6 +4410,89 @@ fn keyword_callee_is_defined(callee: &Expr, ctx: &mut InferContext) -> bool {
 /// is, at a call whose arguments make `X` concrete, the `Item` of `X`'s impl of the aspect the bound
 /// names (at its arguments). Unresolved here, it was free and took any type the call site wanted
 /// (metel-core#2063).
+/// RFC-0173 D6(2) for an associated-type equality a callee's bound states (`F: Step<Out = i64>`): a
+/// generic body that passes its own parameter `G` there relies on `G::Out` being that type, so its
+/// own bounds must say so, as for an aspect bound (metel-core#2375). Where the equality names a
+/// type parameter of the callee (`Out = C`), the call solves that parameter to the caller's
+/// projection instead. A concrete argument is left to construction's check at the call.
+///
+/// For a method, `pinned` binds the impl's (fresh) type parameters to the receiver's type
+/// arguments, and the equalities an impl's `where` clause states are in the scheme.
+fn constrain_call_assoc_equalities(
+    callee_name: &str,
+    scheme: &crate::pipeline::type_checking::type_engine::TypeScheme,
+    renaming: &HashMap<TypeVar, TypeVar>,
+    pinned: Option<&Substitution>,
+    span: &crate::data::ast::Span,
+    ctx: &mut InferContext,
+) -> Result<(), MetelError> {
+    // A function of this module, still being inferred, has its equalities in the registry only.
+    let mut equalities: Vec<(TypeVar, String, String, InferType)> = scheme
+        .quantified_vars
+        .iter()
+        .zip(&scheme.assoc_eq_constraints)
+        .flat_map(|(&base, list)| {
+            list.iter()
+                .map(move |(aspect, assoc, ty)| (base, aspect.clone(), assoc.clone(), ty.clone()))
+        })
+        .collect();
+    if equalities.is_empty()
+        && pinned.is_none()
+        && let Some(registered) = ctx.registry().fun_assoc_eq_constraints_for(callee_name)
+    {
+        for (&base, list) in registered {
+            for (aspect, assoc, ty) in list {
+                equalities.push((base, aspect.clone(), assoc.clone(), ty.clone()));
+            }
+        }
+    }
+    if equalities.is_empty() {
+        return Ok(());
+    }
+    let mut renamed = Substitution::new();
+    for (from, to) in renaming {
+        renamed.bind(*from, InferType::Var(*to));
+    }
+    if let Some(pinned) = pinned {
+        renamed = renamed.compose(pinned);
+    }
+    let fresh: std::collections::HashSet<TypeVar> = renaming.values().copied().collect();
+    for (base, aspect, assoc, expected) in equalities {
+        if !renaming.contains_key(&base) {
+            continue;
+        }
+        let solved = ctx.solve()?;
+        let InferType::Var(argument) = solved.apply(&renamed.apply(&InferType::Var(base))) else {
+            continue;
+        };
+        let Some(name) = ctx
+            .declared_type_param_name(argument)
+            .map(ToOwned::to_owned)
+        else {
+            continue;
+        };
+        let expected = solved.apply(&renamed.apply(&expected));
+        let names_callee_parameter =
+            matches!(&expected, InferType::Var(var) if fresh.contains(var));
+        let declared = ctx.declared_assoc_equality_base(argument, &aspect, &assoc);
+        if declared.is_none() && !names_callee_parameter {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0012,
+                format!(
+                    "type parameter `{name}` does not satisfy required bound \
+                     `{aspect}<{assoc} = {expected}>` for generic call to `{callee_name}`: the \
+                     bounds of `{name}` do not say what its `{assoc}` is"
+                ),
+                span,
+            ));
+        }
+        let projection =
+            ctx.fresh_assoc_projection_var(declared.unwrap_or(argument), &aspect, &assoc);
+        ctx.add_expected_constraint(InferType::Var(projection), expected, span.clone());
+    }
+    Ok(())
+}
+
 fn constrain_call_projections(
     callee_name: &str,
     scheme: &crate::pipeline::type_checking::type_engine::TypeScheme,
