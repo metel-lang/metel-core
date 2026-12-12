@@ -8623,6 +8623,10 @@ pub struct InferContext {
     /// same projection requested twice gets the same placeholder. Reset (swapped, like
     /// `current_type_param_bounds`) on entry/exit of each function/method body.
     current_assoc_projections: AssocProjectionMemo,
+    /// The projections a generic declaration's bounds fix (`T: Aspect<Item = X>`), keyed by the
+    /// declared variable: the only projections of a declared parameter a body may take to be a
+    /// particular type (metel-core#2375). Variables are unique, so the set is never scoped.
+    declared_assoc_equalities: HashSet<(TypeVar, String, String)>,
     /// Flat log of everything minted above, in insertion order.
     recorded_assoc_projections: AssocProjectionLog,
     /// Memo for symbolic placeholders minted for an untyped row-bound field access
@@ -8815,6 +8819,7 @@ impl InferContext {
             current_row_decompositions: HashMap::new(),
             current_projection_tail_constraints: HashMap::new(),
             current_assoc_projections: HashMap::new(),
+            declared_assoc_equalities: HashSet::new(),
             recorded_assoc_projections: Vec::new(),
             current_row_field_vars: HashMap::new(),
             current_module_path,
@@ -9651,8 +9656,50 @@ impl InferContext {
         for bound in declared_bounds {
             self.register_type_var_bound(placeholder, bound);
         }
+        // A projection of a declared parameter is opaque like the parameter (RFC-0173 D1): track
+        // which constraint fixes it, for the definition-site diagnostic (metel-core#2375).
+        if self.declared_type_param_name(base_tv).is_some() {
+            self.track_rigidity_parameters([placeholder]);
+        }
 
         placeholder
+    }
+
+    /// Record that a declaration's bounds fix the projection `base::assoc` of `aspect`.
+    pub fn declare_assoc_equality(&mut self, base: TypeVar, aspect: &str, assoc: &str) {
+        self.declared_assoc_equalities
+            .insert((base, aspect.to_string(), assoc.to_string()));
+    }
+
+    /// The declared variable whose bounds fix the projection `base::assoc` of `aspect`, where `base`
+    /// is that variable as solved so far.
+    #[must_use]
+    pub fn declared_assoc_equality_base(
+        &self,
+        base: TypeVar,
+        aspect: &str,
+        assoc: &str,
+    ) -> Option<TypeVar> {
+        let resolved = self.cached_subst.apply(&InferType::Var(base));
+        self.declared_assoc_equalities
+            .iter()
+            .find(|(declared, declared_aspect, declared_assoc)| {
+                declared_aspect == aspect
+                    && declared_assoc == assoc
+                    && self.cached_subst.apply(&InferType::Var(*declared)) == resolved
+            })
+            .map(|(declared, _, _)| *declared)
+    }
+
+    /// The projections minted in the current body: `(base, aspect, assoc, placeholder)`.
+    pub fn current_assoc_projection_entries(
+        &self,
+    ) -> impl Iterator<Item = (TypeVar, &str, &str, TypeVar)> {
+        self.current_assoc_projections
+            .iter()
+            .map(|((base, aspect, assoc), &placeholder)| {
+                (*base, aspect.as_str(), assoc.as_str(), placeholder)
+            })
     }
 
     /// Drain the accumulated projection log. Call after `solve()` to build the scheme's

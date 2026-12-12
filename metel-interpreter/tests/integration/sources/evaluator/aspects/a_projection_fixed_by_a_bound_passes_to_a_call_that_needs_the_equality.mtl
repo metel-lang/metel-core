@@ -1,0 +1,23 @@
+// metel-core#2375: a generic body passes its parameter where a callee's bound requires an associated-type
+// equality when its own bounds state that equality, or when the callee's equality names one of the callee's
+// type parameters, which the call then determines as the caller's projection.
+aspect Step { type Out; fun s(&self) -> Out; }
+struct Count {}
+extend Count: Step { type Out := i64; fun s(&self) -> i64 { 1 } }
+
+fun need<F: Step<Out = i64>>(f: &F) -> i64 { f.s() + 1 }
+fun use<G: Step<Out = i64>>(g: &G) -> i64 { need(g) }
+fun again<H: Step<Out = i64>>(h: &H) -> i64 { use(h) * 10 }
+
+struct W<F> { f: F }
+extend<F> W<F> where F: Step<Out = i64> { fun t(&self) -> i64 { self.f.s() + 2 } }
+fun via<G: Step<Out = i64>>(w: &W<G>) -> i64 { w.t() }
+
+fun get<C, F: Step<Out = C>>(f: &F) -> C { f.s() }
+fun open<G: Step>(g: &G) -> G::Out { get(g) }
+
+fun main() {
+    assert(again(&Count()) == 20);
+    assert(via(&W(f = Count())) == 3);
+    assert(open(&Count()) == 1);
+}
