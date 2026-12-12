@@ -65,6 +65,7 @@ fn display_string(
             None,
             None,
             None,
+            &[],
             span,
             runtime,
         )?;

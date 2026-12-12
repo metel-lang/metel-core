@@ -1605,7 +1605,7 @@ pub(super) fn infer_fun_decl(
         &fun.generics,
         &fun.body,
         &scheme.param_names.iter().map(String::as_str).collect(),
-        (&fun.name, "metel-core#2482"),
+        &fun.name,
     )?;
     // Keep declared bounds on the locally callable scheme as well as in the
     // registry.  Construction has historically consulted the latter, but the
@@ -1868,6 +1868,31 @@ pub(super) fn infer_fun_decl(
         evidence_vars,
     });
     Ok(())
+}
+
+/// The source names of a method scheme's quantified variables: the impl's type parameters, then the
+/// method's own (`method_vars`, solved, in declaration order), which shadow them. `Self` is not a
+/// name a body writes as a type parameter path, and a variable no parameter declares has no name.
+fn method_scheme_param_names(
+    scheme: &crate::pipeline::type_checking::TypeScheme,
+    impl_generics: &HashMap<String, TypeVar>,
+    method: &FunDecl,
+    method_vars: &[TypeVar],
+    solved: impl Fn(TypeVar) -> Option<TypeVar>,
+) -> Vec<String> {
+    let mut names: HashMap<TypeVar, String> = impl_generics
+        .iter()
+        .filter(|(name, _)| name.as_str() != "Self")
+        .filter_map(|(name, &var)| Some((solved(var)?, name.clone())))
+        .collect();
+    for (generic, &var) in method.generics.iter().zip(method_vars) {
+        names.insert(var, generic.name.clone());
+    }
+    scheme
+        .quantified_vars
+        .iter()
+        .map(|var| names.get(var).cloned().unwrap_or_default())
+        .collect()
 }
 
 /// A scheme's aspect arguments, rekeyed to the variables the solved signature quantifies.
@@ -2688,22 +2713,36 @@ pub(super) fn infer_impl_method(
         .collect();
     let method_tvars_free: std::collections::HashSet<TypeVar> =
         method_tvars_resolved.iter().copied().collect();
-    // RFC-0282: a method's own type parameter that occurs in no parameter and not in the result
-    // carries no evidence to the rebuilt body yet (metel-core#2500).
+    // RFC-0282 decision 1 (metel-core#2500): a method's own type parameter that carries evidence
+    // stays in the method scheme even where the signature does not mention it; a call passes it.
     let mentioned = free_vars(&resolved_fun_ty);
     // `method_tvars_resolved` starts with the method's declared parameters, in order.
+    let method_evidence: Vec<TypeVar> = method
+        .generics
+        .iter()
+        .zip(method_own_tvars.iter().zip(&method_tvars_resolved))
+        .filter(|(generic, (original, var))| {
+            !generic.is_row
+                && !generic.is_record
+                && !mentioned.contains(var)
+                && method_own_bounds
+                    .get(original)
+                    .is_some_and(|bounds| bounds_declare_receiverless_function(bounds, ctx))
+        })
+        .map(|(_, (_, var))| *var)
+        .collect();
     let determined: std::collections::HashSet<&str> = method
         .generics
         .iter()
         .zip(&method_tvars_resolved)
-        .filter(|(_, var)| mentioned.contains(var))
+        .filter(|(_, var)| mentioned.contains(var) || method_evidence.contains(var))
         .map(|(generic, _)| generic.name.as_str())
         .collect();
     reject_unreachable_type_parameter_calls(
         &method.generics,
         &method.body,
         &determined,
-        (&method.name, "metel-core#2500"),
+        &method.name,
     )?;
     // Definition retention is independent of whether call sites need a
     // polymorphic method scheme. A structural target or a body-only parameter
@@ -2765,12 +2804,14 @@ pub(super) fn infer_impl_method(
         definition_scheme,
         definition_generics.clone(),
     );
-    if (!struct_tvars_free.is_empty() || !method_tvars_free.is_empty())
-        && free_vars(&resolved_fun_ty)
-            .iter()
-            .any(|v| struct_tvars_free.contains(v) || method_tvars_free.contains(v))
+    if !method_evidence.is_empty()
+        || (!struct_tvars_free.is_empty() || !method_tvars_free.is_empty())
+            && free_vars(&resolved_fun_ty)
+                .iter()
+                .any(|v| struct_tvars_free.contains(v) || method_tvars_free.contains(v))
     {
-        let mut scheme = generalize(resolved_fun_ty, &std::collections::HashSet::new());
+        let mut scheme = generalize(resolved_fun_ty, &std::collections::HashSet::new())
+            .with_evidence_vars(&method_evidence);
         // RFC-0036 §2.2: attach impl-level bounds keyed by resolved tvars so
         // use-site checking can verify the concrete receiver satisfies them.
         let mut by_var: std::collections::HashMap<TypeVar, Vec<GenericBound>> = impl_bounds
@@ -2923,6 +2964,18 @@ pub(super) fn infer_impl_method(
         scheme = scheme
             .with_row_remainders(&row_remainders)
             .with_row_view_consumes(&method_row_view_consumes);
+        // RFC-0282: a rebuilt body resolves `T::f` through the scheme's parameter names, for the
+        // impl's type parameters and the method's own alike (metel-core#2500).
+        scheme.param_names = method_scheme_param_names(
+            &scheme,
+            &impl_generics,
+            method,
+            &method_tvars_resolved,
+            |var| match partial_subst.apply(&InferType::Var(var)) {
+                InferType::Var(resolved) => Some(resolved),
+                _ => None,
+            },
+        );
         scheme = scheme
             .with_bounds(&by_var)
             .with_neg_bounds(&by_neg_var)
@@ -3425,14 +3478,13 @@ fn evidence_type_params(
 /// RFC-0282: `T::f` runs in a generic body rebuilt for the call's types, recovered from the arguments,
 /// the result and the evidence a call passes. A type parameter in `generics` that is none of
 /// `determined` cannot be named by any call, so a `T::f` through it is rejected here (`T0002`) rather
-/// than failing when the body is rebuilt. For a function every evidence parameter is in its scheme
-/// (metel-core#2482), so this is a safety net; for a method's own parameters evidence is not passed
-/// yet (`pending`, metel-core#2500).
+/// than failing when the body is rebuilt. Every evidence parameter of a function or a method is in
+/// its scheme (metel-core#2482, metel-core#2500), so this is a safety net.
 fn reject_unreachable_type_parameter_calls(
     generics: &[crate::data::ast::GenericParam],
     body: &crate::data::ast::Block,
     determined: &std::collections::HashSet<&str>,
-    (fun_name, pending): (&str, &str),
+    fun_name: &str,
 ) -> Result<(), MetelError> {
     let mut found: Option<(String, String, crate::data::ast::Span)> = None;
     crate::data::decl_walk::for_each_expression(body, &mut |expr| {
@@ -3451,7 +3503,7 @@ fn reject_unreachable_type_parameter_calls(
         Some((head, member, span)) => Err(MetelError::type_error(
             TypeErrorCode::T0002,
             format!(
-                "cannot call `{head}::{member}`: `{head}` occurs in no parameter and not in the result of `{fun_name}`, so a call cannot yet say what it stands for ({pending})"
+                "cannot call `{head}::{member}`: `{head}` occurs in no parameter and not in the result of `{fun_name}`, so no call says what it stands for"
             ),
             &span,
         )),

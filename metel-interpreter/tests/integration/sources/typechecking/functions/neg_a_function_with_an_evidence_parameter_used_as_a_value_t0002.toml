@@ -6,5 +6,5 @@ spec = ["spec.functions.self-and-type-parameter-calls.legality-8"]
 status = "typecheck_error"
 code = "T0002"
 contains = "cannot use `count` as a value"
-line = 9
+line = 10
 col = 27

@@ -3440,6 +3440,7 @@ fn eval_for_in(
             None,
             None,
             None,
+            &[],
             span,
             runtime,
         )?
@@ -3770,7 +3771,7 @@ fn eval_method_call_expr(
     args: &[TypedExpr],
     order: &CallOrder,
     dispatch: &MethodDispatch,
-    impl_site: Option<&Span>,
+    (impl_site, type_arguments): (Option<&Span>, &[crate::data::types::Type]),
     expected_ret: &crate::data::types::Type,
     span: &Span,
     env: &mut Environment,
@@ -4000,6 +4001,7 @@ fn eval_method_call_expr(
                 Some(&static_arg_tys),
                 Some(&static_receiver_ty),
                 Some(expected_ret),
+                type_arguments,
                 span,
                 runtime,
             )?;
@@ -4032,6 +4034,7 @@ fn eval_method_call_expr(
             Some(&static_arg_tys),
             Some(&static_receiver_ty),
             Some(expected_ret),
+            type_arguments,
             span,
             runtime,
         ),
@@ -4286,6 +4289,7 @@ fn call_callable_object(
         Some(std::slice::from_ref(&row_type)),
         None,
         Some(expected_ret),
+        &[],
         span,
         runtime,
     )
@@ -5062,6 +5066,7 @@ pub fn eval_expr(
             ty,
             dispatch,
             impl_site,
+            type_arguments,
             span,
         } => eval_method_call_expr(
             receiver,
@@ -5069,7 +5074,7 @@ pub fn eval_expr(
             args,
             order,
             dispatch,
-            impl_site.as_ref(),
+            (impl_site.as_ref(), type_arguments),
             ty,
             span,
             env,
