@@ -101,13 +101,21 @@ fn reject_undetermined_evidence(
             || "a type parameter".to_string(),
             |name| format!("`{name}`"),
         );
-    let written = vec!["_"; scheme.quantified_vars.len()].join(", ");
+    // The declared parameters, in the order explicit type arguments bind: the call writes a type in
+    // place of each (there is no placeholder type argument).
+    let declared = scheme
+        .param_names
+        .iter()
+        .filter(|name| !name.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
     Err(MetelError::type_error(
         TypeErrorCode::T0002,
         format!(
             "cannot determine {parameter} at this call of `{callee_name}`: it occurs in no \
-             parameter and not in the result, so the call names it with type arguments, as in \
-             `{callee_name}::<{written}>(..)`"
+             parameter and not in the result, so the call names it with explicit type \
+             arguments, a type for each of `{callee_name}`'s type parameters `<{declared}>`"
         ),
         span,
     ))

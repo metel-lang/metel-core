@@ -5,6 +5,6 @@ spec = ["spec.functions.self-and-type-parameter-calls.legality-8"]
 [expect]
 status = "typecheck_error"
 code = "T0002"
-contains = "cannot determine `T` at this call of `count`"
+contains = "a type for each of `count`'s type parameters `<T>`"
 line = 8
 col = 26
