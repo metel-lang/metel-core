@@ -1,0 +1,10 @@
+[options]
+error = ["T0002"]
+spec = ["spec.declarations.aspects.implementing-an-aspect.legality-18"]
+
+[expect]
+status = "typecheck_error"
+code = "T0002"
+contains = "type parameter `C` of this `extend` block is not determined by its uses"
+line = 4
+col = 1

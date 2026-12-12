@@ -1848,7 +1848,156 @@ fn early_declaration_checks(
     identity: FrozenIdentity<'_>,
 ) -> Result<(), MetelError> {
     enforce_native_stdlib_only(program, current_module_path)?;
-    check_impl_parameter_names(program, &identity.binding_spans.method_params())
+    check_impl_parameter_names(program, &identity.binding_spans.method_params())?;
+    check_impl_parameters_determined(program)
+}
+
+/// An `extend` block's type parameter must be one a use of the block can fix: the target or the implemented
+/// aspect's arguments name it, or an associated-type equality, a bound's aspect arguments or a row equation on
+/// a parameter so determined does (`C` in `extend<C, F> W<F> where F: Step<Out = C>`, metel-core#2376).
+/// Anything else is a type no call can say (`T0002`).
+fn check_impl_parameters_determined(program: &Program) -> Result<(), MetelError> {
+    for decl in &program.decls {
+        let Decl::Impl(block) = decl else { continue };
+        if block.generics.is_empty() {
+            continue;
+        }
+        // A target no method lookup reaches has its own, more specific diagnostic.
+        reject_unregisterable_impl_target(block)?;
+        let mut determined: std::collections::HashSet<String> = std::collections::HashSet::new();
+        type_expr_names(&block.target_type, &mut determined);
+        for argument in &block.aspect_type_args {
+            type_expr_names(argument, &mut determined);
+        }
+        // A determined parameter determines what its bounds and row equations name, to a fixpoint.
+        loop {
+            let before = determined.len();
+            for generic in &block.generics {
+                if determined.contains(&generic.name) {
+                    bounds_names(&generic.bounds, &mut determined);
+                }
+            }
+            if let Some(clause) = &block.where_clause {
+                for constraint in &clause.constraints {
+                    if determined.contains(&constraint.name) {
+                        bounds_names(&constraint.bounds, &mut determined);
+                    }
+                }
+                for equation in &clause.row_equations {
+                    if determined.contains(&equation.var) {
+                        for (_, ty) in &equation.fields {
+                            type_expr_names(ty, &mut determined);
+                        }
+                        determined.extend(equation.tail.var.iter().cloned());
+                    }
+                }
+            }
+            if determined.len() == before {
+                break;
+            }
+        }
+        if let Some(generic) = block
+            .generics
+            .iter()
+            .find(|generic| !determined.contains(&generic.name))
+        {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0002,
+                format!(
+                    "type parameter `{}` of this `extend` block is not determined by its uses: the \
+                     target does not name it, and no associated-type equality or bound argument on a \
+                     parameter the target names does, so no call can say what it is",
+                    generic.name
+                ),
+                &block.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The names a bound list writes: its aspects' arguments, associated-type equalities and row fields.
+fn bounds_names(bounds: &[crate::data::ast::Bound], names: &mut std::collections::HashSet<String>) {
+    for bound in bounds {
+        match &bound.head {
+            crate::data::ast::BoundHead::Aspect(aspect) => type_expr_names(aspect, names),
+            crate::data::ast::BoundHead::Row(row) => {
+                for field in &row.fields {
+                    if let Some(ty) = &field.ty {
+                        type_expr_names(ty, names);
+                    }
+                }
+            }
+        }
+        for (_, ty) in &bound.assoc_bindings {
+            type_expr_names(ty, names);
+        }
+    }
+}
+
+/// Every name a type expression writes as a type or a row variable.
+fn type_expr_names(ty: &crate::data::ast::TypeExpr, names: &mut std::collections::HashSet<String>) {
+    use crate::data::ast::TypeExpr;
+    match ty {
+        TypeExpr::Named(name, arguments, _) => {
+            names.insert(name.clone());
+            for argument in arguments {
+                type_expr_names(argument, names);
+            }
+        }
+        TypeExpr::Record(fields) => {
+            for (_, field) in fields {
+                type_expr_names(field, names);
+            }
+        }
+        TypeExpr::OpenRecord(fields, tail) => {
+            for (_, field) in fields {
+                type_expr_names(field, names);
+            }
+            names.extend(tail.var.iter().cloned());
+        }
+        TypeExpr::Array(inner)
+        | TypeExpr::SizedArray(inner, _)
+        | TypeExpr::Reference(inner)
+        | TypeExpr::MutReference(inner)
+        | TypeExpr::RowArgLiteral(inner) => type_expr_names(inner, names),
+        TypeExpr::Fun {
+            params,
+            return_type,
+            ..
+        } => {
+            for param in params {
+                type_expr_names(param, names);
+            }
+            if let Some(result) = return_type {
+                type_expr_names(result, names);
+            }
+        }
+        TypeExpr::ImplAspect { bound, .. } => type_expr_names(bound, names),
+        TypeExpr::DynAspect { bound, markers, .. } => {
+            type_expr_names(bound, names);
+            for marker in markers {
+                type_expr_names(marker, names);
+            }
+        }
+        TypeExpr::Projection { base, .. } => type_expr_names(base, names),
+        TypeExpr::RecordProjection { path, args, .. } => {
+            names.extend(path.iter().cloned());
+            for argument in args {
+                type_expr_names(argument, names);
+            }
+        }
+        TypeExpr::OpenRecordProjection {
+            path, args, tail, ..
+        } => {
+            names.extend(path.iter().cloned());
+            for argument in args {
+                type_expr_names(argument, names);
+            }
+            names.extend(tail.var.iter().cloned());
+        }
+        TypeExpr::RowArg(tail) => names.extend(tail.var.iter().cloned()),
+    }
 }
 
 /// RFC-0223 legality-4 (T0042): an aspect method has one set of parameter names, so every impl method

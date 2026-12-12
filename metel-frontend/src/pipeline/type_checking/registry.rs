@@ -969,6 +969,19 @@ fn register_program_decls(
                         );
                     }
                     if let Some(target_name) = nominal_target_name.as_ref()
+                        && is_generic_target
+                        && !ib.assoc_type_defs.is_empty()
+                    {
+                        register_generic_impl_assoc_types(
+                            ib,
+                            target_name,
+                            aspect_name,
+                            current_module_path,
+                            type_var_gen,
+                            registry,
+                        );
+                    }
+                    if let Some(target_name) = nominal_target_name.as_ref()
                         && !is_generic_target
                         && !ib.assoc_type_defs.is_empty()
                     {
@@ -1159,6 +1172,65 @@ fn impl_method_assoc_eq(
         by_var.entry(tv).or_default().extend(equalities);
     }
     by_var
+}
+
+/// A generic impl's associated types, kept over fresh variables for the impl's parameters so a lookup
+/// at a concrete target instantiates them (metel-core#2376).
+fn register_generic_impl_assoc_types(
+    ib: &crate::data::ast::ImplBlock,
+    target_name: &str,
+    aspect_name: &str,
+    current_module_path: &[String],
+    type_var_gen: &mut TypeVarGenerator,
+    registry: &mut TypeDefinitionRegistry,
+) {
+    let crate::data::ast::TypeExpr::Named(_, written_args, _) = &ib.target_type else {
+        return;
+    };
+    let generic_map: HashMap<String, TypeVar> = ib
+        .generics
+        .iter()
+        .map(|generic| (generic.name.clone(), type_var_gen.fresh()))
+        .collect();
+    let target_args = written_args
+        .iter()
+        .map(|arg| super::conversions::type_expr_to_infer_with_generics(arg, &generic_map))
+        .collect();
+    let bindings = ib
+        .assoc_type_defs
+        .iter()
+        .map(|def| {
+            (
+                def.name.clone(),
+                super::conversions::type_expr_to_infer_with_generics_and_self(
+                    &def.ty,
+                    &generic_map,
+                    target_name,
+                ),
+            )
+        })
+        .collect();
+    let equalities = super::inference::collect_assoc_eq_constraints(
+        &ib.generics,
+        ib.where_clause.as_ref(),
+        &generic_map,
+    )
+    .into_iter()
+    .flat_map(|(base, list)| {
+        list.into_iter()
+            .map(move |(aspect, assoc, expected)| (base, aspect, assoc, expected))
+    })
+    .collect();
+    registry.register_generic_impl_assoc_types(
+        current_module_path,
+        target_name,
+        aspect_name,
+        super::type_engine::GenericAssocTemplate {
+            target_args,
+            bindings,
+            equalities,
+        },
+    );
 }
 
 /// Register the annotated signatures of NATIVE methods in an impl block on a

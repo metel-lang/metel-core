@@ -1,0 +1,39 @@
+// metel-core#2376: `C` occurs in no parameter of `get`, only in the equality `F: Step<Out = C>`, so a call
+// fixes it from the argument's `Out`, whether the call is annotated or not, and in a generic caller from the
+// caller's own bound.
+aspect Step { type Out; fun s(&self) -> Out; }
+struct Show {}
+extend Show: Step { type Out := String; fun s(&self) -> String { "1" } }
+struct Count {}
+extend Count: Step { type Out := i64; fun s(&self) -> i64 { 5 } }
+
+fun get<C, F: Step<Out = C>>(f: &F) -> C { f.s() }
+// The caller's bound states the equality, so `C` is `i64` here.
+fun plus<G: Step<Out = i64>>(g: &G) -> i64 { get(g) + 1 }
+// The caller's bound does not, so `C` is the caller's `G::Out`.
+fun open<G: Step>(g: &G) -> G::Out { get(g) }
+
+struct W<F> { f: F }
+extend<C, F> W<F>: Step where F: Step<Out = C> { type Out := C; fun s(&self) -> C { self.f.s() } }
+fun through<T: Step>(t: &T) -> T::Out { t.s() }
+// A generic impl's associated type is instantiated at the call's type: `Bx<i64>`'s `Out` is `i64`.
+struct Bx<T> { v: T }
+extend<T: Copy> Bx<T>: Step { type Out := T; fun s(&self) -> T { self.v } }
+
+fun main() {
+    let text := get(&Show());
+    let checked: String := text;
+    assert(checked == "1");
+    assert(get(&Count()) == 5);
+    assert(plus(&Count()) == 6);
+    assert(open(&Show()) == "1");
+    let wrapped: String := through(&W(f = Show()));
+    assert(wrapped == "1");
+    assert(through(&W(f = Count())) == 5);
+    let nested := through(&W(f = W(f = Show())));
+    let nested_text: String := nested;
+    assert(nested_text == "1");
+    let boxed := through(&Bx(v = 9));
+    let boxed_number: i64 := boxed;
+    assert(boxed_number == 9);
+}

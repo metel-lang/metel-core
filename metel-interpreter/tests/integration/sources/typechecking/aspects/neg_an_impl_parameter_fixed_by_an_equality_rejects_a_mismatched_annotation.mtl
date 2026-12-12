@@ -1,4 +1,5 @@
-// metel-core#2376: `F: Step<Out = C>` with `F` = `Show` fixes `C` as `String`, so an `i64` result is refused.
+// metel-core#2376: `F: Step<Out = C>` with `F` = `Show` fixes `C` as `String` at the call, so the result is a
+// `String` and an `i64` annotation is a mismatch.
 aspect Step { type Out; fun s(&self) -> Out; }
 struct Show {}
 extend Show: Step { type Out := String; fun s(&self) -> String { "1" } }

@@ -1713,19 +1713,23 @@ fn bind_from_assoc_eq(
             if var_to_type.contains_key(variable) {
                 continue;
             }
-            let identity = match &concrete {
-                Type::Named(_, _, identity) => identity.clone(),
-                _ => crate::data::types::NominalId::NONE,
+            let actual = match &concrete {
+                Type::Named(..) => {
+                    registry.impl_assoc_type_of(current_module, &concrete, aspect, None, assoc)
+                }
+                _ => registry
+                    .impl_assoc_type_for(
+                        current_module,
+                        &concrete.to_string(),
+                        &crate::data::types::NominalId::NONE,
+                        aspect,
+                        assoc,
+                    )
+                    .cloned(),
             };
-            if let Some(actual) = registry.impl_assoc_type_for(
-                current_module,
-                &concrete.to_string(),
-                &identity,
-                aspect,
-                assoc,
-            ) {
-                subst.bind(*variable, type_to_infer(actual));
-                var_to_type.insert(*variable, actual.clone());
+            if let Some(actual) = actual {
+                subst.bind(*variable, type_to_infer(&actual));
+                var_to_type.insert(*variable, actual);
             }
         }
     }
@@ -2910,21 +2914,22 @@ pub(super) fn instantiate_scheme_for_call(
         let arguments = type_engine::projection_bound_arguments(scheme, *base_pos, aspect, |ty| {
             subst.apply(&renamed.apply(ty))
         });
-        if let InferType::Named(base_name, _, base_identity) =
-            subst.apply(&InferType::Var(fresh_base))
-            && let Some(concrete_ty) = registry.impl_assoc_type_through(
+        if let base @ InferType::Named(..) = subst.apply(&InferType::Var(fresh_base))
+            && let Ok(base) = infer_type_to_type(&base, &Span::new(0, 0, ""))
+            && let Some(concrete_ty) = registry.impl_assoc_type_of(
                 current_module,
-                &base_name,
-                &base_identity,
+                &base,
                 aspect,
                 arguments.as_deref(),
                 assoc,
             )
             && let Some(fresh_placeholder) = renaming.get(placeholder_tv)
         {
-            subst.bind(*fresh_placeholder, InferType::Concrete(concrete_ty.clone()));
+            subst.bind(*fresh_placeholder, InferType::Concrete(concrete_ty));
         }
     }
+
+    backfill_assoc_eq_parameters(scheme, &renaming, &mut subst, registry, current_module);
 
     // RFC-0121 §2 backfill: derive each decomposition equation's `Rest` from `R`.
     backfill_row_remainders(
@@ -2975,6 +2980,53 @@ pub(super) fn instantiate_scheme_for_call(
         ),
         var_to_concrete,
     ))
+}
+
+/// A type parameter only an associated-type equality names (`get<C, F: Step<Out = C>>`) takes the
+/// associated type of the implementation its base resolved to at the call: `get(&Show())` gives `C`
+/// `Show`'s `Step::Out` (metel-core#2376). A parameter the arguments already fixed is left for the
+/// equality check.
+fn backfill_assoc_eq_parameters(
+    scheme: &TypeScheme,
+    renaming: &HashMap<TypeVar, TypeVar>,
+    subst: &mut Substitution,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) {
+    for (base, equalities) in scheme
+        .quantified_vars
+        .iter()
+        .zip(&scheme.assoc_eq_constraints)
+    {
+        let Some(&fresh_base) = renaming.get(base) else {
+            continue;
+        };
+        let base @ InferType::Named(..) = subst.apply(&InferType::Var(fresh_base)) else {
+            continue;
+        };
+        let Ok(base) = infer_type_to_type(&base, &Span::new(0, 0, "")) else {
+            continue;
+        };
+        for (aspect, assoc, expected) in equalities {
+            let InferType::Var(parameter) = expected else {
+                continue;
+            };
+            let Some(&fresh_parameter) = renaming.get(parameter) else {
+                continue;
+            };
+            if !matches!(
+                subst.apply(&InferType::Var(fresh_parameter)),
+                InferType::Var(_)
+            ) {
+                continue;
+            }
+            if let Some(actual) =
+                registry.impl_assoc_type_of(current_module, &base, aspect, None, assoc)
+            {
+                subst.bind(fresh_parameter, InferType::Concrete(actual));
+            }
+        }
+    }
 }
 
 /// RFC-0121 §2 (row decomposition): once a call has resolved `R` of a
@@ -3093,18 +3145,17 @@ pub(super) fn instantiate_scheme_with_turbofish(
         let arguments = type_engine::projection_bound_arguments(scheme, *base_pos, aspect, |ty| {
             subst.apply(ty)
         });
-        if let Some(Type::Named(base_name, _, base_identity)) =
+        if let Some(base @ Type::Named(..)) =
             var_to_concrete.get(&scheme.quantified_vars[*base_pos])
-            && let Some(concrete_ty) = registry.impl_assoc_type_through(
+            && let Some(concrete_ty) = registry.impl_assoc_type_of(
                 current_module,
-                base_name,
-                base_identity,
+                base,
                 aspect,
                 arguments.as_deref(),
                 assoc,
             )
         {
-            subst.bind(*placeholder_tv, InferType::Concrete(concrete_ty.clone()));
+            subst.bind(*placeholder_tv, InferType::Concrete(concrete_ty));
         }
     }
     // RFC-0037 backfill: bind opaque-return vars to their concrete types.
@@ -3170,19 +3221,18 @@ pub(super) fn instantiate_scheme_with_expected_ret(
         let arguments = type_engine::projection_bound_arguments(scheme, *base_pos, aspect, |ty| {
             subst.apply(&renamed.apply(ty))
         });
-        if let InferType::Named(base_name, _, base_identity) =
-            subst.apply(&InferType::Var(fresh_base))
-            && let Some(concrete_ty) = registry.impl_assoc_type_through(
+        if let base @ InferType::Named(..) = subst.apply(&InferType::Var(fresh_base))
+            && let Ok(base) = infer_type_to_type(&base, &Span::new(0, 0, ""))
+            && let Some(concrete_ty) = registry.impl_assoc_type_of(
                 current_module,
-                &base_name,
-                &base_identity,
+                &base,
                 aspect,
                 arguments.as_deref(),
                 assoc,
             )
             && let Some(fresh_placeholder) = renaming.get(placeholder_tv)
         {
-            subst.bind(*fresh_placeholder, InferType::Concrete(concrete_ty.clone()));
+            subst.bind(*fresh_placeholder, InferType::Concrete(concrete_ty));
         }
     }
     // RFC-0121 §2 backfill: derive each decomposition equation's `Rest` from `R`.
