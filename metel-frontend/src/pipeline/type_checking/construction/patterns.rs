@@ -27,6 +27,7 @@ pub(super) fn builtin_pattern_method_expr(
             ty: Type::I64,
             impl_site: None,
             dispatch: crate::data::typed_ast::MethodDispatch::Dynamic,
+            type_arguments: Vec::new(),
             span: span.clone(),
         }));
     }

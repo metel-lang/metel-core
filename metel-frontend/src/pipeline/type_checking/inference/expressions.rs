@@ -88,6 +88,7 @@ fn record_implicit_closure_captures(
 fn reject_undetermined_evidence(
     callee_name: &str,
     scheme: &TypeScheme,
+    written: &[TypeVar],
     span: &crate::data::ast::Span,
 ) -> Result<(), MetelError> {
     let Some(&position) = scheme.evidence_positions().first() else {
@@ -101,13 +102,14 @@ fn reject_undetermined_evidence(
             || "a type parameter".to_string(),
             |name| format!("`{name}`"),
         );
-    // The declared parameters, in the order explicit type arguments bind: the call writes a type in
-    // place of each (there is no placeholder type argument).
+    // The declared parameters the call writes type arguments for (`written`), in the order they
+    // bind: the call writes a type in place of each (there is no placeholder type argument).
     let declared = scheme
-        .param_names
+        .quantified_vars
         .iter()
-        .filter(|name| !name.is_empty())
-        .map(String::as_str)
+        .zip(&scheme.param_names)
+        .filter(|(var, name)| !name.is_empty() && written.contains(var))
+        .map(|(_, name)| name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
     Err(MetelError::type_error(
@@ -122,9 +124,10 @@ fn reject_undetermined_evidence(
 }
 
 /// RFC-0282: a function whose evidence parameter occurs in no parameter and not in the result used
-/// other than in a direct call. A direct call names that parameter with type arguments; a function
-/// value would have to close over it, which is not done yet (metel-core#2500). A direct generic call
-/// is typed before its callee reaches the identifier rule, so only a value use gets here.
+/// other than in a direct call. A direct call names that parameter with type arguments; a use as a
+/// value has no type arguments, and the expected type cannot name a parameter the function's type
+/// does not mention. A direct generic call is typed before its callee reaches the identifier rule,
+/// so only a value use gets here.
 fn reject_evidence_function_value(
     name: &str,
     span: &crate::data::ast::Span,
@@ -151,7 +154,7 @@ fn reject_evidence_function_value(
         TypeErrorCode::T0002,
         format!(
             "cannot use `{name}` as a value: its type parameter {parameter} occurs in no parameter \
-             and not in the result, and a function value cannot carry it yet (metel-core#2500); \
+             and not in the result, so nothing at a use as a value names it; \
              call it in a closure with type arguments instead, as in `|| {name}::<..>(..)`"
         ),
         span,
@@ -167,7 +170,7 @@ fn constrain_explicit_call_arguments(
     ctx: &mut InferContext,
 ) -> Result<(), MetelError> {
     if annotations.is_empty() {
-        return reject_undetermined_evidence(callee_name, scheme, span);
+        return reject_undetermined_evidence(callee_name, scheme, &scheme.quantified_vars, span);
     }
     // A function with an open-record parameter (`{ x: i64, ..R }`) quantifies a synthetic
     // variable for that parameter's own type, so its quantified variables are not the
@@ -1615,10 +1618,10 @@ fn infer_expr_inner(
         Expr::MethodCall {
             receiver,
             method,
+            type_args,
             args,
             span,
             input_first,
-            ..
         } => {
             let input_ty = if *input_first {
                 let input = &args[0];
@@ -1941,6 +1944,22 @@ fn infer_expr_inner(
                         |owner| ctx.registry().method_scheme_variants_by_id(owner, method),
                     )
                     .to_vec();
+                // RFC-0282 (metel-core#2500): a method's evidence parameter that occurs in no
+                // parameter and not in the result is named only by type arguments.
+                if type_args.is_empty()
+                    && let Some((scheme, receiver_tvars, _)) = generic_candidates.first()
+                    && generic_candidates
+                        .iter()
+                        .all(|(scheme, _, _)| !scheme.evidence_positions().is_empty())
+                {
+                    let written: Vec<TypeVar> = scheme
+                        .quantified_vars
+                        .iter()
+                        .copied()
+                        .filter(|var| !receiver_tvars.contains(var))
+                        .collect();
+                    reject_undetermined_evidence(method, scheme, &written, span)?;
+                }
                 let declared_receiver_param = recv_type_args.iter().find_map(|arg| {
                     let arg = match arg {
                         InferType::RowView(source) => source.as_ref(),
