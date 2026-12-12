@@ -1,0 +1,32 @@
+// metel-core#2500: a method's own `T` that occurs in no parameter and not in the result, with a bound that
+// declares a function without a receiver, is passed by each call: from explicit type arguments, which name
+// the method's own type parameters in declaration order, or a generic caller's own type parameter.
+aspect Build { fun size() -> i64; }
+struct X { n: i64 }
+struct Y { s: String }
+extend X: Build { fun size() -> i64 { 7 } }
+extend Y: Build { fun size() -> i64 { 9 } }
+
+struct W { k: i64 }
+extend W {
+    fun with<T: Build>(self) -> i64 { T::size() + self.k }
+    // The evidence parameter beside an ordinary one.
+    fun pick<T: Build, U>(self, u: U) -> U { T::size(); u }
+}
+// On a generic target the type arguments name only the method's own parameters.
+struct G<A> { a: A }
+extend<A> G<A> { fun with<T: Build>(self) -> i64 { T::size() * 2 } }
+// An impl's type parameter, which the receiver determines, reaches the rebuilt body by its name too.
+struct H<A> { a: A }
+extend<A: Build> H<A> { fun size(self) -> i64 { A::size() } }
+// A generic caller passes its own type parameter on.
+fun forward<U: Build>(w: W) -> i64 { w.with::<U>() }
+
+fun main() {
+    assert(W(k = 1).with::<X>() == 8);
+    assert(W(k = 1).with::<Y>() == 10);
+    assert(W(k = 0).pick::<Y, String>("a") == "a");
+    assert(G(a = "g").with::<Y>() == 18);
+    assert(forward::<X>(W(k = 2)) == 9);
+    assert(H(a = X(n = 0)).size() == 7);
+}

@@ -530,6 +530,10 @@ pub enum TypedExpr {
         /// dispatch prefers the method declared there. `None` when there was no choice to
         /// record, in which case dispatch is by name and type arguments as before.
         impl_site: Option<Span>,
+        /// The types the call passes for the method's evidence parameters, in the order of
+        /// `TypeScheme::evidence_positions`, as for `Call::type_arguments` (RFC-0282 decision 1,
+        /// metel-core#2500). Empty for most calls.
+        type_arguments: Vec<Type>,
         span: Span,
     },
     FieldAccess {

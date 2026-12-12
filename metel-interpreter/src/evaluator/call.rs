@@ -351,6 +351,7 @@ pub(super) fn call_method_function(
     static_arg_tys: Option<&[crate::data::types::Type]>,
     static_receiver_ty: Option<&crate::data::types::Type>,
     expected_ret: Option<&crate::data::types::Type>,
+    type_arguments: &[crate::data::types::Type],
     span: &Span,
     runtime: &RuntimeRegistry,
 ) -> Result<Signal, MetelError> {
@@ -419,7 +420,7 @@ pub(super) fn call_method_function(
                                 crate::pipeline::type_checking::GenericBodyOptions {
                                     expected_ret,
                                     capture_types: &closure.capture_types,
-                                    type_arguments: &[],
+                                    type_arguments,
                                 },
                             )
                             .map_err(|error| {

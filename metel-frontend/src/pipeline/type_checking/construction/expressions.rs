@@ -1,10 +1,10 @@
 use super::super::closure_uses::{capture_name, capture_span, collect_closure_body_uses};
 use super::super::conversions::{AssocResolveCtx, type_expr_to_infer_by_identity};
 use super::{
-    AssignTarget, ConstructCtx, Expr, ForInit, GenericArgs, GenericScope, HashMap, InferType,
-    Literal, MetelError, MethodDispatch, Param, Span, Stmt, Substitution, Type, TypeErrorCode,
-    TypeVar, TypedBreakExpr, TypedExpr, TypedForInStmt, TypedForInit, TypedForStmt, TypedLetDecl,
-    TypedMutDecl, TypedReturnExpr, TypedStmt, TypedWhileStmt, UnaryOp,
+    AssignTarget, ConstructCtx, Expr, ForInit, GenericArgs, GenericMethodCall, GenericScope,
+    HashMap, InferType, Literal, MetelError, MethodDispatch, Param, Span, Stmt, Substitution, Type,
+    TypeErrorCode, TypeVar, TypedBreakExpr, TypedExpr, TypedForInStmt, TypedForInit, TypedForStmt,
+    TypedLetDecl, TypedMutDecl, TypedReturnExpr, TypedStmt, TypedWhileStmt, UnaryOp,
     assign_target_to_typed_place, block_result_type, builtin_pattern_method_expr,
     check_fun_call_aspect_arguments, check_fun_call_assoc_eq, check_fun_call_bounds,
     check_fun_call_neg_bounds, check_scheme_aspect_arguments, check_scheme_assoc_eq,
@@ -1695,7 +1695,11 @@ fn construct_expr_inner(
                 Some(
                     type_args
                         .iter()
-                        .map(|te| infer_type_to_type(&ctx.type_expr_to_infer_ctx(te), span))
+                        // A generic caller's own type parameter, solved through the rebuilt body's
+                        // substitution (`w.with::<U>()`, metel-core#2500).
+                        .map(|te| {
+                            resolved_to_type(&ctx.type_expr_to_infer_ctx(te), ctx.subst, span)
+                        })
                         .collect::<Result<_, _>>()?,
                 )
             };
@@ -1716,7 +1720,13 @@ fn construct_expr_inner(
                     ));
                 }
                 let receiver_type_args = [elem.as_ref().clone()];
-                let (method_fun_ty, typed_args, winning_aspect, _) = resolve_generic_method_call(
+                let GenericMethodCall {
+                    ty: method_fun_ty,
+                    args: typed_args,
+                    aspect: winning_aspect,
+                    type_arguments,
+                    ..
+                } = resolve_generic_method_call(
                     &candidates,
                     &receiver_type_args,
                     explicit_method_tys.as_deref(),
@@ -1752,6 +1762,7 @@ fn construct_expr_inner(
                     ty: ret_ty,
                     impl_site: None,
                     dispatch,
+                    type_arguments,
                     span: span.clone(),
                 });
             }
@@ -1771,6 +1782,7 @@ fn construct_expr_inner(
                     ty,
                     impl_site: None,
                     dispatch: MethodDispatch::Dynamic,
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -1823,6 +1835,7 @@ fn construct_expr_inner(
                     ty: Type::Never,
                     impl_site: None,
                     dispatch: crate::data::typed_ast::MethodDispatch::Dynamic,
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -1972,6 +1985,7 @@ fn construct_expr_inner(
                     dispatch: method_aspect.map_or(MethodDispatch::Dynamic, |aspect_id| {
                         MethodDispatch::Aspect { aspect_id }
                     }),
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -2022,6 +2036,7 @@ fn construct_expr_inner(
                     ty,
                     impl_site: None,
                     dispatch: MethodDispatch::Dynamic,
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -2050,6 +2065,7 @@ fn construct_expr_inner(
                     ty,
                     impl_site: None,
                     dispatch: MethodDispatch::Aspect { aspect_id },
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -2085,6 +2101,7 @@ fn construct_expr_inner(
                     ty,
                     impl_site: None,
                     dispatch: MethodDispatch::Dynamic,
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -2105,11 +2122,12 @@ fn construct_expr_inner(
             // Resolve the method's function type and construct the arguments.
             // Two cases: a concrete method already in method_env (fast path), or a
             // polymorphic scheme on a generic struct/enum (slow path).
-            let (method_fun_ty, typed_args, dispatch, impl_site): (
+            let (method_fun_ty, typed_args, dispatch, impl_site, type_arguments): (
                 Type,
                 Vec<TypedExpr>,
                 MethodDispatch,
                 Option<Span>,
+                Vec<Type>,
             ) = if let Some(chosen) = chosen_aspect_method(
                 ctx,
                 &struct_name,
@@ -2120,7 +2138,13 @@ fn construct_expr_inner(
             )? {
                 let typed_args = construct_method_args(&chosen.ty, args, ctx)?;
                 let dispatch = dispatch_for_resolved_method(ctx, Some(&chosen.aspect));
-                (chosen.ty, typed_args, dispatch, Some(chosen.span))
+                (
+                    chosen.ty,
+                    typed_args,
+                    dispatch,
+                    Some(chosen.span),
+                    Vec::new(),
+                )
             } else if let Some(ty) = ctx
                 .concrete_method_with_id(&struct_name, struct_id, method.as_str())
                 .cloned()
@@ -2133,7 +2157,7 @@ fn construct_expr_inner(
                     ));
                 }
                 let typed_args = construct_method_args(&ty, args, ctx)?;
-                (ty, typed_args, MethodDispatch::Dynamic, None)
+                (ty, typed_args, MethodDispatch::Dynamic, None, Vec::new())
             } else {
                 // Slow path: method on a generic struct/enum — look up the polymorphic
                 // scheme(s) and instantiate against the receiver's concrete type
@@ -2173,7 +2197,13 @@ fn construct_expr_inner(
                     Some(kept) => kept,
                     None => (candidates, spans),
                 };
-                let (ty, typed_args, winning_aspect, winning_index) = resolve_generic_method_call(
+                let GenericMethodCall {
+                    ty,
+                    args: typed_args,
+                    aspect: winning_aspect,
+                    index: winning_index,
+                    type_arguments,
+                } = resolve_generic_method_call(
                     &candidates,
                     &receiver_type_args,
                     explicit_method_tys.as_deref(),
@@ -2189,7 +2219,7 @@ fn construct_expr_inner(
                 let impl_site = (candidates.len() > 1 || spans.len() == 1)
                     .then(|| spans.get(winning_index).cloned())
                     .flatten();
-                (ty, typed_args, dispatch, impl_site)
+                (ty, typed_args, dispatch, impl_site, type_arguments)
             };
             let ret_ty = match method_fun_ty {
                 Type::Fun(_, ret, ..) => *ret,
@@ -2203,6 +2233,7 @@ fn construct_expr_inner(
                 ty: ret_ty,
                 impl_site,
                 dispatch,
+                type_arguments,
                 span: span.clone(),
             })
         }
@@ -2914,7 +2945,13 @@ fn construct_record_method_call(
     let (candidates, spans) = record_candidates_for_witnesses(ctx, method, &receiver, span)?;
     let several = ctx.registry.record_method_scheme_variants_for(method).len() > 1;
     let receiver_type_args = [receiver];
-    let (method_fun_ty, typed_args, winning_aspect, winning_index) = resolve_generic_method_call(
+    let GenericMethodCall {
+        ty: method_fun_ty,
+        args: typed_args,
+        aspect: winning_aspect,
+        index: winning_index,
+        type_arguments,
+    } = resolve_generic_method_call(
         &candidates,
         &receiver_type_args,
         explicit_method_tys,
@@ -2943,6 +2980,7 @@ fn construct_record_method_call(
         ty: ret_ty,
         impl_site,
         dispatch,
+        type_arguments,
         span: span.clone(),
     })
 }

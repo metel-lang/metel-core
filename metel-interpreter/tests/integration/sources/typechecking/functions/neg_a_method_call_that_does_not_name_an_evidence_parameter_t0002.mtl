@@ -1,0 +1,7 @@
+aspect Build { fun size() -> i64; }
+struct X { n: i64 }
+extend X: Build { fun size() -> i64 { 7 } }
+struct W { k: i64 }
+extend W { fun with<T: Build>(self) -> i64 { T::size() + self.k } }
+// `T` occurs in no parameter and not in the result of `with`: only type arguments name it.
+fun main() { assert(W(k = 1).with() == 8); }

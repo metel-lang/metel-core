@@ -105,6 +105,7 @@ fn clone_fields(
                 None,
                 None,
                 None,
+                &[],
                 span,
                 runtime,
             )?;
