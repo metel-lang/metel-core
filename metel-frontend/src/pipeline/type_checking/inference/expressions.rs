@@ -4481,8 +4481,33 @@ fn constrain_call_assoc_equalities(
             continue;
         }
         let solved = ctx.solve()?;
-        let InferType::Var(argument) = solved.apply(&renamed.apply(&InferType::Var(base))) else {
-            continue;
+        let argument = match solved.apply(&renamed.apply(&InferType::Var(base))) {
+            InferType::Var(argument) => argument,
+            // A named argument fixes a callee parameter the equality names (`F: Step<Out = C>` with
+            // `F` known to be `Show` gives `C` `Show`'s `Out`, metel-core#2376); a mismatch with a
+            // written type is construction's check at the call.
+            named @ InferType::Named(..) => {
+                if let InferType::Var(parameter) = solved.apply(&renamed.apply(&expected))
+                    && fresh.contains(&parameter)
+                    && let Ok(base) =
+                        crate::pipeline::type_checking::conversions::infer_type_to_type(
+                            &named, span,
+                        )
+                    && let Some(actual) = ctx.registry().impl_assoc_type_of(
+                        ctx.current_module_path(),
+                        &base,
+                        &aspect,
+                        None,
+                        &assoc,
+                    )
+                {
+                    let actual =
+                        crate::pipeline::type_checking::type_engine::type_to_infer(&actual);
+                    ctx.add_expected_constraint(InferType::Var(parameter), actual, span.clone());
+                }
+                continue;
+            }
+            _ => continue,
         };
         let Some(name) = ctx
             .declared_type_param_name(argument)
@@ -4540,7 +4565,13 @@ fn constrain_call_projections(
     for (base_pos, aspect, assoc, placeholder) in scheme.assoc_projections.iter().flatten() {
         let base = scheme.quantified_vars[*base_pos];
         let fresh_base = renaming.get(&base).copied().unwrap_or(base);
-        let InferType::Named(name, _, identity) = solved.apply(&InferType::Var(fresh_base)) else {
+        let base @ InferType::Named(..) = solved.apply(&InferType::Var(fresh_base)) else {
+            continue;
+        };
+        let Ok(base) = crate::pipeline::type_checking::conversions::infer_type_to_type(
+            &base,
+            &crate::data::ast::Span::new(0, 0, ""),
+        ) else {
             continue;
         };
         let Some(&fresh_placeholder) = renaming.get(placeholder) else {
@@ -4552,17 +4583,16 @@ fn constrain_call_projections(
             aspect,
             |ty| solved.apply(&renamed.apply(ty)),
         );
-        if let Some(ty) = ctx.registry().impl_assoc_type_through(
+        if let Some(ty) = ctx.registry().impl_assoc_type_of(
             ctx.current_module_path(),
-            &name,
-            &identity,
+            &base,
             aspect,
             arguments.as_deref(),
             assoc,
         ) {
             resolved.push((
                 fresh_placeholder,
-                crate::pipeline::type_checking::type_engine::type_to_infer(ty),
+                crate::pipeline::type_checking::type_engine::type_to_infer(&ty),
             ));
         }
     }

@@ -3244,6 +3244,16 @@ pub type RowDecompositions = HashMap<TypeVar, RowDecomposition>;
 /// One impl's associated-type bindings, with the aspect arguments it implements (RFC-0228 section 1.4).
 pub type AssocTypesAt = (Vec<Type>, HashMap<String, Type>);
 
+/// A generic impl's associated types, over the impl's own type parameters (metel-core#2376): the
+/// target's arguments as a pattern, each binding as written (`type Out := C`), and the impl's
+/// associated-type equalities (`F: Step<Out = C>`), which fix a parameter the target does not name.
+#[derive(Debug, Clone)]
+pub struct GenericAssocTemplate {
+    pub target_args: Vec<InferType>,
+    pub bindings: HashMap<String, InferType>,
+    pub equalities: Vec<(TypeVar, String, String, InferType)>,
+}
+
 pub type AspectTypeArguments = HashMap<(TypeVar, String), Vec<Vec<InferType>>>;
 
 /// The arguments of the one bound of `aspect` on the scheme's quantified variable `base`, with `apply`
@@ -4204,6 +4214,9 @@ pub struct TypeDefinitionRegistry {
     /// The same bindings per aspect argument list: two impls of one aspect for different
     /// arguments may bind different associated types (RFC-0228 section 1.4, metel-core#2063).
     impl_assoc_types_at: HashMap<(SymbolId, String), Vec<AssocTypesAt>>,
+    /// (`target_type_id`, `aspect_name`) → the associated types of each generic impl, instantiated
+    /// at a concrete target by [`impl_assoc_type_of`](Self::impl_assoc_type_of).
+    generic_impl_assoc_types: HashMap<(SymbolId, String), Vec<GenericAssocTemplate>>,
     /// Where each positive impl of an aspect for a nominal type came from, to say why it does not apply to a
     /// residual (RFC-0211 rule 7): written at a span, or derived by a clause.
     impl_origins: HashMap<(SymbolId, String), ImplOrigin>,
@@ -4647,6 +4660,7 @@ impl TypeDefinitionRegistry {
             scopes: Rc::new(HashMap::new()),
             impl_assoc_types: HashMap::new(),
             impl_assoc_types_at: HashMap::new(),
+            generic_impl_assoc_types: HashMap::new(),
             impl_origins: HashMap::new(),
         }
     }
@@ -7827,6 +7841,115 @@ impl TypeDefinitionRegistry {
             .extend(bindings);
     }
 
+    /// Register a generic impl's associated types (metel-core#2376).
+    pub fn register_generic_impl_assoc_types(
+        &mut self,
+        current_module: &[String],
+        target: &str,
+        aspect: &str,
+        template: GenericAssocTemplate,
+    ) {
+        let Some(target_id) = self.resolve_type_key(current_module, target) else {
+            return;
+        };
+        self.generic_impl_assoc_types
+            .entry((target_id, aspect.to_string()))
+            .or_default()
+            .push(template);
+    }
+
+    /// The associated type `assoc` of `ty`'s implementation of `aspect`, for a concrete `ty`: a
+    /// concrete impl's binding, or a generic impl's instantiated at `ty`'s arguments, with each
+    /// parameter that only an equality names taken from the projection it equals (`extend<C, F>
+    /// W<F>: Step where F: Step<Out = C> { type Out := C; }` gives `W<Show>` `Show`'s `Out`,
+    /// metel-core#2376).
+    #[must_use]
+    pub fn impl_assoc_type_of(
+        &self,
+        current_module: &[String],
+        ty: &Type,
+        aspect: &str,
+        arguments: Option<&[Type]>,
+        assoc: &str,
+    ) -> Option<Type> {
+        self.impl_assoc_type_at_depth(current_module, ty, aspect, arguments, assoc, 0)
+    }
+
+    fn impl_assoc_type_at_depth(
+        &self,
+        current_module: &[String],
+        ty: &Type,
+        aspect: &str,
+        arguments: Option<&[Type]>,
+        assoc: &str,
+        depth: usize,
+    ) -> Option<Type> {
+        const MAX_DEPTH: usize = 16;
+        let Type::Named(name, target_args, identity) = ty else {
+            return None;
+        };
+        if let Some(found) =
+            self.impl_assoc_type_through(current_module, name, identity, aspect, arguments, assoc)
+        {
+            return Some(found.clone());
+        }
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        let target_id = identity
+            .get()
+            .or_else(|| self.resolve_type_key(current_module, name))?;
+        let templates = self
+            .generic_impl_assoc_types
+            .get(&(target_id, aspect.to_string()))?;
+        let span = Span::new(0, 0, "");
+        let mut answers = templates.iter().filter_map(|template| {
+            let binding = template.bindings.get(assoc)?;
+            if template.target_args.len() != target_args.len() {
+                return None;
+            }
+            let mut subst = Substitution::new();
+            for (pattern, actual) in template.target_args.iter().zip(target_args) {
+                let delta = unify(&subst.apply(pattern), &type_to_infer(actual)).ok()?;
+                subst = subst.compose(&delta);
+            }
+            // An equality can fix the base of another: settle until nothing changes.
+            for _ in 0..=template.equalities.len() {
+                let mut changed = false;
+                for (base, eq_aspect, eq_assoc, expected) in &template.equalities {
+                    let Ok(base_ty) = super::conversions::infer_type_to_type(
+                        &subst.apply(&InferType::Var(*base)),
+                        &span,
+                    ) else {
+                        continue;
+                    };
+                    let Some(actual) = self.impl_assoc_type_at_depth(
+                        current_module,
+                        &base_ty,
+                        eq_aspect,
+                        None,
+                        eq_assoc,
+                        depth + 1,
+                    ) else {
+                        continue;
+                    };
+                    let expected = subst.apply(expected);
+                    if !free_vars(&expected).is_empty() {
+                        let delta = unify(&expected, &type_to_infer(&actual)).ok()?;
+                        subst = subst.compose(&delta);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            super::conversions::infer_type_to_type(&subst.apply(binding), &span).ok()
+        });
+        let first = answers.next()?;
+        answers.all(|other| other == first).then_some(first)
+    }
+
     /// As [`impl_assoc_type_for`](Self::impl_assoc_type_for), in the impl of `aspect` at `arguments`
     /// when the projection's bound names them (RFC-0228 section 1.4). Without arguments, a type
     /// whose impls of the aspect bind `assoc` differently has no one answer: `None`.
@@ -8410,6 +8533,11 @@ impl TypeDefinitionRegistry {
         }
         for (k, v) in &other.impl_assoc_types {
             self.impl_assoc_types
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.generic_impl_assoc_types {
+            self.generic_impl_assoc_types
                 .entry(k.clone())
                 .or_insert_with(|| v.clone());
         }
