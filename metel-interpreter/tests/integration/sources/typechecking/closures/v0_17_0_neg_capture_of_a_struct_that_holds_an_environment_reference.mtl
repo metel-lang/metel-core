@@ -1,0 +1,10 @@
+// metel-core#2404 (closures legality-35): a struct with a reference field holds what the field does.
+struct Holder { r: &i64 }
+fun main() {
+    let x := 1;
+    let f := [x] || -> i64 {
+        let h := Holder(r = &x);
+        let g := [h] || -> i64 { *h.r }; // ERROR[T0030]
+        g()
+    };
+}

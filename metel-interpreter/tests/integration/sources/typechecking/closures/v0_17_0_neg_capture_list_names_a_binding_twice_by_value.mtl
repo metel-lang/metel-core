@@ -1,0 +1,5 @@
+// metel-core#2402 (closures legality-5): the same form twice is a repetition too.
+fun main() {
+    let x := 1;
+    let f := [x, x] || { x }; // ERROR[T0026]
+}

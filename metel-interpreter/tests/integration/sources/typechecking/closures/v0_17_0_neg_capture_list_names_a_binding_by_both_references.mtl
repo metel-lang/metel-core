@@ -1,0 +1,5 @@
+// metel-core#2402 (closures legality-5): a shared and an exclusive reference to one binding are a repetition.
+fun main() {
+    var x := 1;
+    let f := [&x, &var x] || { x }; // ERROR[T0026]
+}
