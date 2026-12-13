@@ -685,7 +685,18 @@ impl<'a> ConstructCtx<'a> {
                 _ => None,
             }
         }
-        let is_reference = |ty: &Type| matches!(ty, Type::Reference(_) | Type::MutReference(_));
+        // A result that holds a reference anywhere (`&T`, `Option<&T>`, `.{ .0: &T }`) can hold one into the
+        // environment (metel-core#2404).
+        fn holds_reference(ty: &Type) -> bool {
+            match ty {
+                Type::Reference(_) | Type::MutReference(_) => true,
+                Type::Record(fields) => fields.iter().any(|(_, field)| holds_reference(field)),
+                Type::Array(inner) | Type::SizedArray(inner, _) => holds_reference(inner),
+                Type::Named(_, arguments, _) => arguments.iter().any(holds_reference),
+                _ => false,
+            }
+        }
+        let is_reference = holds_reference;
         match expr {
             TypedExpr::UnaryOp(UnaryOp::Ref | UnaryOp::RefMut, place, _, _) => {
                 root(place).is_some_and(|binding| {
@@ -710,6 +721,28 @@ impl<'a> ConstructCtx<'a> {
                     && std::iter::once(receiver.as_ref())
                         .chain(args)
                         .any(|arg| self.refers_into_enclosing_environment(arg))
+            }
+            // An aggregate holds what its elements hold, and a part of one holds what the whole did
+            // (metel-core#2404): `.{ .0 = &x }`, `Pair(a = &x)`, `[&x]`, then `p.0`.
+            TypedExpr::Array(elements, _, _) => elements
+                .iter()
+                .any(|element| self.refers_into_enclosing_environment(element)),
+            TypedExpr::RepeatArray(element, _, _, _) => {
+                self.refers_into_enclosing_environment(element)
+            }
+            TypedExpr::RecordLiteral { fields, spread, .. } => {
+                fields
+                    .iter()
+                    .any(|(_, field)| self.refers_into_enclosing_environment(field))
+                    || spread
+                        .as_ref()
+                        .is_some_and(|(spread, _)| self.refers_into_enclosing_environment(spread))
+            }
+            TypedExpr::StructLiteral { fields, .. } => fields
+                .iter()
+                .any(|(_, field)| self.refers_into_enclosing_environment(field)),
+            TypedExpr::FieldAccess { object, ty, .. } | TypedExpr::Index { object, ty, .. } => {
+                is_reference(ty) && self.refers_into_enclosing_environment(object)
             }
             _ => false,
         }

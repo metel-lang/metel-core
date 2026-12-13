@@ -1,0 +1,5 @@
+// metel-core#2402 (closures legality-5): a binding appears once in a capture list, under any combination of forms.
+fun main() {
+    let x := 1;
+    let f := [x, &x] || { x }; // ERROR[T0026]
+}

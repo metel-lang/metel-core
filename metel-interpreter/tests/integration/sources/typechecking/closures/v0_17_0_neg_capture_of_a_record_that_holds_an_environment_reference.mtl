@@ -1,0 +1,10 @@
+// metel-core#2404 (closures legality-35): a value that holds a reference into an enclosing closure's environment is
+// rejected however the reference is held: here inside a record.
+fun main() {
+    let x := 1;
+    let f := [x] || -> i64 {
+        let p := .{ .0 = &x };
+        let g := [p] || -> i64 { *p.0 }; // ERROR[T0030]
+        g()
+    };
+}

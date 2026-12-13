@@ -1,0 +1,9 @@
+// metel-core#2404 (closures legality-35): a part of an aggregate that holds a reference into the environment holds it too.
+fun main() {
+    let x := 1;
+    let f := [x] || -> i64 {
+        let p := .{ .0 = &x, .1 = 2 };
+        let g := [q = p.0] || -> i64 { *q }; // ERROR[T0030]
+        g()
+    };
+}

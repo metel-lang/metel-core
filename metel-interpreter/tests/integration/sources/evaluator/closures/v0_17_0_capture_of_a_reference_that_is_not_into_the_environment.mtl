@@ -1,0 +1,10 @@
+// metel-core#2404 (closures legality-35): only a reference into an enclosing closure's own environment is rejected. A
+// reference to what the enclosing closure itself borrows, or an aggregate of owned values, is captured as usual.
+fun main() {
+    let x := 1;
+    let y := 2;
+    let g := [&y] || { let p := .{ .0 = &y }; [p] || { *p.0 } };
+    assert(g()() == 2);
+    let h := [x] || { let v := .{ .0 = x }; [v] || { v.0 } };
+    assert(h()() == 1);
+}
