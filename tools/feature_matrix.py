@@ -547,6 +547,7 @@ RULE_HEADING_RE = re.compile(r"^#{2,6} .*\{#(spec\.[a-z0-9_.-]+\.(?:legality|dyn
 HEADING_RE = re.compile(r"^#{1,6} ")
 PENDING_MARKER_RE = re.compile(r"^> \*\*Pending\*\* (?:metel-core)?#(\d+)")
 LIMIT_MARKER_RE = re.compile(r"^> \*\*(Gap|Limitation)\*\* ([A-Z][A-Z0-9-]+)")
+EXEMPT_RE = re.compile(r"Exempt from fixture coverage — (?:blocked on (?:metel-core)?#(\d+)|([a-z][a-z -]*?)):")
 PENDING_SKIP_RE = re.compile(r"^pending: #(\d+)")
 CONFORMANCE_STATES = ("runs", "pending", "limited", "unrouted")
 
@@ -560,7 +561,9 @@ class RuleConformance:
 
 def spec_rule_markers(spec_root: Path) -> dict[str, list[str]]:
     """Every spec rule, with the Pending, Gap and Limitation markers written under its heading (before the next
-    heading): `#1234` for a Pending marker, the record id for a Gap or Limitation."""
+    heading): `#1234` for a Pending marker, the record id for a Gap or Limitation. A fixture-coverage exemption
+    (`rfc.py`'s "Exempt from fixture coverage" note) counts as a Pending marker when it is blocked on an issue, and as a
+    record (`exempt: <reason>`) otherwise."""
     rules: dict[str, list[str]] = {}
     for path in sorted(spec_root.rglob("*.md")):
         current: str | None = None
@@ -581,6 +584,9 @@ def spec_rule_markers(spec_root: Path) -> dict[str, list[str]]:
             limit = LIMIT_MARKER_RE.match(line)
             if limit:
                 rules[current].append(limit.group(2))
+            exempt = EXEMPT_RE.search(line)
+            if exempt:
+                rules[current].append(f"#{exempt.group(1)}" if exempt.group(1) else f"exempt: {exempt.group(2)}")
     return rules
 
 
@@ -590,7 +596,8 @@ def conformance(spec_root: Path, fixtures: list[Fixture]) -> list[RuleConformanc
     * `runs`: a fixture that is not skipped cites the rule;
     * `pending`: no running fixture, but a Pending marker under the rule or a `pending: #N` fixture names the issue
       that will make it run;
-    * `limited`: a Gap or Limitation record under the rule says why the implementation does not follow it;
+    * `limited`: a Gap or Limitation record under the rule says why the implementation does not follow it, or the
+      rule is exempt from fixture coverage for a reason that names no issue (`untestable`);
     * `unrouted`: none of these: nothing shows that the rule works, and nothing tracks making it work.
     """
     markers = spec_rule_markers(spec_root)

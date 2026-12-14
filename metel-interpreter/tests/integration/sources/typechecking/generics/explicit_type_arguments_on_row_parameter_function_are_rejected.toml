@@ -1,6 +1,6 @@
 [options]
 error = ["T0004"]
-spec = ["spec.functions.turbofish.legality-1"]
+spec = ["spec.functions.turbofish.legality-1", "spec.types.generics.row-binders.legality-4"]
 
 [expect]
 status = "typecheck_error"

@@ -1,0 +1,5 @@
+// A written `once` is a floor, so a literal written `once` is a `once fun` even with no captures, and does not
+// widen to a plain `fun` (metel-core#2526: accepted today, and callable twice).
+fun main() {
+    let one: fun(): i64 := once || { 7 };
+}
