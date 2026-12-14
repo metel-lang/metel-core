@@ -1,0 +1,15 @@
+[options]
+spec = [
+    "spec.declarations.aspects.declaration-clauses.legality-5",
+    "spec.declarations.aspects.declaration-clauses.legality-11",
+    "spec.functions.closures.legality-29",
+    "spec.functions.closures.legality-31",
+    "spec.functions.callable-types.legality-12",
+    "spec.functions.callable-types.legality-13",
+    "spec.functions.closures.dynamics-10",
+]
+
+[expect]
+status = "typecheck_error"
+code = "T0019"
+line = 14
