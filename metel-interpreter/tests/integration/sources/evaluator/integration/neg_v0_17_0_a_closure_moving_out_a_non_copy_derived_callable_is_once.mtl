@@ -1,0 +1,15 @@
+// v0.17.0 Function types stage gate: `Step<String>` derives `Copy` only when its parameter is `Copy` (RFC-0244), so a
+// closure that captures it and returns it is inferred `once` (RFC-0262), and the second call of that closure is a use
+// of a moved value; the callable it returns is called through `Call` (RFC-0232).
+struct Step<T> derives Clone(T), Copy(T) { pub by: i64, pub tag: Option<T> }
+extend<T> Step<T>: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { args.0 + self.by } }
+extend<T> Step<T>: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { args.0 + self.by } }
+extend<T> Step<T>: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { args.0 + self.by } }
+
+fun main() {
+    let named: Step<String> := Step(by = 3, tag = Option::Some("t".to_string()));
+    let consume := [named] || { named };
+    let back := consume();
+    assert(back(1) == 4);
+    let again := consume();
+}

@@ -1,0 +1,48 @@
+// v0.17.0 Function types stage gate, second joint fixture: a type with a computed derivation flow (RFC-0244) as a
+// user callable (RFC-0232), behind an aspect at instantiated arguments (RFC-0228), captured by closures whose
+// capabilities are inferred (RFC-0262), built through a type parameter (RFC-0282), and narrowed to a residual of a
+// generic target (RFC-0253).
+
+aspect Conv<T> { fun conv(&self) -> T; }
+aspect Seed requires Conv<i64> { fun seed(n: i64) -> Self; }
+
+// `Copy` and `Clone` when `T` is; `Step<i64>` is a copyable, reusable callable.
+struct Step<T> derives Clone(T), Copy(T) { pub by: i64, pub tag: Option<T> }
+extend<T> Step<T>: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { args.0 + self.by } }
+extend<T> Step<T>: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { args.0 + self.by } }
+extend<T> Step<T>: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { args.0 + self.by } }
+// Generic impls: an impl for the specialised `Step<i64>` alone is metel-core#1922.
+extend<T> Step<T>: Conv<i64> { fun conv(&self) -> i64 { self.by } }
+extend<T> Step<T>: !Conv<String>;
+extend<T> Step<T>: Seed { fun seed(n: i64) -> Step<T> { Step(by = n, tag = None) } }
+
+fun seeded<T: Seed>(n: i64) -> T { T::seed(n) }
+fun by_of<T>(s: Step<T>.{ .by }) -> i64 { s.by }
+
+fun main() {
+    // Built through the type parameter; the super-aspect entry's argument proves `Conv<i64>`.
+    let s: Step<i64> := seeded(5);
+    assert(s.conv() == 5);
+
+    // A copyable callable object: stored in a `copy` slot, duplicated, and called through each copy.
+    let f: copy fun(i64): i64 := s;
+    let g := f;
+    assert(f(1) + g(1) == 12);
+
+    // A closure that captures the `Copy` value by value only reads it: reusable and `Copy`, so it may be called
+    // and duplicated; one that captures a callable initializer calls it through `Call`.
+    let reads := [s] |x: i64| { s(x) * 2 };
+    let reads_again := reads;
+    assert(reads(1) + reads_again(2) == 26);
+    let through := [h = seeded::<Step<i64>>(10)] || { h(1) };
+    assert(through() == 11);
+
+    // A `Step<String>` is not `Copy`: capturing it and moving it out makes the closure `once`.
+    let named: Step<String> := Step(by = 3, tag = Option::Some("t".to_string()));
+    let consume := [named] || { named };
+    let back := consume();
+    assert(back(1) == 4);
+
+    // A residual of the generic target keeps only the field it names.
+    assert(by_of(s.{ .by }) == 5);
+}
