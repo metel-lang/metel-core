@@ -259,31 +259,45 @@ impl SuperTable {
                 .iter()
                 .map(|argument| canonicalize_in(resolved, module, &scope, argument))
                 .collect();
-            let met = impls.iter().any(|other| {
-                if other.polarity != Polarity::Positive || other.aspect_id != Some(entry.id) {
-                    return false;
-                }
-                let block: HashMap<&str, CanonicalType> = other
-                    .generics
-                    .iter()
-                    .enumerate()
-                    .map(|(index, generic)| {
-                        (generic.name.as_str(), CanonicalType::TypeParam(index))
-                    })
-                    .collect();
-                let lower = |ty: &TypeExpr| canonicalize_in(resolved, other.module, &block, ty);
-                let mut bound = HashMap::new();
-                other.arguments.len() == required.len()
-                    && canonical_instance(&lower(&other.target), &target, &mut bound)
-                    && other
-                        .arguments
+            let at_required = |polarity: Polarity| {
+                impls.iter().any(|other| {
+                    if other.polarity != polarity || other.aspect_id != Some(entry.id) {
+                        return false;
+                    }
+                    let block: HashMap<&str, CanonicalType> = other
+                        .generics
                         .iter()
-                        .zip(&required)
-                        .all(|(pattern, wanted)| {
-                            canonical_instance(&lower(pattern), wanted, &mut bound)
+                        .enumerate()
+                        .map(|(index, generic)| {
+                            (generic.name.as_str(), CanonicalType::TypeParam(index))
                         })
-            });
-            if !met {
+                        .collect();
+                    let lower = |ty: &TypeExpr| canonicalize_in(resolved, other.module, &block, ty);
+                    let mut bound = HashMap::new();
+                    other.arguments.len() == required.len()
+                        && canonical_instance(&lower(&other.target), &target, &mut bound)
+                        && other
+                            .arguments
+                            .iter()
+                            .zip(&required)
+                            .all(|(pattern, wanted)| {
+                                canonical_instance(&lower(pattern), wanted, &mut bound)
+                            })
+                })
+            };
+            // A negative impl removes only the identity it names (negative-impls legality-7): it conflicts
+            // with the entry only at the arguments the entry demands (metel-core#2531).
+            if at_required(Polarity::Negative) {
+                return Err(error(
+                    TypeErrorCode::T0015,
+                    format!(
+                        "`{}` requires `{}` at the arguments its super-aspect entry names, but this type has a negative impl of `{}` at them",
+                        imp.aspect_name, entry.name, entry.name
+                    ),
+                    imp.span,
+                ));
+            }
+            if !at_required(Polarity::Positive) {
                 return Err(error(
                     TypeErrorCode::T0012,
                     format!(
@@ -313,10 +327,13 @@ impl SuperTable {
                 continue;
             };
             for required in self.obligation_closure(aspect) {
+                // A negative impl that names arguments is checked against the arguments an entry demands, by
+                // `check_super_arguments` (metel-core#2531).
                 let has = |polarity: Polarity| {
                     impls.iter().any(|other| {
                         other.polarity == polarity
                             && other.aspect_id == Some(required)
+                            && (polarity == Polarity::Positive || other.arguments.is_empty())
                             && canonical_types_compatible(
                                 &other.canonical_key.1,
                                 &imp.canonical_key.1,
