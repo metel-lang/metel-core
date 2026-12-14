@@ -1,0 +1,8 @@
+// v0.17.0 integration: Deinit (RFC-0284) x a type path names only an associated function (metel-core#2356).
+// `Handle::deinit` names no associated function. (Its hint wrongly suggests `value.deinit()`, metel-core#2542.)
+
+aspect Consumer { fun consume(self) -> i64; fun peek(&self) -> i64; }
+struct Handle { n: i64 }
+extend Handle: Deinit { fun deinit(self) { } }
+extend Handle: Consumer { fun consume(self) -> i64 { self.n } fun peek(&self) -> i64 { self.n } }
+fun main() { let end := Handle::deinit; }

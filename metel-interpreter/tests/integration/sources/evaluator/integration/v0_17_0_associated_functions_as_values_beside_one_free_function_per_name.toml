@@ -1,0 +1,15 @@
+[options]
+spec = [
+    "spec.functions.associated-functions.legality-1",
+    "spec.declarations.variables.scoping-and-shadowing.legality-5",
+    "spec.functions.default-parameter-values.legality-3",
+    "spec.functions.keyword-arguments.legality-1",
+    "spec.functions.self-and-type-parameter-calls.legality-2",
+    "spec.functions.self-and-type-parameter-calls.legality-4",
+    "spec.functions.callable-types.legality-1",
+    "spec.functions.first-class-functions.legality-6",
+    "spec.expressions.pipelines.legality-2",
+    "spec.expressions.composition.legality-3",
+    "spec.expressions.composition.legality-5",
+    "spec.declarations.aspects.declaration-clauses.legality-5",
+]

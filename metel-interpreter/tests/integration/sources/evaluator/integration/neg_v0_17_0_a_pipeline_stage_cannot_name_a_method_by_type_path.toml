@@ -1,0 +1,11 @@
+[options]
+error = ["T0003"]
+spec = [
+    "spec.expressions.pipelines.legality-2",
+    "spec.functions.associated-functions.legality-1",
+]
+
+[expect]
+status = "typecheck_error"
+code = "T0003"
+line = 8

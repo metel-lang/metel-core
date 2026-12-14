@@ -1,0 +1,9 @@
+// v0.17.0 integration: composition (RFC-0258) x a type path names only an associated function
+// (metel-core#2356). The operand names no function value; the error is reported at that operand.
+
+struct Meter { pub n: i64 }
+extend Meter {
+    fun double(self) -> Meter { Meter(n = self.n * 2) }
+}
+fun inc(m: Meter) -> Meter { Meter(n = m.n + 1) }
+fun main() { let g := inc >-> Meter::double; }
