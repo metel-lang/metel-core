@@ -1,0 +1,9 @@
+// metel-core#2531: a negative impl at exactly the arguments a super-aspect entry names removes the identity the
+// entry requires, so the implementation of the declaring aspect is a coherence error.
+aspect Conv<T> { fun conv(&self) -> T; }
+aspect Shape requires Conv<i64> {}
+struct S { n: i64 }
+extend S: Conv<String> { fun conv(&self) -> String { "s" } }
+extend S: !Conv<i64>;
+extend S: Shape {}
+fun main() {}
