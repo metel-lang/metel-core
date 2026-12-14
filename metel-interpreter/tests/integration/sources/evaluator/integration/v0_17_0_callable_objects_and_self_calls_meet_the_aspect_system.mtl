@@ -78,8 +78,9 @@ fun main() {
     assert(not_text(&Square(side = 5)) == 5);
 
     // Aspect objects, `extends` in parameter and return position, and the conditional impl.
-    let shapes: [dyn Shape] := [Square(side = 2), Square(side = 3)];
-    assert(shapes[0].area() + shapes[1].area() == 13);
+    // An object of an aspect at an instantiated identity.
+    let values: [dyn Conv<i64>] := [Square(side = 2), Square(side = 3)];
+    assert(values[0].conv() + values[1].conv() == 5);
     assert(measure(Square(side = 4)) == 16);
     assert(pick().area() == 36);
     assert(Wrap(inner = Square(side = 2)).describe() == 1004);
