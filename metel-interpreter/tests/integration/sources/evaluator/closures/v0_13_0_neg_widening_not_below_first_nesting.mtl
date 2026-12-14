@@ -1,16 +1,13 @@
-// v0.13.0 closure cluster (RFC 0152 legality-15): widening applies at
-// first-order positions only. Below the first level of function-type nesting
-// an exact match is required -- RFC 0152 conservatively rejects mismatches a
-// settled higher-order (contravariant) rule would accept. That rule is
-// RFC 0155's, not v0.13.0's.
+// v0.13.0 closure cluster (legality-15), restated by RFC-0232's variance (callable-types legality-8): below the
+// first level a callable parameter widens in the reverse direction. `sink` will hand its callback a `var fun`, and
+// `f` needs a `fun` it may call through a shared reference; a `var fun` is not one, so `f` cannot stand there.
 //
 fun sink(cb: fun(var fun(): i64): i64) -> i64 {
     0
 }
 
 fun main() {
-    // `f`'s parameter is `reading () -> i64`; `sink` wants a nested `var () -> i64`.
-    // Nested position => exact match => rejected, even though `f` only reads it.
+    // `f` takes a `fun(): i64`; `sink` supplies a `var fun(): i64`, which does not widen to it.
     let f := |inner: fun(): i64| { inner() };
     sink(f);
 }
