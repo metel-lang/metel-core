@@ -1,0 +1,15 @@
+// metel-core#2533: a struct bound restated on the inherent `extend` block is the same bound, so a method call
+// through it is not ambiguous; restated with the same aspect arguments, likewise.
+aspect Shape { fun area(&self) -> i64; }
+struct Sq { s: i64 }
+extend Sq: Shape { fun area(&self) -> i64 { self.s * self.s } }
+struct Bin<T: Shape> { item: T }
+extend<T: Shape> Bin<T> { fun total(&self) -> i64 { self.item.area() } }
+aspect Conv<T> { fun conv(&self) -> T; }
+extend Sq: Conv<i64> { fun conv(&self) -> i64 { self.s } }
+struct Tray<T: Conv<i64>> { item: T }
+extend<T: Conv<i64>> Tray<T> { fun value(&self) -> i64 { self.item.conv() } }
+fun main() {
+    assert(Bin(item = Sq(s = 3)).total() == 9);
+    assert(Tray(item = Sq(s = 4)).value() == 4);
+}

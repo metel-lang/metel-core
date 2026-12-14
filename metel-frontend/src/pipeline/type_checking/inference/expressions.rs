@@ -2552,8 +2552,16 @@ fn infer_expr_inner(
                             .is_some_and(|methods| methods.iter().any(|m| m.name == *method))
                     })
                     .collect();
+                // The same bound written twice (a struct's bound restated on its `extend` block) is one
+                // identity, not two (metel-core#2533).
                 if let Some(repeated) = providing.iter().enumerate().find_map(|(index, aspect)| {
-                    providing[..index].contains(aspect).then_some(*aspect)
+                    let mut identities: Vec<Vec<InferType>> = Vec::new();
+                    for arguments in ctx.aspect_type_arguments_for(*tv, aspect) {
+                        if !identities.contains(&arguments) {
+                            identities.push(arguments);
+                        }
+                    }
+                    (providing[..index].contains(aspect) && identities.len() > 1).then_some(*aspect)
                 }) {
                     return Err(MetelError::type_error(
                         TypeErrorCode::T0013,
