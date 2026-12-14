@@ -1,0 +1,7 @@
+[options]
+spec = ["spec.functions.self-and-type-parameter-calls.legality-4", "spec.declarations.aspects.associated-types.legality-8"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+line = 6
