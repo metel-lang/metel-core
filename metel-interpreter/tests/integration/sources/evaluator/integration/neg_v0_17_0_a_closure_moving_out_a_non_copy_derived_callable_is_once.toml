@@ -1,4 +1,5 @@
 [options]
+error = ["T0019"]
 spec = [
     "spec.declarations.aspects.declaration-clauses.legality-5",
     "spec.declarations.aspects.declaration-clauses.legality-11",
