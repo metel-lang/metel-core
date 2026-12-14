@@ -7,6 +7,7 @@ import argparse
 import itertools
 import json
 import re
+import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass, replace
@@ -37,6 +38,7 @@ class Feature:
 class Fixture:
     path: str
     rules: frozenset[str]
+    skip: str = ""
 
 
 @dataclass(frozen=True)
@@ -175,7 +177,7 @@ def load_fixtures(root: Path) -> list[Fixture]:
         if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
             raise ValueError(f"{path}: spec must be an array of rule ids")
         rel = path.relative_to(root).with_suffix("").as_posix()
-        fixtures.append(Fixture(rel, frozenset(rules)))
+        fixtures.append(Fixture(rel, frozenset(rules), _skip(raw)))
     # Group fixtures use test.toml metadata and source files in the same directory.
     for path in sorted(root.rglob("test.toml")):
         raw = load_toml(path)
@@ -185,8 +187,13 @@ def load_fixtures(root: Path) -> list[Fixture]:
         if not any(p.suffix == ".mtl" for p in path.parent.iterdir()):
             continue
         rel = path.parent.relative_to(root).as_posix()
-        fixtures.append(Fixture(rel, frozenset(rules)))
+        fixtures.append(Fixture(rel, frozenset(rules), _skip(raw)))
     return fixtures
+
+
+def _skip(raw: dict) -> str:
+    skip = raw.get("skip", raw.get("options", {}).get("skip", ""))
+    return skip if isinstance(skip, str) else ""
 
 
 def validate_spec_rules(features: dict[str, Feature], fixtures: list[Fixture], spec_root: Path) -> None:
@@ -536,6 +543,116 @@ def render(
     return "\n".join(lines) + "\n"
 
 
+RULE_HEADING_RE = re.compile(r"^#{2,6} .*\{#(spec\.[a-z0-9_.-]+\.(?:legality|dynamics)-\d+)\}\s*$")
+HEADING_RE = re.compile(r"^#{1,6} ")
+PENDING_MARKER_RE = re.compile(r"^> \*\*Pending\*\* (?:metel-core)?#(\d+)")
+LIMIT_MARKER_RE = re.compile(r"^> \*\*(Gap|Limitation)\*\* ([A-Z][A-Z0-9-]+)")
+PENDING_SKIP_RE = re.compile(r"^pending: #(\d+)")
+CONFORMANCE_STATES = ("runs", "pending", "limited", "unrouted")
+
+
+@dataclass(frozen=True)
+class RuleConformance:
+    rule: str
+    state: str
+    evidence: tuple[str, ...] = ()
+
+
+def spec_rule_markers(spec_root: Path) -> dict[str, list[str]]:
+    """Every spec rule, with the Pending, Gap and Limitation markers written under its heading (before the next
+    heading): `#1234` for a Pending marker, the record id for a Gap or Limitation."""
+    rules: dict[str, list[str]] = {}
+    for path in sorted(spec_root.rglob("*.md")):
+        current: str | None = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            heading = RULE_HEADING_RE.match(line)
+            if heading:
+                current = heading.group(1)
+                rules.setdefault(current, [])
+                continue
+            if HEADING_RE.match(line):
+                current = None
+                continue
+            if current is None:
+                continue
+            pending = PENDING_MARKER_RE.match(line)
+            if pending:
+                rules[current].append(f"#{pending.group(1)}")
+            limit = LIMIT_MARKER_RE.match(line)
+            if limit:
+                rules[current].append(limit.group(2))
+    return rules
+
+
+def conformance(spec_root: Path, fixtures: list[Fixture]) -> list[RuleConformance]:
+    """How far the implementation conforms to each spec rule (ROADMAP.md, "Release kinds"):
+
+    * `runs`: a fixture that is not skipped cites the rule;
+    * `pending`: no running fixture, but a Pending marker under the rule or a `pending: #N` fixture names the issue
+      that will make it run;
+    * `limited`: a Gap or Limitation record under the rule says why the implementation does not follow it;
+    * `unrouted`: none of these: nothing shows that the rule works, and nothing tracks making it work.
+    """
+    markers = spec_rule_markers(spec_root)
+    running: dict[str, list[str]] = {}
+    pending_fixtures: dict[str, list[str]] = {}
+    for fixture in fixtures:
+        skip = PENDING_SKIP_RE.match(fixture.skip)
+        for rule in fixture.rules:
+            if not fixture.skip:
+                running.setdefault(rule, []).append(fixture.path)
+            elif skip:
+                pending_fixtures.setdefault(rule, []).append(f"#{skip.group(1)}")
+    result = []
+    for rule in sorted(markers):
+        issues = [m for m in markers[rule] if m.startswith("#")] + pending_fixtures.get(rule, [])
+        records = [m for m in markers[rule] if not m.startswith("#")]
+        if rule in running:
+            result.append(RuleConformance(rule, "runs", tuple(running[rule][:3])))
+        elif issues:
+            result.append(RuleConformance(rule, "pending", tuple(dict.fromkeys(issues))))
+        elif records:
+            result.append(RuleConformance(rule, "limited", tuple(records)))
+        else:
+            result.append(RuleConformance(rule, "unrouted"))
+    return result
+
+
+def rules_at(ref: str, docs: Path) -> set[str]:
+    """The spec rule ids defined in `reference/spec` of the docs repository at `ref` (a docs commit, branch or tag)."""
+    out = subprocess.run(["git", "-C", str(docs), "grep", "-hoE", r"\{#spec\.[a-z0-9_.-]+\.(legality|dynamics)-[0-9]+\}",
+                          ref, "--", "reference/spec"], capture_output=True, text=True)
+    if out.returncode not in (0, 1):
+        raise ValueError(f"git grep at {ref} failed: {out.stderr.strip()}")
+    return {line.split(":")[-1].strip("{}#") for line in out.stdout.splitlines()}
+
+
+def docs_commit_of(core_ref: str) -> str:
+    """The docs commit the core repository pinned at `core_ref` (a release tag): its `docs` gitlink."""
+    out = subprocess.run(["git", "-C", str(ROOT), "rev-parse", f"{core_ref}:docs"], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise ValueError(f"no docs gitlink at {core_ref}: {out.stderr.strip()}")
+    return out.stdout.strip()
+
+
+def render_conformance(release: str, rows: list[RuleConformance], new: set[str] | None, since: str | None) -> str:
+    counts = {state: sum(1 for r in rows if r.state == state) for state in CONFORMANCE_STATES}
+    lines = [f"## Conformance — {release}", "",
+             f"How much of the spec the implementation runs: {len(rows)} rules.", "",
+             "| State | Rules | Meaning |", "|---|---:|---|",
+             f"| runs | {counts['runs']} | a fixture that runs cites it |",
+             f"| pending | {counts['pending']} | not yet; an issue tracks it (a Pending marker or a `pending:` fixture) |",
+             f"| limited | {counts['limited']} | a Gap or Limitation record says why not |",
+             f"| unrouted | {counts['unrouted']} | no fixture and no marker |", ""]
+    if new is not None:
+        fresh = [r for r in rows if r.rule in new]
+        unrouted = [r for r in fresh if r.state == "unrouted"]
+        lines += [f"Rules new since {since}: {len(fresh)}, of which {len(unrouted)} unrouted.", ""]
+        if unrouted:
+            lines += ["| Unrouted new rule |", "|---|"] + [f"| `{r.rule}` |" for r in unrouted] + [""]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", help="release identifier, e.g. v0.16.0")
@@ -551,6 +668,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print the release's metrics as JSON, for the per-release snapshot")
     parser.add_argument("--table", action="store_true", help="print the markdown metrics table published with a release")
     parser.add_argument("--per-feature", action="store_true", help="with --table, add the per-feature rows")
+    parser.add_argument("--conformance", action="store_true",
+                        help="print how far the implementation conforms to every spec rule (runs, pending, limited, "
+                             "unrouted) instead of the interaction gate")
+    parser.add_argument("--since", metavar="CORE_REF",
+                        help="with --conformance: the previous release tag; fail if a rule new since its pinned docs "
+                             "commit is unrouted (the spec-release gate, AGENTS.md)")
+    parser.add_argument("--details-conformance", action="store_true",
+                        help="with --conformance: list every rule with its state and evidence")
     parser.add_argument("--check-table", type=Path, metavar="FILE",
                         help="fail unless FILE's section for the release holds the current --table output")
     args = parser.parse_args(argv)
@@ -559,6 +684,18 @@ def main(argv: list[str] | None = None) -> int:
         states = load_states(args.states, features)
         fixtures = load_fixtures(args.fixtures)
         validate_spec_rules(features, fixtures, args.spec)
+        if args.conformance:
+            rows = conformance(args.spec, fixtures)
+            new = rules_at(docs_commit_of(args.since), args.spec.parents[1]) if args.since else None
+            new_rules = None if new is None else {r.rule for r in rows} - new
+            sys.stdout.write(render_conformance(args.release, rows, new_rules, args.since))
+            if args.details_conformance:
+                sys.stdout.write("\n| Rule | State | Evidence |\n|---|---|---|\n")
+                for row in rows:
+                    sys.stdout.write(f"| `{row.rule}` | {row.state} | {', '.join(row.evidence)} |\n")
+            if new_rules is not None and any(r.state == "unrouted" and r.rule in new_rules for r in rows):
+                return 1
+            return 0
         features = scope_to_stages(features, args.release, args.stage)
         for name in args.stage or []:
             if not any(f.stage == name and f.introduced == args.release for f in features.values()):

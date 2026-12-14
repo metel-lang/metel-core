@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 
 from tools.release_stages import (
-    Milestone, declared_stages, gated_stage_names, listed_stages, needs, part_of, problems, report_path, scope, slug,
-    stage_name,
+    Milestone, declared_kind, declared_stages, gated_stage_names, kind, listed_stages, needs, part_of, problems,
+    report_path, scope, slug, stage_kind, stage_name,
 )
 
 V = "v0.17.0"
@@ -35,6 +35,44 @@ class Parsing(unittest.TestCase):
         self.assertEqual(stage_name("[v0.17.0] Row visibility and named records"), "Row visibility and named records")
         self.assertEqual(stage_name("Plain theme"), "Plain theme")
         self.assertEqual(slug("Metel-Core and MIR design"), "metel-core-and-mir-design")
+
+
+
+class Kinds(unittest.TestCase):
+    def test_no_kind_line_is_an_implementation_release(self):
+        self.assertEqual(kind("Horizon: now. Outcome."), "implementation")
+        self.assertIsNone(declared_kind("Horizon: now. The kind of thing: spec."))
+
+    def test_the_kind_line_may_carry_a_reason(self):
+        self.assertEqual(kind("Horizon: next.\nKind: spec. Decided 2026-12-14."), "spec")
+        self.assertEqual(kind("Kind: mixed\r\n"), "mixed")
+
+    def test_a_stage_takes_the_release_kind_unless_it_declares_one(self):
+        self.assertEqual(stage_kind("Kind: spec", "Part of: v0.17.0"), "spec")
+        self.assertEqual(stage_kind("Kind: mixed", "Part of: v0.17.0"), "implementation")
+        self.assertEqual(stage_kind("Kind: mixed", "Part of: v0.17.0\nKind: spec"), "spec")
+
+    def test_an_unknown_kind_is_found(self):
+        found = problems(V, [Milestone(V, "Horizon: now.\nKind: design")])
+        self.assertTrue(any("the kinds are" in p for p in found), found)
+
+    def test_a_spec_release_cannot_hold_an_implementation_stage(self):
+        a = stage("Built", description="Horizon: now.\nPart of: v0.17.0\nKind: implementation\n")
+        body = "Horizon: now.\nKind: spec\n\nStages:\n- " + a.title + "\n"
+        found = problems(V, [Milestone(V, body), a])
+        self.assertTrue(any("implementation stage of the spec release" in p for p in found), found)
+
+    def test_an_implementation_release_cannot_hold_a_spec_stage_but_a_mixed_one_can(self):
+        a = stage("Design", description="Horizon: now.\nPart of: v0.17.0\nKind: spec\n")
+        found = problems(V, [release(a.title), a])
+        self.assertTrue(any("declare the release `Kind: mixed`" in p for p in found), found)
+        body = "Horizon: now.\nKind: mixed\n\nStages:\n- " + a.title + "\n"
+        self.assertEqual(problems(V, [Milestone(V, body), a]), [])
+
+    def test_a_stage_cannot_be_mixed(self):
+        a = stage("Both", description="Horizon: now.\nPart of: v0.17.0\nKind: mixed\n")
+        body = "Horizon: now.\nKind: mixed\n\nStages:\n- " + a.title + "\n"
+        self.assertTrue(any("a stage is spec or implementation" in p for p in problems(V, [Milestone(V, body), a])))
 
 
 class Links(unittest.TestCase):

@@ -4,8 +4,9 @@ from fractions import Fraction
 from pathlib import Path
 
 from tools.feature_matrix import (
-    TABLE_END, TABLE_START, Feature, Fixture, apply_bulk, check_table, compute_metrics, evaluate_pair, gate_blockers,
-    gate_violations, load_bulk, load_gate_config, load_registry, load_states, render_table, scope_to_stages,
+    TABLE_END, TABLE_START, Feature, Fixture, apply_bulk, check_table, compute_metrics, conformance, evaluate_pair,
+    gate_blockers, gate_violations, load_bulk, load_fixtures, load_gate_config, load_registry, load_states,
+    render_conformance, render_table, scope_to_stages, spec_rule_markers,
 )
 
 
@@ -322,6 +323,81 @@ class StageScope(unittest.TestCase):
             path.write_text(base + 'introduced = "unresolved"\nstage = "Linear types"\n')
             with self.assertRaisesRegex(ValueError, "must name the release"):
                 load_registry(path)
+
+
+SPEC = """# Chapter
+
+##### Legality Rule {#spec.x.ch.legality-1}
+
+Runs.
+
+##### Legality Rule {#spec.x.ch.legality-2}
+
+> **Pending** metel-core#2318 not yet.
+
+Pending by marker.
+
+##### Legality Rule {#spec.x.ch.legality-3}
+
+Pending by a skipped fixture.
+
+##### Dynamic Semantics Rule {#spec.x.ch.dynamics-1}
+
+> **Limitation** LIMIT-EVALUATION-005: not followed.
+
+## Next section
+
+> **Pending** metel-core#9 this marker is under no rule.
+
+##### Legality Rule {#spec.x.ch.legality-4}
+
+Nothing.
+"""
+
+
+class Conformance(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.spec = Path(self.tmp.name)
+        (self.spec / "ch.md").write_text(SPEC)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_markers_belong_to_the_rule_above_them_until_the_next_heading(self):
+        markers = spec_rule_markers(self.spec)
+        self.assertEqual(markers["spec.x.ch.legality-2"], ["#2318"])
+        self.assertEqual(markers["spec.x.ch.dynamics-1"], ["LIMIT-EVALUATION-005"])
+        self.assertEqual(markers["spec.x.ch.legality-4"], [])
+
+    def test_each_rule_gets_one_state_and_a_running_fixture_wins(self):
+        fixtures = [
+            Fixture("runs", frozenset({"spec.x.ch.legality-1"})),
+            Fixture("later", frozenset({"spec.x.ch.legality-3"}), "pending: #77"),
+            Fixture("skipped-otherwise", frozenset({"spec.x.ch.legality-4"}), "flaky on CI"),
+            Fixture("also-pending", frozenset({"spec.x.ch.legality-1"}), "pending: #5"),
+        ]
+        states = {row.rule: (row.state, row.evidence) for row in conformance(self.spec, fixtures)}
+        self.assertEqual(states["spec.x.ch.legality-1"], ("runs", ("runs",)))
+        self.assertEqual(states["spec.x.ch.legality-2"], ("pending", ("#2318",)))
+        self.assertEqual(states["spec.x.ch.legality-3"], ("pending", ("#77",)))
+        self.assertEqual(states["spec.x.ch.dynamics-1"], ("limited", ("LIMIT-EVALUATION-005",)))
+        self.assertEqual(states["spec.x.ch.legality-4"][0], "unrouted")
+
+    def test_the_report_lists_only_new_unrouted_rules(self):
+        rows = conformance(self.spec, [])
+        text = render_conformance("v0.18.0", rows, {"spec.x.ch.legality-4", "spec.x.ch.legality-2"}, "v0.17.0")
+        self.assertIn("Rules new since v0.17.0: 2, of which 1 unrouted.", text)
+        self.assertIn("`spec.x.ch.legality-4`", text)
+        self.assertNotIn("`spec.x.ch.legality-3`", text)
+
+    def test_the_skip_reason_is_read_from_options_or_the_top_level(self):
+        root = self.spec / "fixtures"
+        root.mkdir()
+        (root / "a.toml").write_text('[options]\nskip = "pending: #1"\nspec = ["spec.x.ch.legality-1"]\n')
+        (root / "b.toml").write_text('skip = "pending: #2"\nspec = ["spec.x.ch.legality-2"]\n')
+        (root / "c.toml").write_text('spec = ["spec.x.ch.legality-3"]\n')
+        self.assertEqual({f.path: f.skip for f in load_fixtures(root)}, {"a": "pending: #1", "b": "pending: #2", "c": ""})
 
 
 if __name__ == "__main__":
