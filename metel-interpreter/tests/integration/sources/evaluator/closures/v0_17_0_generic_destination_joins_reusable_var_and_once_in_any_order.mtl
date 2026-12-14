@@ -1,0 +1,11 @@
+// RFC-0262 legality-18: three literals into one bare parameter take the strongest demand, `once`, with the `var` one
+// between them (metel-core#2508).
+fun consume(s: String) -> i64 { s.len() }
+fun last<F>(a: F, b: F, c: F) -> F { c }
+
+fun main() {
+    let s := "abcd".to_string();
+    var n := 0;
+    let g := last(|| -> i64 { 2 }, [&var n] || -> i64 { n = n + 1; n }, [s] || { consume(s) });
+    assert(g() == 4);
+}

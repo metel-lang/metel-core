@@ -1,0 +1,8 @@
+[options]
+error = ["T0001"]
+spec = ["spec.functions.closures.dynamics-15"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "a partially-moved `Pair` (now `Pair.{ right }`)"

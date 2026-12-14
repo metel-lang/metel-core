@@ -1,0 +1,13 @@
+// RFC-0273 dynamics-15: `left = pair.left` moves the field at its own position, so the later `[pair]` captures what is left
+// of `pair`, a struct or a record (metel-core#2406).
+struct Pair { left: String, right: i64 }
+
+fun main() {
+    let pair := Pair(left = "ab".to_string(), right = 2);
+    let f := [left = pair.left, pair] once || -> i64 { left.len() + pair.right };
+    assert(f() == 4);
+
+    let fields := .{ .left = "abc".to_string(), .right = 5 };
+    let g := [left = fields.left, fields] once || -> i64 { left.len() + fields.right };
+    assert(g() == 8);
+}

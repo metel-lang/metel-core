@@ -1,0 +1,13 @@
+// RFC-0262 legality-18: a bare generic parameter states no bound, so it takes the strongest of the literals that flow
+// into it whichever is written first; here the `once` literal, inferred from its body, is second (metel-core#2508).
+fun consume(s: String) -> i64 { s.len() }
+fun second<F>(a: F, b: F) -> F { b }
+
+fun main() {
+    let s := "abc".to_string();
+    let g := second(|| -> i64 { 2 }, [s] || { consume(s) });
+    assert(g() == 3);
+    let t := "ab".to_string();
+    let h := second([t] || { consume(t) }, || -> i64 { 7 });
+    assert(h() == 7);
+}

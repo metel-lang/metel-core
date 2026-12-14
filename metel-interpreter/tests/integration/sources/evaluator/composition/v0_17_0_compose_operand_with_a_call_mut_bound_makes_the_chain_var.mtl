@@ -1,0 +1,18 @@
+// RFC-0258 legality-5: a chain is the closure that calls its operands, so a `CallMut` operand makes it `var`
+// (metel-core#2507).
+fun double(x: i64) -> i64 { x * 2 }
+
+fun run<F: CallMut<.{ .0: i64 }, i64>>(f: F) -> i64 {
+    var g := f >-> double;
+    g(1) + g(2)
+}
+
+fun main() {
+    var calls := 0;
+    let counted := [&var calls] |x: i64| -> i64 {
+        calls = calls + 1;
+        x
+    };
+    assert(run(counted) == 6);
+    assert(calls == 2);
+}

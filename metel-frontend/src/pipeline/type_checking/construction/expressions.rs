@@ -8,10 +8,11 @@ use super::{
     assign_target_to_typed_place, block_result_type, builtin_pattern_method_expr,
     check_fun_call_aspect_arguments, check_fun_call_assoc_eq, check_fun_call_bounds,
     check_fun_call_neg_bounds, check_scheme_aspect_arguments, check_scheme_assoc_eq,
-    check_scheme_bounds, check_scheme_neg_bounds, check_type_does_not_satisfy_bound,
-    check_type_satisfies_bounds, construct_binop, construct_block, construct_call,
-    construct_enum_literal_ty, construct_match, construct_method_args, construct_propagate_error,
-    construct_unaryop, dispatch_for_resolved_method, find_loop_break_type, infer_type_to_type,
+    check_scheme_bounds, check_scheme_neg_bounds, check_type_aspect_arguments,
+    check_type_does_not_satisfy_bound, check_type_satisfies_bounds, construct_binop,
+    construct_block, construct_call, construct_enum_literal_ty, construct_match,
+    construct_method_args, construct_propagate_error, construct_unaryop,
+    dispatch_for_resolved_method, find_loop_break_type, infer_type_to_type,
     instantiate_scheme_for_call, maybe_dyn_coerce, maybe_fn_move_coerce, maybe_singleton_coerce,
     merge_branch_types, peel_type_references, resolve_expected_enum, resolve_generic_method_call,
     resolve_unqualified_variant_expr, resolved_to_type, type_chain_provides_mut_access,
@@ -85,7 +86,13 @@ pub(super) fn construct_capture_inits(
     let mut inits: Vec<Option<TypedExpr>> = Vec::with_capacity(captures.len());
     for capture in captures {
         inits.push(match capture {
-            CaptureSpec::Init { value, .. } => Some(construct_expr(value, None, ctx)?),
+            CaptureSpec::Init { value, .. } => {
+                let init = construct_expr(value, None, ctx)?;
+                // Closures dynamics-15: the initializer is consumed at its own position, so a partial move in it
+                // narrows the binding for the items after it, as a `let` would (metel-core#2406).
+                ctx.note_consumed(&init);
+                Some(init)
+            }
             _ => None,
         });
     }
@@ -2476,6 +2483,23 @@ fn construct_expr_inner(
                                 &generic_types_by_name,
                             )?;
                         }
+                    }
+                    if let Some(arguments) =
+                        type_id.and_then(|id| ctx.registry.type_param_aspect_arguments_by_id(id))
+                    {
+                        let var_to_type: HashMap<TypeVar, Type> = type_params
+                            .iter()
+                            .copied()
+                            .zip(type_args.iter().cloned())
+                            .collect();
+                        check_type_aspect_arguments(
+                            type_name,
+                            arguments,
+                            &var_to_type,
+                            span,
+                            ctx.registry,
+                            ctx.current_module,
+                        )?;
                     }
                     // T0012 negative bounds: check each resolved type arg does NOT
                     // implement the declared negative bounds (RFC-0072, issue #243).

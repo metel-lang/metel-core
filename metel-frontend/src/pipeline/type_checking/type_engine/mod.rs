@@ -5106,6 +5106,13 @@ impl TypeDefinitionRegistry {
             .get(&self.resolve_type_key_broad(module, name)?)
     }
 
+    /// The aspect arguments the bounds of the type registered under `id` name (`struct Box<T: Conv<i64>>`), keyed
+    /// by its type parameters.
+    #[must_use]
+    pub fn type_param_aspect_arguments_by_id(&self, id: SymbolId) -> Option<&AspectTypeArguments> {
+        self.type_param_aspect_arguments.get(&id)
+    }
+
     /// The declared generic parameter names of the struct or enum registered under `id`.
     #[must_use]
     pub fn struct_generic_names_by_id(&self, id: SymbolId) -> Option<&Vec<String>> {

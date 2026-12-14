@@ -1,0 +1,24 @@
+// metel-core#2315: a bound naming the arguments the callee's or the type's bound names is accepted.
+aspect Conv<T> { fun conv(&self) -> T; }
+struct L { n: i64 }
+extend L: Conv<i64> { fun conv(&self) -> i64 { self.n } }
+extend L: Conv<boolean> { fun conv(&self) -> boolean { self.n > 0 } }
+struct Box<T: Conv<i64>> { v: T }
+enum Held<T: Conv<i64>> { Some { v: T }, Empty }
+fun inner<T: Conv<i64>>(t: &T) -> i64 { t.conv() }
+fun outer<T: Conv<boolean> + Conv<i64>>(t: &T) -> i64 { inner(t) }
+fun boxed<T: Conv<i64>>(t: T) -> Box<T> { Box(v = t) }
+
+fun main() {
+    let l := L(n = 4);
+    assert(outer(&l) == 4);
+    let b := boxed(L(n = 2));
+    assert(inner(&b.v) == 2);
+    let c := Box(v = L(n = 3));
+    assert(inner(&c.v) == 3);
+    let held := Held::Some(v = L(n = 5));
+    match (held) {
+        Held::Some { v } => assert(inner(&v) == 5),
+        Held::Empty => assert(false),
+    }
+}

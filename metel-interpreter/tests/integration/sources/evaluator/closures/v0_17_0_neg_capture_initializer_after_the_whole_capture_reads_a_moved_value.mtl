@@ -1,0 +1,7 @@
+// RFC-0273 dynamics-15: `[pair]` moves `pair` at its own position, so a later `left = pair.left` reads a moved value.
+struct Pair { left: String, right: i64 }
+
+fun main() {
+    let pair := Pair(left = "l".to_string(), right = 2);
+    let f := [pair, left = pair.left] once || -> i64 { 1 }; // ERROR[T0019]
+}
