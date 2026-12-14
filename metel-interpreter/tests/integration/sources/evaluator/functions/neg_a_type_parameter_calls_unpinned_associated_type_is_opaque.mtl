@@ -1,0 +1,7 @@
+// metel-core#2535: an associated type the bound does not pin is opaque in the generic body, through `T::f` as
+// through a method (associated-types legality-8).
+aspect Source { type Item; fun seed() -> Item; }
+struct S {}
+extend S: Source { type Item := i64; fun seed() -> i64 { 42 } }
+fun opaque<T: Source>(w: &T) -> i64 { T::seed() }
+fun main() { assert(opaque(&S()) == 42); }
