@@ -1,0 +1,9 @@
+// v0.17.0 integration: free functions are not overloaded (metel-core#2344) x local functions (RFC-0195). Two
+// functions of one name in one block are a duplicate declaration, whatever their parameters; a default
+// parameter value gives one function both arities.
+
+fun main() {
+    fun pad(text: String) -> String { text }
+    fun pad(text: String, width: i64) -> String { text }
+    assert(pad("x") == "x");
+}

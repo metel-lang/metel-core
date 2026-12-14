@@ -1,0 +1,6 @@
+// v0.17.0 integration: Deinit (RFC-0284) x declaration clauses and derives lists. `derives Copy` grants Copy,
+// which excludes Deinit, so the type cannot have both.
+
+struct Pin derives Clone, Copy { n: i64 }
+extend Pin: Deinit { fun deinit(self) { } }
+fun main() { let p := Pin(n = 1); }

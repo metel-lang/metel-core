@@ -928,7 +928,7 @@ id = "rfc-0262"
 name = "Inferred closure capabilities and named capture initializers"
 introduced = "v0.17.0"
 stage = "Function types"
-source = ["RFC-0262"]
+source = ["RFC-0262", "RFC-0273"]
 subsystems = ["closures"]
 rules = ["spec.functions.closures.dynamics-15", "spec.functions.closures.legality-29", "spec.functions.closures.legality-30", "spec.functions.closures.legality-31", "spec.functions.closures.legality-32", "spec.functions.closures.legality-33", "spec.functions.closures.legality-34", "spec.functions.closures.legality-35", "spec.functions.closures.legality-36"]
 
@@ -967,3 +967,44 @@ stage = "Pipelines"
 source = ["RFC-0258"]
 subsystems = ["expressions", "closures", "functions"]
 rules = ["spec.expressions.composition.dynamics-1", "spec.expressions.composition.dynamics-2", "spec.expressions.composition.legality-1", "spec.expressions.composition.legality-2", "spec.expressions.composition.legality-3", "spec.expressions.composition.legality-4", "spec.expressions.composition.legality-5", "spec.expressions.composition.legality-6"]
+
+# Shipped in v0.17.0 without a v0.17.0 stage. RFC-0284 (#2414) and RFC-0285 (#2418) belong to the stage
+# "Drop and partial moves", which moved to v0.18.0 on 2026-12-10, but both merged to develop before then and are in
+# the v0.17.0 changelog. Their stage names that milestone; the whole-release integration session is their gate.
+[[features]]
+id = "deinit"
+name = "Deinit: the destructor aspect renamed from Drop, taking self by value"
+introduced = "v0.17.0"
+stage = "Drop and partial moves"
+source = ["RFC-0284"]
+subsystems = ["ownership", "aspects"]
+rules = ["spec.ownership.drop.legality-1", "spec.ownership.drop.legality-3"]
+
+[[features]]
+id = "rfc-0285"
+name = "By-value receivers on aspect objects"
+introduced = "v0.17.0"
+stage = "Drop and partial moves"
+source = ["RFC-0285"]
+subsystems = ["aspects", "ownership"]
+rules = ["spec.declarations.aspects.dyn-aspect.legality-2", "spec.declarations.aspects.dyn-aspect.legality-7"]
+
+# Language-visible v0.17.0 changes outside an RFC: #2344 (Function types) and #2356 (release milestone, the
+# path-call rule that RFC-0282's calls through Self and type parameters build on).
+[[features]]
+id = "free-functions-not-overloaded"
+name = "Free functions are not overloaded"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["metel-core#2344"]
+subsystems = ["functions", "declarations"]
+rules = ["spec.declarations.variables.scoping-and-shadowing.legality-5"]
+
+[[features]]
+id = "type-path-names-associated-functions"
+name = "A type path names only an associated function"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["metel-core#2356"]
+subsystems = ["functions"]
+rules = ["spec.functions.associated-functions.legality-1"]

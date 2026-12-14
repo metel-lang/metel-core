@@ -1,0 +1,9 @@
+// v0.17.0 integration: by-value receivers on aspect objects (RFC-0285) x Deinit (RFC-0284). Through
+// `&dyn Consumer` a by-value method would move the Deinit payload out of a reference, which is rejected.
+
+aspect Consumer { fun consume(self) -> i64; fun peek(&self) -> i64; }
+struct Handle { n: i64 }
+extend Handle: Deinit { fun deinit(self) { } }
+extend Handle: Consumer { fun consume(self) -> i64 { self.n } fun peek(&self) -> i64 { self.n } }
+fun spend_borrowed(c: &dyn Consumer) -> i64 { c.consume() }
+fun main() { let h: dyn Consumer := Handle(n = 1); let x := spend_borrowed(&h); }

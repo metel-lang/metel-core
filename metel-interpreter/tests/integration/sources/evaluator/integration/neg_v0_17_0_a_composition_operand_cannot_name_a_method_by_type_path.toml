@@ -1,0 +1,12 @@
+[options]
+error = ["T0003"]
+spec = [
+    "spec.expressions.composition.legality-5",
+    "spec.expressions.composition.legality-6",
+    "spec.functions.associated-functions.legality-1",
+]
+
+[expect]
+status = "typecheck_error"
+code = "T0003"
+line = 9

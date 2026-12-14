@@ -25,3 +25,16 @@ left = "rfc-0167"
 right = "rfc-0258"
 state = "n/a"
 reason = "A composition chain is an expression in a body; the entry-point rule constrains only `main`'s declaration."
+
+# v0.17.0 integration session. RFC-0167's only rule is program-entry-point legality-1, the shape of `main`.
+[[cells]]
+left = "rfc-0167"
+right = "free-functions-not-overloaded"
+state = "n/a"
+reason = "`main` is one function of the root module; the no-overloading rule adds nothing to the entry-point rule, and the entry point adds nothing to it."
+
+[[cells]]
+left = "rfc-0167"
+right = "type-path-names-associated-functions"
+state = "n/a"
+reason = "`main` is a free function, never reached through a type path; the entry-point rule constrains only its declaration."

@@ -1,0 +1,9 @@
+// v0.17.0 integration: a type path names an associated function (metel-core#2356) x generic functions as
+// first-class values (RFC-0138). Accepted, then I0001 at run time (metel-core#2543).
+
+struct Meter { pub n: i64 }
+extend Meter {
+    fun of<T>(value: T, n: i64) -> Meter { Meter(n = n) }
+}
+fun apply(f: fun(i64, i64): Meter) -> i64 { f(1, 2).n }
+fun main() { assert(apply(Meter::of) == 2); }

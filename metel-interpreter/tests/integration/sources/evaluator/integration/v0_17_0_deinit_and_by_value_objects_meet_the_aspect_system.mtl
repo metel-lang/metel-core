@@ -1,0 +1,95 @@
+// v0.17.0 integration: Deinit (RFC-0284) and by-value receivers on aspect objects (RFC-0285) x the aspect system.
+// A Deinit type is erased to dyn objects whose by-value methods consume them, including through a super-aspect,
+// an aspect with a type argument and an aspect with a generic method (left out of the vtable). It meets an
+// associated type, bodyless aspects and extends, negative impls (one at aspect arguments, one overriding a
+// blanket positive impl), a conditional impl over a bounded generic struct, a bare-parameter blanket impl,
+// `extends` in argument and result position, `derives Clone` and std's tuple Clone, a `T::make` call, a
+// `!Deinit` bound met by a copy struct, and a once closure that owns a Deinit capture.
+
+aspect Consumer { fun consume(self) -> i64; fun peek(&self) -> i64; }
+aspect Closing requires Consumer { fun label(&self) -> i64; }
+aspect Sink<T> { fun put(self, value: T) -> i64; }
+aspect Source { type Item; fun take(self) -> Self::Item; }
+aspect Mixer { fun mix<U: Consumer>(self, other: U) -> i64; fun weight(&self) -> i64; }
+aspect Make { fun make(n: i64) -> Self; }
+aspect Marker;
+aspect Sealed;
+aspect Loud;
+aspect Quiet;
+
+struct Handle derives Clone { n: i64 }
+extend Handle: Deinit { fun deinit(self) { } }
+extend Handle: Consumer {
+    fun consume(self) -> i64 { self.n * 10 }
+    fun peek(&self) -> i64 { self.n }
+}
+extend Handle: Closing { fun label(&self) -> i64 { self.n + 100 } }
+extend Handle: Sink<i64> { fun put(self, value: i64) -> i64 { self.n + value } }
+extend Handle: Source { type Item := i64; fun take(self) -> i64 { self.n } }
+extend Handle: Mixer {
+    fun mix<U: Consumer>(self, other: U) -> i64 { self.n + other.consume() }
+    fun weight(&self) -> i64 { self.n * 2 }
+}
+extend Handle: Make { fun make(n: i64) -> Handle { Handle(n = n) } }
+extend Handle: Marker;
+extend Handle: !Loud;
+extend Handle: !Sink<String>;
+
+copy struct Plain { n: i64 }
+extend Plain: Consumer {
+    fun consume(self) -> i64 { self.n }
+    fun peek(&self) -> i64 { self.n }
+}
+
+struct Pair<T: Consumer> { pub first: T, pub second: T }
+extend<T: Consumer> Pair<T>: Consumer {
+    fun consume(self) -> i64 { self.first.consume() + self.second.consume() }
+    fun peek(&self) -> i64 { self.first.peek() }
+}
+
+extend<T: Closing> T: Sealed;
+extend<T: Consumer> T: Quiet;
+extend Plain: !Quiet;
+
+fun spend<T: Consumer>(t: T) -> i64 { t.consume() }
+fun spend_sealed<T: Sealed + Consumer>(t: T) -> i64 { t.consume() }
+fun reuse<T: Consumer + Copy + !Deinit>(t: T) -> i64 { let again := t; t.consume() + again.consume() }
+fun via(c: extends Consumer) -> i64 { c.consume() }
+fun make_one(n: i64) -> extends Consumer { Handle(n = n) }
+fun finish(c: dyn Consumer) -> i64 { c.consume() }
+fun fill(s: dyn Sink<i64>) -> i64 { s.put(5) }
+fun drain<S: Source>(s: S) -> S::Item { s.take() }
+fun built<T: Make + Consumer>(n: i64) -> i64 { T::make(n).consume() }
+fun quiet<T: Quiet + Consumer>(t: T) -> i64 { t.consume() }
+fun loud_free<T: Consumer + !Quiet>(t: T) -> i64 { t.consume() }
+fun marked<T: Marker + Consumer>(t: T) -> i64 { t.consume() }
+
+fun main() {
+    let a: dyn Consumer := Handle(n = 3);
+    assert(a.peek() == 3);
+    assert(finish(a) == 30);
+    let c: dyn Closing := Handle(n = 4);
+    assert(c.label() == 104);
+    assert(c.consume() == 40);
+    assert(fill(Handle(n = 1)) == 6);
+    let m: dyn Mixer := Handle(n = 2);
+    assert(m.weight() == 4);
+    assert(Handle(n = 1).mix(Handle(n = 2)) == 21);
+    assert(drain(Handle(n = 9)) == 9);
+    assert(spend(Pair(first = Handle(n = 1), second = Handle(n = 2))) == 30);
+    assert(spend_sealed(Handle(n = 5)) == 50);
+    assert(reuse(Plain(n = 3)) == 6);
+    assert(via(Handle(n = 6)) == 60);
+    assert(make_one(7).consume() == 70);
+    assert(built::<Handle>(8) == 80);
+    assert(marked(Handle(n = 1)) == 10);
+    assert(quiet(Handle(n = 2)) == 20);
+    assert(loud_free(Plain(n = 4)) == 4);
+    let h := Handle(n = 2);
+    let pair := (h.clone(), 1);
+    let copied := pair.clone();
+    assert(copied.0.peek() == 2);
+    let once_call: once fun(): i64 := [h] once || { h.consume() };
+    assert(once_call() == 20);
+    println("ok");
+}
