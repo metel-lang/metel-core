@@ -345,6 +345,14 @@ Pending by a skipped fixture.
 
 > **Limitation** LIMIT-EVALUATION-005: not followed.
 
+##### Legality Rule {#spec.x.ch.legality-5}
+
+<span class="rigor-backlink">_Exempt from fixture coverage — blocked on metel-core#261: not yet._</span>
+
+##### Legality Rule {#spec.x.ch.legality-6}
+
+<span class="rigor-backlink">_Exempt from fixture coverage — untestable: an implementation choice._</span>
+
 ## Next section
 
 > **Pending** metel-core#9 this marker is under no rule.
@@ -383,6 +391,8 @@ class Conformance(unittest.TestCase):
         self.assertEqual(states["spec.x.ch.legality-3"], ("pending", ("#77",)))
         self.assertEqual(states["spec.x.ch.dynamics-1"], ("limited", ("LIMIT-EVALUATION-005",)))
         self.assertEqual(states["spec.x.ch.legality-4"][0], "unrouted")
+        self.assertEqual(states["spec.x.ch.legality-5"], ("pending", ("#261",)))
+        self.assertEqual(states["spec.x.ch.legality-6"], ("limited", ("exempt: untestable",)))
 
     def test_the_report_lists_only_new_unrouted_rules(self):
         rows = conformance(self.spec, [])

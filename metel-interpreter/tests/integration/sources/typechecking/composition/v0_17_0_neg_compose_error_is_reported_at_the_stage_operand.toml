@@ -1,0 +1,10 @@
+[options]
+error = ["T0001"]
+spec = ["spec.expressions.composition.legality-6"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "cannot unify i64 with String"
+line = 7
+col = 30

@@ -1,0 +1,6 @@
+// Capturing `[&var x]` makes a closure literal `var` whatever its body does, so it does not fill a plain `fun` slot,
+// though the body only reads `x`.
+fun main() {
+    var x := 1;
+    let reads: fun(): i64 := [&var x] || { x };
+}
