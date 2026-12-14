@@ -1,4 +1,5 @@
 [options]
+error = ["T0001"]
 spec = ["spec.functions.self-and-type-parameter-calls.legality-4", "spec.declarations.aspects.associated-types.legality-8"]
 
 [expect]
