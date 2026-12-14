@@ -16,15 +16,19 @@
 //! The parameter count of the first operand has to be known from syntax, because it is needed before types are: a
 //! function declared in a module, a closure literal, an operand ascribed a function type (`(a: fun(i64): i64)`), or a
 //! local whose declaration shows it: a parameter or `let` written with a function type, a `let` of a closure literal,
-//! a function or another such local, or an earlier chain. Another first operand, a local whose type is only inferred
-//! or a call, is rejected with an error that says how to give it one (metel-core#2401).
+//! a function or another such local, an earlier chain, or a parameter whose type is a type parameter with a callable
+//! bound (`f: F` with `F: Call<.{ .0: i64 }, i64>`, whose argument row gives the count). Another first operand, a local
+//! whose type is only inferred or a call, is rejected with an error that says how to give it one (metel-core#2401).
+//!
+//! Where that declaration also writes the parameter types, the chain's closure is written with them, so a chain in a
+//! generic body needs no annotation of its own (metel-core#2507).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::data::ast::{
-    AssignTarget, Block, COMPOSE_MARKER, CaptureSpec, Decl, Expr, ForInit, Param, Pattern, Span,
-    Stmt, TypeExpr,
+    AssignTarget, Block, Bound, BoundHead, COMPOSE_MARKER, CaptureSpec, Decl, Expr, ForInit,
+    GenericParam, Param, Pattern, Span, Stmt, TypeExpr, WhereClause,
 };
 use crate::data::error::MetelError;
 use crate::data::types::{CallMultiplicity, CallMutation};
@@ -44,7 +48,7 @@ pub(super) fn lower(
     names: &ResolvedNames,
     known: &HashMap<Span, usize>,
 ) -> Result<Vec<Span>, MetelError> {
-    let mut arities = HashMap::new();
+    let mut arities: HashMap<SymbolId, Signature> = HashMap::new();
     let mut values = HashSet::new();
     for module in &graph.modules {
         for decl in &module.program.decls {
@@ -58,18 +62,21 @@ pub(super) fn lower(
             match decl {
                 Decl::Fun(fun) => {
                     if let Some(id) = symbol(&fun.name) {
-                        arities.insert(*id, fun.params.len());
+                        let mut signature = function_signature(&fun.generics, &fun.params);
+                        signature.home = Some(module.module_path.clone());
+                        arities.insert(*id, signature);
                     }
                 }
                 // A module-level value is read when the chain is built, not by name when it is called.
                 Decl::Let(binding) => {
                     values.extend(symbol(&binding.name).copied());
                     // A module-level `let` of a closure literal, or written with a function type, has its count.
-                    if let (Some(id), Some(count)) = (
+                    if let (Some(id), Some(mut signature)) = (
                         symbol(&binding.name),
-                        written_arity(binding.type_ann.as_ref(), Some(&binding.value)),
+                        written_signature(binding.type_ann.as_ref(), Some(&binding.value)),
                     ) {
-                        arities.insert(*id, count);
+                        signature.home = Some(module.module_path.clone());
+                        arities.insert(*id, signature);
                     }
                 }
                 Decl::Mut(binding) => values.extend(symbol(&binding.name).copied()),
@@ -77,15 +84,29 @@ pub(super) fn lower(
             }
         }
     }
+    let std_core = vec!["std".to_string(), "core".to_string()];
+    let callable = ["Call", "CallMut", "CallOnce"]
+        .iter()
+        .filter_map(|name| {
+            names
+                .symbols
+                .get(&(std_core.clone(), Namespace::Type, (*name).to_string()))
+                .copied()
+        })
+        .collect();
     let walk = Lowering {
         names,
         arities: &arities,
         values: &values,
         known,
+        callable,
+        module: RefCell::new(Vec::new()),
+        generics: RefCell::new(Vec::new()),
         pending: RefCell::new(Vec::new()),
         scopes: RefCell::new(vec![HashMap::new()]),
     };
     for module in &mut graph.modules {
+        walk.module.replace(module.module_path.clone());
         for decl in &mut module.program.decls {
             walk.decl(decl)?;
         }
@@ -93,31 +114,81 @@ pub(super) fn lower(
     Ok(walk.pending.into_inner())
 }
 
+/// What the chain needs to know about its first operand before types exist: its parameter count, and its parameter
+/// types when the declaration writes them. The types are written on the chain's closure, which a generic body needs
+/// (a closure parameter there must be annotated, metel-core#2507).
+#[derive(Clone)]
+struct Signature {
+    count: usize,
+    params: Option<Vec<TypeExpr>>,
+    /// The module a module-level declaration is in: its written types name things in that module's scope, so they
+    /// are used only by a chain in the same module.
+    home: Option<Vec<String>>,
+}
+
+impl Signature {
+    fn count(count: usize) -> Self {
+        Self {
+            count,
+            params: None,
+            home: None,
+        }
+    }
+
+    fn written(params: &[TypeExpr]) -> Self {
+        Self {
+            count: params.len(),
+            params: Some(params.to_vec()),
+            home: None,
+        }
+    }
+}
+
+/// A function's signature: its written parameter types, unless it is generic (they would name its own parameters).
+fn function_signature(generics: &[GenericParam], params: &[Param]) -> Signature {
+    let types: Option<Vec<TypeExpr>> = params.iter().map(|p| p.type_ann.clone()).collect();
+    Signature {
+        count: params.len(),
+        params: types.filter(|_| generics.is_empty()),
+        home: None,
+    }
+}
+
+/// The type parameters one declaration introduces, each with its inline and `where` bounds.
+type GenericLevel = Vec<(String, Vec<Bound>)>;
+
 struct Lowering<'a> {
     names: &'a ResolvedNames,
-    arities: &'a HashMap<SymbolId, usize>,
+    arities: &'a HashMap<SymbolId, Signature>,
     /// The module-level `let` and `var` bindings.
     values: &'a HashSet<SymbolId>,
     /// The parameter counts inference found for chains the declarations did not count, by the chain's span.
     known: &'a HashMap<Span, usize>,
+    /// The standard library's callable aspects, `Call`, `CallMut` and `CallOnce`.
+    callable: HashSet<SymbolId>,
+    /// The module being lowered.
+    module: RefCell<Vec<String>>,
+    /// The type parameters in scope with their bounds, innermost declaration last.
+    generics: RefCell<Vec<GenericLevel>>,
     /// The chains left unlowered, in the order they were met.
     pending: RefCell<Vec<Span>>,
     /// The locals in scope, innermost last, each with the parameter count its declaration shows, if it shows one. A
     /// name bound without a count still has an entry, so it hides a count from an outer binding of the same name.
-    scopes: RefCell<Vec<HashMap<String, Option<usize>>>>,
+    scopes: RefCell<Vec<HashMap<String, Option<Signature>>>>,
 }
 
-/// The parameter count a declaration shows: a written function type, else a closure literal.
-fn written_arity(annotation: Option<&TypeExpr>, value: Option<&Expr>) -> Option<usize> {
+/// The signature a declaration shows: a written function type, else a closure literal (with its parameter types when
+/// every one is written).
+fn written_signature(annotation: Option<&TypeExpr>, value: Option<&Expr>) -> Option<Signature> {
     if let Some(TypeExpr::Fun { params, .. }) = annotation {
-        return Some(params.len());
+        return Some(Signature::written(params));
     }
     match value {
-        Some(Expr::Closure { params, .. }) => Some(params.len()),
+        Some(Expr::Closure { params, .. }) => Some(function_signature(&[], params)),
         Some(Expr::Ascribe {
             ann: TypeExpr::Fun { params, .. },
             ..
-        }) => Some(params.len()),
+        }) => Some(Signature::written(params)),
         _ => None,
     }
 }
@@ -177,9 +248,9 @@ impl Lowering<'_> {
         self.scopes.borrow_mut().pop();
     }
 
-    fn bind(&self, name: &str, arity: Option<usize>) {
+    fn bind(&self, name: &str, signature: Option<Signature>) {
         if let Some(scope) = self.scopes.borrow_mut().last_mut() {
-            scope.insert(name.to_string(), arity);
+            scope.insert(name.to_string(), signature);
         }
     }
 
@@ -193,36 +264,109 @@ impl Lowering<'_> {
 
     fn bind_params(&self, params: &[Param]) {
         for param in params {
-            self.bind(&param.name, written_arity(param.type_ann.as_ref(), None));
+            let signature = written_signature(param.type_ann.as_ref(), None).or_else(|| {
+                param
+                    .type_ann
+                    .as_ref()
+                    .and_then(|ty| self.bound_signature(ty))
+            });
+            self.bind(&param.name, signature);
         }
     }
 
-    /// The parameter count of the local `name` in scope, if its declaration shows one.
-    fn local_arity(&self, name: &str) -> Option<usize> {
+    /// The signature of a value whose type is a type parameter with a callable bound (`F: Call<.{ .0: i64 }, i64>`):
+    /// the bound's argument row (RFC-0258 section 1, closures legality-3).
+    fn bound_signature(&self, ty: &TypeExpr) -> Option<Signature> {
+        let TypeExpr::Named(name, arguments, _) = ty else {
+            return None;
+        };
+        if !arguments.is_empty() {
+            return None;
+        }
+        let generics = self.generics.borrow();
+        let bounds = generics
+            .iter()
+            .rev()
+            .flat_map(|level| level.iter().rev())
+            .find(|(parameter, _)| parameter == name)
+            .map(|(_, bounds)| bounds)?;
+        bounds.iter().find_map(|bound| {
+            let BoundHead::Aspect(TypeExpr::Named(aspect, arguments, _)) = &bound.head else {
+                return None;
+            };
+            if !self.is_callable_aspect(aspect) {
+                return None;
+            }
+            let TypeExpr::Record(row) = arguments.first()? else {
+                return None;
+            };
+            let types: Vec<TypeExpr> = row.iter().map(|(_, ty)| ty.clone()).collect();
+            Some(Signature::written(&types))
+        })
+    }
+
+    /// Whether `name`, as written in the module being lowered, is one of the standard callable aspects: the module's
+    /// own declaration of that name, an explicit import, or else the prelude's.
+    fn is_callable_aspect(&self, name: &str) -> bool {
+        let module = self.module.borrow();
+        let key = (module.clone(), Namespace::Type, name.to_string());
+        if let Some(own) = self.names.symbols.get(&key) {
+            return self.callable.contains(own);
+        }
+        if let Some(binding) = self
+            .names
+            .scopes
+            .get(&*module)
+            .and_then(|scope| scope.explicit.get(&(Namespace::Type, name.to_string())))
+        {
+            return self.callable.contains(&binding.symbol_id);
+        }
+        let std_core = vec!["std".to_string(), "core".to_string()];
+        self.names
+            .symbols
+            .get(&(std_core, Namespace::Type, name.to_string()))
+            .is_some_and(|symbol| self.callable.contains(symbol))
+    }
+
+    /// The signature of the local `name` in scope, if its declaration shows one.
+    fn local_signature(&self, name: &str) -> Option<Signature> {
         self.scopes
             .borrow()
             .iter()
             .rev()
             .find_map(|scope| scope.get(name))
-            .copied()
+            .cloned()
             .flatten()
     }
 
-    /// The parameter count a `let` of `value` shows, once `value` has been lowered.
-    fn value_arity(&self, annotation: Option<&TypeExpr>, value: &Expr) -> Option<usize> {
-        if let Some(count) = written_arity(annotation, Some(value)) {
-            return Some(count);
+    /// The signature of a module-level declaration, its written types only in its own module.
+    fn module_signature(&self, symbol: SymbolId) -> Option<Signature> {
+        let mut signature = self.arities.get(&symbol)?.clone();
+        if signature
+            .home
+            .as_ref()
+            .is_some_and(|home| *home != *self.module.borrow())
+        {
+            signature.params = None;
+        }
+        Some(signature)
+    }
+
+    /// The signature a `let` of `value` shows, once `value` has been lowered.
+    fn value_signature(&self, annotation: Option<&TypeExpr>, value: &Expr) -> Option<Signature> {
+        if let Some(signature) = written_signature(annotation, Some(value)) {
+            return Some(signature);
         }
         let Expr::Ident(name, span) = value else {
             return None;
         };
         match self.names.references.get(span) {
-            Some(symbol) => self.arities.get(symbol).copied(),
-            None => self.local_arity(name),
+            Some(symbol) => self.module_signature(*symbol),
+            None => self.local_signature(name),
         }
     }
 
-    /// A function body: its parameters are in scope, then the block.
+    /// A function body: its type parameters and parameters are in scope, then the block.
     fn function_body(&self, params: &[Param], body: &mut Block) -> Result<(), MetelError> {
         self.push();
         self.bind_params(params);
@@ -231,27 +375,62 @@ impl Lowering<'_> {
         result
     }
 
+    /// A generic declaration's type parameters, with their inline and `where` bounds, in scope for `inner`.
+    fn with_generics<T>(
+        &self,
+        generics: &[GenericParam],
+        where_clause: Option<&WhereClause>,
+        inner: impl FnOnce() -> T,
+    ) -> T {
+        let level = generics
+            .iter()
+            .map(|parameter| {
+                let mut bounds = parameter.bounds.clone();
+                if let Some(constraint) =
+                    where_clause.and_then(|clause| clause.constraint_for(&parameter.name))
+                {
+                    bounds.extend(constraint.bounds.iter().cloned());
+                }
+                (parameter.name.clone(), bounds)
+            })
+            .collect();
+        self.generics.borrow_mut().push(level);
+        let result = inner();
+        self.generics.borrow_mut().pop();
+        result
+    }
+
     fn decl(&self, decl: &mut Decl) -> Result<(), MetelError> {
         match decl {
-            Decl::Fun(fun) => self.function_body(&fun.params, &mut fun.body),
-            Decl::Impl(implementation) => {
-                for method in &mut implementation.methods {
-                    self.function_body(&method.params, &mut method.body)?;
-                }
-                Ok(())
-            }
+            Decl::Fun(fun) => self.with_generics(&fun.generics, fun.where_clause.as_ref(), || {
+                self.function_body(&fun.params, &mut fun.body)
+            }),
+            Decl::Impl(implementation) => self.with_generics(
+                &implementation.generics,
+                implementation.where_clause.as_ref(),
+                || {
+                    for method in &mut implementation.methods {
+                        self.with_generics(&method.generics, method.where_clause.as_ref(), || {
+                            self.function_body(&method.params, &mut method.body)
+                        })?;
+                    }
+                    Ok(())
+                },
+            ),
             Decl::Aspect(aspect) => {
                 for method in &mut aspect.methods {
                     if let Some(body) = method.default_body.as_mut() {
-                        self.function_body(&method.params, body)?;
+                        self.with_generics(&method.generics, None, || {
+                            self.function_body(&method.params, body)
+                        })?;
                     }
                 }
                 Ok(())
             }
             Decl::Let(binding) => {
                 self.expr(&mut binding.value)?;
-                let arity = self.value_arity(binding.type_ann.as_ref(), &binding.value);
-                self.bind(&binding.name, arity);
+                let signature = self.value_signature(binding.type_ann.as_ref(), &binding.value);
+                self.bind(&binding.name, signature);
                 Ok(())
             }
             Decl::LetPattern(binding) => {
@@ -261,8 +440,8 @@ impl Lowering<'_> {
             }
             Decl::Mut(binding) => {
                 self.expr(&mut binding.value)?;
-                let arity = self.value_arity(binding.type_ann.as_ref(), &binding.value);
-                self.bind(&binding.name, arity);
+                let signature = self.value_signature(binding.type_ann.as_ref(), &binding.value);
+                self.bind(&binding.name, signature);
                 Ok(())
             }
             Decl::Stmt(stmt) => self.stmt(stmt),
@@ -275,7 +454,10 @@ impl Lowering<'_> {
         // A function declared in a block is in scope throughout it (RFC-0195).
         for decl in &block.stmts {
             if let Decl::Fun(fun) = decl {
-                self.bind(&fun.name, Some(fun.params.len()));
+                self.bind(
+                    &fun.name,
+                    Some(function_signature(&fun.generics, &fun.params)),
+                );
             }
         }
         let result = self.block_items(block);
@@ -449,7 +631,7 @@ impl Lowering<'_> {
         };
         // The operands of a chain may themselves hold chains: `(a >-> b) >-> c`.
         self.exprs(args.iter_mut())?;
-        let Some(arity) = self.first_arity(&args[0], &span) else {
+        let Some(signature) = self.first_signature(&args[0], &span) else {
             self.pending.borrow_mut().push(span);
             return Ok(());
         };
@@ -457,7 +639,7 @@ impl Lowering<'_> {
         else {
             return Ok(());
         };
-        *expr = self.chain(args, &span, arity)?;
+        *expr = self.chain(args, &span, &signature)?;
         Ok(())
     }
 
@@ -490,7 +672,13 @@ impl Lowering<'_> {
     }
 
     /// The closure a chain means. `operands` are the chain's operands in order.
-    fn chain(&self, operands: Vec<Expr>, span: &Span, arity: usize) -> Result<Expr, MetelError> {
+    fn chain(
+        &self,
+        operands: Vec<Expr>,
+        span: &Span,
+        signature: &Signature,
+    ) -> Result<Expr, MetelError> {
+        let arity = signature.count;
         let stages = operands
             .into_iter()
             .enumerate()
@@ -502,7 +690,10 @@ impl Lowering<'_> {
                 mutable: false,
                 receiver: None,
                 name: parameter_name(index),
-                type_ann: None,
+                type_ann: signature
+                    .params
+                    .as_ref()
+                    .and_then(|types| types.get(index).cloned()),
                 default: None,
                 span: added(span, PARAM + index),
             })
@@ -583,24 +774,24 @@ impl Lowering<'_> {
     /// The parameter count of the chain's first operand: from its declaration (a function declared in a module, a
     /// closure literal, an ascription of a function type, or a local whose declaration shows one), else the count
     /// inference found for the chain at `span`.
-    fn first_arity(&self, first: &Expr, span: &Span) -> Option<usize> {
+    fn first_signature(&self, first: &Expr, span: &Span) -> Option<Signature> {
         let first = match first {
             Expr::NamedArg { name, value, .. } if name == "?" => value.as_ref(),
             other => other,
         };
         let written = match first {
-            Expr::Closure { params, .. } => Some(params.len()),
+            Expr::Closure { params, .. } => Some(function_signature(&[], params)),
             Expr::Ascribe {
                 ann: TypeExpr::Fun { params, .. },
                 ..
-            } => Some(params.len()),
+            } => Some(Signature::written(params)),
             Expr::Ident(name, operand_span) => match self.names.references.get(operand_span) {
-                Some(symbol) => self.arities.get(symbol).copied(),
-                None => self.local_arity(name),
+                Some(symbol) => self.module_signature(*symbol),
+                None => self.local_signature(name),
             },
             _ => None,
         };
-        written.or_else(|| self.known.get(span).copied())
+        written.or_else(|| self.known.get(span).copied().map(Signature::count))
     }
 }
 

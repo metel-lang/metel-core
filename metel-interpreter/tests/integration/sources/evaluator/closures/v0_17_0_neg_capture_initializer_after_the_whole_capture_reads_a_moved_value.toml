@@ -1,0 +1,8 @@
+[options]
+error = ["T0019"]
+spec = ["spec.functions.closures.dynamics-15"]
+
+[expect]
+status = "typecheck_error"
+code = "T0019"
+contains = "use of moved value `pair`"

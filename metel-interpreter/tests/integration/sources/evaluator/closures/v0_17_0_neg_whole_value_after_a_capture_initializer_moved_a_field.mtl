@@ -1,0 +1,9 @@
+// RFC-0273 dynamics-15: after `left = pair.left`, `pair` is partially moved, so it is not a whole `Pair`.
+struct Pair { left: String, right: i64 }
+fun take(p: Pair) {}
+
+fun main() {
+    let pair := Pair(left = "l".to_string(), right = 2);
+    let f := [left = pair.left] once || -> i64 { left.len() };
+    take(pair); // ERROR[T0001]
+}

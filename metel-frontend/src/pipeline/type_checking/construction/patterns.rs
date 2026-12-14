@@ -1,9 +1,9 @@
 use super::{
     ConstructCtx, EnumInfo, GenericArgs, InferType, Literal, MatchExpr, MetelError, Pattern, Span,
     Substitution, Type, TypeErrorCode, TypedBlock, TypedDecl, TypedExpr, TypedMatchArm,
-    TypedMatchExpr, TypedPattern, TypedStmt, VariantInfo, check_type_does_not_satisfy_bound,
-    check_type_satisfies_bounds, construct_block, construct_expr, infer_type_to_type,
-    peel_type_references, type_to_infer,
+    TypedMatchExpr, TypedPattern, TypedStmt, VariantInfo, check_type_aspect_arguments,
+    check_type_does_not_satisfy_bound, check_type_satisfies_bounds, construct_block,
+    construct_expr, infer_type_to_type, peel_type_references, type_to_infer,
 };
 use crate::identity::symbols::SymbolId;
 
@@ -1223,6 +1223,28 @@ pub(super) fn construct_enum_literal_ty(
                 &generic_types_by_name,
             )?;
         }
+    }
+    // RFC-0228: the bounds' aspect arguments (`T: Conv<i64>`), as for a struct (metel-core#2315).
+    if let Some(arguments) =
+        enum_id.and_then(|id| ctx.registry.type_param_aspect_arguments_by_id(id))
+    {
+        let var_to_type: std::collections::HashMap<
+            crate::pipeline::type_checking::type_engine::TypeVar,
+            Type,
+        > = enum_info
+            .type_params
+            .iter()
+            .copied()
+            .zip(concrete_args.iter().cloned())
+            .collect();
+        check_type_aspect_arguments(
+            enum_name,
+            arguments,
+            &var_to_type,
+            span,
+            ctx.registry,
+            ctx.current_module,
+        )?;
     }
     // T0012 negative bounds: check each resolved type arg does NOT implement
     // the declared negative bounds (RFC-0072, issue #243).

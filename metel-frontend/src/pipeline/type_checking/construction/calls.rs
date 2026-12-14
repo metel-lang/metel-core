@@ -7,7 +7,9 @@ use super::{
     type_to_infer, unify,
 };
 use crate::identity::{BindingSpans, TypeParamId};
-use crate::pipeline::type_checking::type_engine::{InstanceSolution, InstanceSupply};
+use crate::pipeline::type_checking::type_engine::{
+    AspectTypeArguments, InstanceSolution, InstanceSupply,
+};
 
 fn is_through_shared_reference(expr: &TypedExpr) -> bool {
     match expr {
@@ -1366,6 +1368,30 @@ pub(super) fn check_fun_call_aspect_arguments(
         .collect();
     check_aspect_arguments(
         fun_name,
+        bounds,
+        var_to_type,
+        span,
+        registry,
+        current_module,
+    )
+}
+
+/// The same check where a generic type is constructed (`Box(f = l)` for `struct Box<T: Conv<i64>>`): the type
+/// arguments the fields gave satisfy the bounds at the arguments they name (RFC-0228, metel-core#2315).
+pub(super) fn check_type_aspect_arguments(
+    type_name: &str,
+    arguments: &AspectTypeArguments,
+    var_to_type: &HashMap<TypeVar, Type>,
+    span: &Span,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> Result<(), MetelError> {
+    let bounds = arguments
+        .iter()
+        .flat_map(|((tv, aspect), lists)| lists.iter().map(move |expected| (tv, aspect, expected)))
+        .collect();
+    check_aspect_arguments(
+        type_name,
         bounds,
         var_to_type,
         span,

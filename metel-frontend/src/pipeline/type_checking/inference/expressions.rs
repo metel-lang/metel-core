@@ -391,6 +391,102 @@ fn check_forwarded_variable_bounds(
             span,
         ));
     }
+    if let Some(name) = argument_name {
+        check_forwarded_aspect_arguments(
+            callee_name,
+            scheme,
+            index,
+            renaming,
+            (*arg_var, name),
+            span,
+            ctx,
+        )?;
+    }
+    Ok(())
+}
+
+/// RFC-0228 with RFC-0173 D6(2): a callee's bound that names aspect arguments (`T: Conv<i64>`) is granted by a
+/// forwarded type parameter only when its own bound names the same arguments; `outer<T: Conv<boolean>>` passing `T`
+/// on to `inner<T: Conv<i64>>` is rejected at the call (metel-core#2315). An argument naming a callee parameter the
+/// call has not solved, or a caller bound written without arguments, is not decided here.
+fn check_forwarded_aspect_arguments(
+    callee_name: &str,
+    scheme: &TypeScheme,
+    index: usize,
+    renaming: &HashMap<TypeVar, TypeVar>,
+    (arg_var, argument_name): (TypeVar, &str),
+    span: &crate::data::ast::Span,
+    ctx: &InferContext,
+) -> Result<(), MetelError> {
+    let original = scheme.quantified_vars[index];
+    let mut required: Vec<(String, Vec<InferType>)> = scheme
+        .aspect_arguments
+        .get(index)
+        .cloned()
+        .unwrap_or_default();
+    // A callee of this module, still being inferred, has its bounds' arguments in the registry only.
+    if scheme.aspect_arguments.iter().all(Vec::is_empty)
+        && let Some(registered) = ctx.registry().fun_aspect_arguments_for(callee_name)
+    {
+        for ((var, aspect), lists) in registered {
+            if *var == original {
+                required.extend(lists.iter().map(|list| (aspect.clone(), list.clone())));
+            }
+        }
+    }
+    if required.is_empty() {
+        return Ok(());
+    }
+    let mut renamed = Substitution::new();
+    for (from, to) in renaming {
+        renamed.bind(*from, InferType::Var(*to));
+    }
+    let fresh: std::collections::HashSet<TypeVar> = renaming.values().copied().collect();
+    for (aspect, expected) in required {
+        if expected.is_empty() {
+            continue;
+        }
+        let expected: Vec<InferType> = expected
+            .iter()
+            .map(|ty| ctx.apply_cached_subst(&renamed.apply(ty)))
+            .collect();
+        if expected.iter().any(|ty| {
+            crate::pipeline::type_checking::type_engine::free_vars(ty)
+                .iter()
+                .any(|var| fresh.contains(var))
+        }) {
+            continue;
+        }
+        let granted = ctx.aspect_type_arguments_for(arg_var, &aspect);
+        if granted.is_empty() || granted.contains(&expected) {
+            continue;
+        }
+        let shown = |list: &[InferType]| {
+            list.iter()
+                .map(|ty| match ty {
+                    InferType::Var(var) => ctx
+                        .declared_type_param_name(*var)
+                        .map_or_else(|| ty.to_string(), ToOwned::to_owned),
+                    _ => ty.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let has: Vec<String> = granted
+            .iter()
+            .map(|list| format!("{aspect}<{}>", shown(list)))
+            .collect();
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0012,
+            format!(
+                "type parameter `{argument_name}` does not satisfy required bound `{aspect}<{}>` for \
+                 generic call to `{callee_name}`; its bounds give {}",
+                shown(&expected),
+                has.join(", ")
+            ),
+            span,
+        ));
+    }
     Ok(())
 }
 
@@ -1213,7 +1309,8 @@ fn infer_expr_inner(
                     .iter()
                     .map(|arg| infer_expr(arg, ctx, fun_generalizations))
                     .collect::<Result<_, _>>()?;
-                for (arg_ty, param_ty) in arg_tys.iter().zip(params.iter()) {
+                for index in strongest_function_first(&arg_tys, &params) {
+                    let (arg_ty, param_ty) = (&arg_tys[index], &params[index]);
                     check_forwarded_generic_bounds(
                         callee_name,
                         &scheme,
@@ -3168,6 +3265,9 @@ fn infer_expr_inner(
             for capture in captures {
                 if let crate::data::ast::CaptureSpec::Init { name, value, .. } = capture {
                     let ty = infer_expr(value, ctx, fun_generalizations)?;
+                    // Closures dynamics-15: an initializer is consumed at its own position, so a partial move in it
+                    // narrows the binding for the items after it, as a `let` would (metel-core#2406).
+                    ctx.note_consumed_infer(value);
                     init_types.insert(name.clone(), ty);
                 }
             }
@@ -4363,6 +4463,30 @@ fn callee_chain_reaches_shared_reference(
 /// A closure literal passed as a call argument is checked against the parameter type, which may be
 /// a function type that gives it `once` or `var` (legality-18). Note that type for each such
 /// argument and queue the closure's checks, to be judged once the type is solved (metel-core#1684).
+/// The order a call's argument constraints are added in: written order, except that the function values passed to
+/// one bare type parameter come strongest capability first. A weaker function fits the stronger slot that the first
+/// one makes, so the parameter takes the strongest demand among them, whichever is written first (closures
+/// legality-18, metel-core#2508).
+fn strongest_function_first(arg_tys: &[InferType], params: &[InferType]) -> Vec<usize> {
+    use crate::data::types::{CallMultiplicity, CallMutation};
+    let strength = |ty: &InferType| match ty {
+        InferType::Fun(_, _, CallMultiplicity::Once, ..) => 2,
+        InferType::Fun(_, _, _, _, CallMutation::Mutating) => 1,
+        _ => 0,
+    };
+    let mut order: Vec<usize> = (0..arg_tys.len().min(params.len())).collect();
+    order.sort_by_key(|&index| match &params[index] {
+        InferType::Var(var) if matches!(arg_tys[index], InferType::Fun(..)) => {
+            let first = (0..params.len())
+                .find(|&other| params[other] == InferType::Var(*var))
+                .unwrap_or(index);
+            (first, 2 - strength(&arg_tys[index]), index)
+        }
+        _ => (index, 0, index),
+    });
+    order
+}
+
 fn note_closure_arguments(
     args: &[Expr],
     params: &[InferType],
