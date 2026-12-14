@@ -1,0 +1,8 @@
+[expect]
+status = "typecheck_error"
+code = "T0019"
+line = 9
+
+[options]
+error = ["T0019"]
+spec = ["spec.expressions.composition.legality-1", "spec.functions.first-class-functions.legality-3", "spec.functions.callable-types.legality-1"]

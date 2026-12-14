@@ -1,0 +1,54 @@
+// v0.17.0 integration: the pipeline operator `|>` (RFC-0204) x composition `>->` (RFC-0258) x callable types
+// (RFC-0232) x inferred closure capabilities and capture initializers (RFC-0262, RFC-0273) x calls through
+// `Self` and type parameters (RFC-0282). A chain is a pipeline stage and a pipeline input; a closure operand
+// pipes inside its body; a chain made `once` by a by-value capture is piped into a written `once` slot and a
+// `var` one is called as a stage; `Self::` stages run in an inherent block and in an aspect's default body,
+// and `T::` stages in a generic body.
+
+aspect Seeded {
+    fun seed() -> Self;
+    fun grow(value: Self, by: i64) -> Self;
+    fun size(&self) -> i64;
+    fun seeded_by(by: i64) -> Self { Self::seed() |> Self::grow(by) }
+}
+
+struct Cell { pub n: i64 }
+extend Cell: Seeded {
+    fun seed() -> Cell { Cell(n = 1) }
+    fun grow(value: Cell, by: i64) -> Cell { Cell(n = value.n + by) }
+    fun size(&self) -> i64 { self.n }
+}
+extend Cell {
+    fun from(n: i64) -> Cell { n |> Self::wrap() |> Self::grow(0) }
+    fun wrap(n: i64) -> Cell { Cell(n = n) }
+}
+
+fun grown<T: Seeded>(by: i64) -> i64 { T::seed() |> T::grow(by) |> measure() }
+fun measure<T: Seeded>(value: T) -> i64 { value.size() }
+
+fun inc(n: i64) -> i64 { n + 1 }
+fun double(n: i64) -> i64 { n * 2 }
+fun run_once(f: once fun(i64): i64, n: i64) -> i64 { f(n) }
+fun run(f: fun(i64): i64, n: i64) -> i64 { f(n) }
+
+fun main() {
+    let both := inc >-> double;
+    assert((3 |> both() |> inc()) == 9);
+    let piped_inside := |x: i64| { x |> inc() |> double() } >-> inc;
+    assert(piped_inside(1) == 5);
+    assert((both |> run(4)) == 10);
+
+    let label := "l";
+    let once_chain := [base = 10] |x: i64| { x + base } >-> [label] |x: i64| { let owned := label; assert(owned == "l"); x };
+    assert((once_chain |> run_once(5)) == 15);
+
+    let counter := [hits = 0] var |x: i64| { hits = hits + 1; x + hits };
+    var counted := inc >-> counter;
+    assert((1 |> counted()) == 3);
+    assert((1 |> counted()) == 4);
+
+    assert(Cell::from(4).n == 4);
+    assert(Cell::seeded_by(2).n == 3);
+    assert(grown::<Cell>(5) == 6);
+    println("ok");
+}

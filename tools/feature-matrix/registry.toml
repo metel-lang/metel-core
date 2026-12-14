@@ -949,3 +949,21 @@ stage = "Function types"
 source = ["RFC-0228"]
 subsystems = ["aspects"]
 rules = ["spec.declarations.aspects.negative-impls.legality-7", "spec.declarations.aspects.super-aspects.legality-7", "spec.declarations.aspects.associated-types.legality-8"]
+
+[[features]]
+id = "rfc-0204"
+name = "The pipeline operator |>"
+introduced = "v0.17.0"
+stage = "Pipelines"
+source = ["RFC-0204"]
+subsystems = ["expressions", "functions"]
+rules = ["spec.expressions.pipelines.dynamics-1", "spec.expressions.pipelines.dynamics-2", "spec.expressions.pipelines.legality-1", "spec.expressions.pipelines.legality-2"]
+
+[[features]]
+id = "rfc-0258"
+name = "Function composition with >->"
+introduced = "v0.17.0"
+stage = "Pipelines"
+source = ["RFC-0258"]
+subsystems = ["expressions", "closures", "functions"]
+rules = ["spec.expressions.composition.dynamics-1", "spec.expressions.composition.dynamics-2", "spec.expressions.composition.legality-1", "spec.expressions.composition.legality-2", "spec.expressions.composition.legality-3", "spec.expressions.composition.legality-4", "spec.expressions.composition.legality-5", "spec.expressions.composition.legality-6"]

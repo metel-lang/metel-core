@@ -1,0 +1,11 @@
+// v0.17.0 integration: `>->` (RFC-0258) x written function types (RFC-0166, RFC-0232). A chain held at a
+// bare `fun(i64): i64` is a value of that type, which is moved by a by-value use, not copied.
+
+fun inc(n: i64) -> i64 { n + 1 }
+
+fun main() {
+    let g: fun(i64): i64 := inc >-> inc;
+    let first := g;
+    let again := g; // ERROR[T0019]
+    assert(first(1) == 3);
+}

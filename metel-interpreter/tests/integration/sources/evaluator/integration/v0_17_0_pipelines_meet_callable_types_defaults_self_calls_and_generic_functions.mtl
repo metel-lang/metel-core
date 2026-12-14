@@ -1,0 +1,44 @@
+// v0.17.0 integration: the pipeline operator `|>` (RFC-0204) x default and keyword arguments at a stage,
+// a composed chain as a stage, `Self::` and `T::` stages in an extend block and a generic body, turbofish
+// and generic functions, a local function, a closure and a written function type as the input, and `?`
+// on a stage in an `Option` function. The input is the stage call's first positional argument.
+
+fun scale(n: i64, by: i64 := 2) -> i64 { n * by }
+fun inc(n: i64) -> i64 { n + 1 }
+fun identity<T>(value: T) -> T { value }
+
+aspect Make { fun make(n: i64) -> Self; fun get(&self) -> i64; }
+struct Box { pub n: i64 }
+extend Box: Make { fun make(n: i64) -> Box { Box(n = n) } fun get(&self) -> i64 { self.n } }
+extend Box {
+    fun bumped(self) -> i64 { self.n |> Self::lift() |> inc() }
+    fun lift(n: i64) -> i64 { n * 10 }
+}
+
+fun build<T: Make>(n: i64) -> i64 { n |> T::make() |> read() }
+fun read<T: Make>(t: T) -> i64 { t.get() }
+
+fun run(f: fun(i64): i64, n: i64) -> i64 { f(n) }
+fun first_positive(n: i64) -> Option<i64> { if (n > 0) { Some(value = n) } else { None } }
+fun piped(n: i64) -> Option<i64> {
+    let m := n |> first_positive()? |> inc();
+    Some(value = m)
+}
+
+fun main() {
+    fun triple(n: i64) -> i64 { n * 3 }
+    assert((4 |> scale(..)) == 8);
+    assert((4 |> scale(by = 5)) == 20);
+    assert((4 |> scale(5)) == 20);
+    let chain := inc >-> |x: i64| { scale(x, ..) };
+    assert((4 |> chain()) == 10);
+    assert((4 |> identity::<i64>() |> triple()) == 12);
+    assert(Box(n = 2).bumped() == 21);
+    assert((3 |> build::<Box>()) == 3);
+    let f: fun(i64): i64 := |x: i64| { x - 1 };
+    assert((f |> run(5)) == 4);
+    assert((identity |> run(5)) == 5);
+    assert(piped(1).unwrap_or(0) == 2);
+    assert(piped(-1).unwrap_or(0) == 0);
+    println("ok");
+}
