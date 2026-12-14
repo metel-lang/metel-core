@@ -1,0 +1,9 @@
+// metel-core#2535: `T::f` is typed from the aspect's declaration with the bound's associated-type bindings
+// substituted, as a method call through the bound is: pinned by an equality, the projection is that type; unpinned,
+// it is `T::Item`.
+aspect Source { type Item; fun seed() -> Item; fun keep(x: Item) -> Item; }
+struct S {}
+extend S: Source { type Item := i64; fun seed() -> i64 { 42 } fun keep(x: i64) -> i64 { x + 1 } }
+fun open<T: Source>(w: &T) -> T::Item { T::keep(T::seed()) }
+fun pinned<T: Source<Item = i64>>(w: &T) -> i64 { T::keep(5) }
+fun main() { assert(open(&S()) == 43); assert(pinned(&S()) == 6); }

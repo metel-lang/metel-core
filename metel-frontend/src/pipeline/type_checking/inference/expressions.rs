@@ -5365,6 +5365,20 @@ fn aspect_function_type(
             }
         }
     }
+    // A bare associated-type name in the declaration is `T::Name`, the projection through the bound,
+    // which the bound's equality pins, as for a method call through it (metel-core#2063, #2535).
+    if let Some(tv) = path.bound_var {
+        let assoc_names: Vec<String> = ctx
+            .aspect_assoc_type_decls(aspect)
+            .into_iter()
+            .flatten()
+            .map(|decl| decl.name.clone())
+            .collect();
+        for assoc in assoc_names {
+            let projection = ctx.fresh_assoc_projection_var(tv, aspect, &assoc);
+            generics.entry(assoc).or_insert(projection);
+        }
+    }
     let mut params = Vec::with_capacity(def.params.len());
     for param in &def.params {
         params.push(match &param.type_ann {
