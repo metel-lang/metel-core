@@ -2,8 +2,9 @@
 
 Exercise a completed milestone's features **in combination**, before `/cut-release`.
 
-**Arguments:** `$ARGUMENTS` — the version, e.g. `v0.13.0` (the numbered release milestone; a
-release built from a theme is renamed to its version before this session, see `ROADMAP.md`).
+**Arguments:** `$ARGUMENTS` — the version, e.g. `v0.13.0`, optionally followed by `--spec` (see "Spec mode"
+below; `/cut-release` expects it for a `Kind: spec` release). The version is the numbered release milestone; a
+release built from a theme is renamed to its version before this session, see `ROADMAP.md`.
 For a staged release the features under test are those of the numbered milestone and of every
 stage it lists (`tools/release_stages.py list $ARGUMENTS`). Each stage has already passed `/stage-gate`
 over itself and the stages before it, so this session is the whole-release run: no `--stage` scope, so
@@ -24,6 +25,42 @@ Its output is a committed report, `docs/release-notes/integration/$ARGUMENTS.md`
 
 This is a **session**, not an issue branch. Fixtures it adds and bugs it finds go through
 the normal per-PR flow — **one issue per finding**, never a single omnibus commit.
+
+## Spec mode (`--spec`)
+
+Run this way for a `Kind: spec` release, and for the spec stages of a `Kind: mixed` one
+(`python3 tools/release_stages.py kind $ARGUMENTS`). A spec release builds nothing new, so there are no
+new fixtures to run in combination. The interaction matrix stays; what fills its cells changes:
+
+1. **The matrix is of rules, not of running fixtures.** The features are the RFCs the release integrates
+   (each with its spec rule ids in the registry, `introduced = "$ARGUMENTS"`, so `feature_matrix.py`
+   pairs them as usual). Pair every two of them, and each with the existing features whose subsystems it
+   touches (Tier A and Tier B as in Step 2).
+2. **Each pair gets a worked example or a finding.** A worked example is a short program that uses both
+   features and says, from the spec text alone, what it means: accepted or rejected (with the rule), and
+   what it prints. A finding is a contradiction between the two chapters, or a case neither decides; file it,
+   one issue each, in the release (a spec bug blocks a spec release the way a soundness bug blocks an
+   implementation release).
+3. **Each worked example becomes a fixture**, tagged with the rules it exercises (`spec = [...]`) and the
+   expected result written in. It runs if the implementation already does what the spec says; otherwise it
+   is skipped with `skip = "pending: #N"`, where #N is the implementation issue (an implementation theme or
+   Rewrite backlog), and the rule carries a Pending marker naming the same issue. These are the acceptance
+   corpus of the implementation that follows.
+4. **Run the no-regression suite** of Step 4: nothing that ran before stops running.
+5. **Report** as in Step 5, with the conformance summary in place of the interaction gate:
+
+   ```bash
+   python3 tools/feature_matrix.py "$ARGUMENTS" --conformance --since <previous tag>
+   ```
+
+   It exits 1 while a rule new in the release is unrouted (no fixture that runs, no `pending:` fixture, no
+   Pending marker, no record). The matrix section lists the pairs with their worked examples or findings;
+   **Result** is PASS when every pair has one, every finding is resolved or deferred off the release, and
+   the conformance check passes. Also record, for each RFC in the release that changes Metel-Core, its
+   formal-model status: sketched in the Rocq model, proved, or deferred with a reason and an issue.
+
+The full `feature_matrix.py $ARGUMENTS` gate (new-feature Tier A scores) does not apply: a spec feature's
+pairs are evidenced by worked examples, which are `pending:` fixtures until they run.
 
 ---
 

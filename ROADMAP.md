@@ -61,6 +61,35 @@ changes the language. Until then nothing refers to a future number.
   its title, and move its registry features to the release they will ship in; it stays a theme. A gated
   stage's work is already on `develop`, so it stays in the release.
 
+- **Release kinds** (decided 2026-12-14). A release milestone says what kind of release it is on a
+  `Kind:` line after `Horizon:`, and the gates select their checks by it (AGENTS.md, "Release kinds"):
+  - **`Kind: spec`**: the release ends in accepted and integrated RFCs, spec text that agrees with them,
+    and the formal model one layer behind (Metel-Core and MIR design). It builds no new behaviour in the
+    implementation. Every rule it adds has a route to implementation: a fixture that runs, or a `pending:`
+    fixture and a Pending marker naming an issue in an implementation theme or Rewrite backlog. Its
+    integration session (`/milestone-integration-test --spec`) writes the worked examples that become those
+    `pending:` fixtures, so a spec release leaves the acceptance corpus for the implementation behind it.
+  - **`Kind: implementation`**: the release ships behaviour, gated as every release before v0.17.0 was. A
+    milestone with no `Kind:` line is one.
+  - **`Kind: mixed`**: stages of both kinds. A stage may carry its own `Kind: spec` (a design stage);
+    otherwise it is an implementation stage. A spec release cannot hold an implementation stage.
+    `tools/release_stages.py check` enforces these, and `kind` prints them.
+
+  The version number names the spec. A minor is a spec version: spec changes from RFCs accepted and
+  integrated, whether or not they run yet. A patch is implementation work against an unchanged spec, so the
+  implementation catching up with a spec is a patch of that spec (`metel-docs-internal`,
+  `internal/versioning.md`). Every release publishes a conformance report beside its feature-matrix table
+  (`tools/feature_matrix.py <version> --conformance`): how many spec rules the implementation runs, which
+  are pending and the issue for each, and which are limited by a record.
+- **The rewrite joins through the same machinery.** The new pipeline runs beside the current interpreter
+  behind a flag, against the whole fixture corpus. A Rewrite backlog issue closes when its `pending:`
+  fixtures run in the default pipeline. The pipeline becomes the default in an implementation release gated
+  on three things: no difference from the current interpreter on the corpus that runs today, a stated
+  conformance level against the latest spec, and no new `severity:soundness` bug. Until then the current
+  interpreter takes soundness fixes only. An RFC reaches `4-implemented` when its fixtures run in the default
+  pipeline; the RFCs already there keep that state through the switch while their fixtures still pass.
+  Once the new pipeline produces releases, a release can be mixed: spec themes and implementation stages in
+  one tag.
 - **Milestone order.** GitHub lists milestones by due date, so every milestone carries a placeholder
   due date that encodes only the order of this file: a release, then its stages, then the next
   release, the `next` themes, the `later` themes and the `parallel` themes. The dates are not
@@ -161,7 +190,7 @@ was written into individual milestone descriptions ("design settlement can start
 
 Three lanes run beside every spec release: the formal model (from v0.18.0, an RFC that changes Core needs a formal sketch before it is accepted, RFC-0241 section 5.7); spec hygiene (the holes of #2520, and every Pending marker either pointed at Rewrite backlog or written as spec text); and RFC triage under the review-queue rules of #2521. The rewrite starts once v0.18.0 is accepted, with Core representation written against the Rocq kernel sketch.
 
-1. **v0.17.0** [now, staged release]: A large release of five stages (eight until 2026-12-10), each gated when it completes (`/stage-gate`, tracker #2132; the stages are listed in the release milestone). Named records, function types and move checking as an analysis are the priority. The next minor release, v0.18.0, fills lower-level gaps, and effects follow it (decided 2026-12-10). Work merges to `develop` as each stage is built; the hold behind a patch ended on 2026-11-23, when v0.16.1 was renamed v0.17.1 and moved behind this release. In dependency order (each stage lists the stages it needs; `tools/release_stages.py check` fails on an order that breaks them):
+1. **v0.17.0** [now, staged release, `Kind: mixed`]: A large release of five stages (eight until 2026-12-10), each gated when it completes (`/stage-gate`, tracker #2132; the stages are listed in the release milestone). Named records, function types and move checking as an analysis are the priority. The next minor release, v0.18.0, fills lower-level gaps, and effects follow it (decided 2026-12-10). Work merges to `develop` as each stage is built; the hold behind a patch ended on 2026-11-23, when v0.16.1 was renamed v0.17.1 and moved behind this release. In dependency order (each stage lists the stages it needs; `tools/release_stages.py check` fails on an order that breaks them):
    1. **Row visibility and named records** [stage, design then implementation]: Structural bounds see a type's public row, the named `record` kind is retired (RFC-0243), and the `record` parameter kind gives way to universal row extraction `..T` (RFC-0254), with generic residual projections such as `Box<T>.{ .value }` (RFC-0253). The stage also delivers the basic row binder `<..R>` (RFC-0208, #1789 and #2167) that RFC-0254 needs and that Function types and Effect rows and markers use. Row-based impls for nominal types, including RFC-0250's named grants, are deferred (2026-11-28).
    2. **Function types** [stage]: A written function type is a regular type, `dyn Callable` with marker aspects, and `once`, `var` and `copy` are markers (RFC-0161 Phase A, RFC-0232, which also covers RFC-0155 and RFC-0163). The marker set is open so effect rows use the same mechanism, and function types satisfy `Linear` through the auto-impl mechanism. The call features are here too, in this order: overloading of free functions is removed (#2344), then default parameter values used through an explicit `..` (RFC-0248, #2181), variadic parameters (RFC-0247, #2173), and `once` and `var` inferred for closure literals (RFC-0262, #2259). Variadics use the basic row binder `<..R>` (RFC-0208, #1789 and #2167) that Row visibility and named records delivers; general row-equation inference is outside that slice. The stage also settles RFC-0228 (#2001), whose instantiated aspect identities underpin `Callable<Args, Ret>` and dispatch for owned and borrowed aspect objects (#2062).
    3. **Unconditional derivation** [stage, design then implementation]: A `derives` entry with no arguments is unconditional and `derives A(..)` asks the compiler to compute the condition from the fields; `copy` is `derives Clone, Copy`, with no conditional form, and the `copy(T)` and `copy()` forms are removed (RFC-0244, tracker #2150; amends RFC-0227, RFC-0239, RFC-0234, RFC-0207 and RFC-0224). Derivation registration and arguments (RFC-0238, RFC-0246) moved to Metaprogramming and derive on 2026-11-24, because a deriver is comptime code. Before Linear types because the `linear` class keyword shares its grammar rule, and coordinated with Row visibility and named records, whose option O4 uses `derives` as its vehicle.
@@ -170,7 +199,7 @@ Three lanes run beside every spec release: the formal model (from v0.18.0, an RF
 
    If the release must shrink, stages slip in this order: Pipelines, then the implementation half of Row visibility and named records (the design stays). A stage that has passed its gate cannot slip.
 2. **v0.17.1** [next]: Defect fixes that make the implementation follow the unchanged spec: a method of a blanket implementation can be called through a bound (#2185), module-qualified paths are order-independent (#1769), and literals in generic bodies are typed and range-checked (#1774). A patch: the spec does not change. It was planned as v0.16.1, the patch after v0.16.0 (decided 2026-11-06), and renamed v0.17.1 on 2026-11-23 so that v0.17.0 could start; it ships after v0.17.0, and a fix that lands on `develop` before the v0.17.0 tag ships in v0.17.0.
-3. **v0.18.0** [next, planned; numbered after the v0.17.0 tag]: **Memory foundations**, a spec release (decided 2026-12-14; it was "Lower-level gaps", 2026-12-10). Its exit is accepted and integrated RFCs, spec text that agrees with them, and the Rocq kernel sketch covering the Core features they add (Metel-Core and MIR design). Nothing in it is built in the current interpreter: the implementation follows in the new pipeline (Rewrite backlog, Core representation onward). Each theme says `Planned for: v0.18.0` and becomes a stage when the release is numbered:
+3. **v0.18.0** [next, planned, `Kind: spec`; numbered after the v0.17.0 tag]: **Memory foundations**, a spec release (decided 2026-12-14; it was "Lower-level gaps", 2026-12-10). Its exit is accepted and integrated RFCs, spec text that agrees with them, and the Rocq kernel sketch covering the Core features they add (Metel-Core and MIR design). Nothing in it is built in the current interpreter: the implementation follows in the new pipeline (Rewrite backlog, Core representation onward). Each theme says `Planned for: v0.18.0` and becomes a stage when the release is numbered:
    - **Memory model settlement**: what B0, B1 and B2 each allow is written down; origins and stored references are designed (RFC-0067 and RFC-0122 rewritten); whether `&T` and `&var T` are language items (#2117); the owning pointer `Box<T>` (RFC-0289, #2516); the seven drafts that still use the refused `@a T` rewritten (#2517); and the choice of shared-mutation model, RFC-0281 or RFC-0290 (#2518), which fixes what `&T` promises (#2116).
    - **Storage contract**: the slice model (RFC-0124 question 2: a `Copy` view `T[]` or an unsized `[T]` behind a pointer), Sized and Unsized (RFC-0172, #2452), strings (RFC-0277, #2113) and comptime-known array sizes (#726).
    - **Layout and representation**: new (#2515). Size, alignment, field order, enum representation and niches, the metadata of unsized values, and a `repr` control for interop. No RFC owned layout before.

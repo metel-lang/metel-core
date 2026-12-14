@@ -128,6 +128,28 @@ diff in isolation. Run order for a release: `/gap-analysis` → implement the is
 `/milestone-integration-test <version>` (the features *in combination*; commits
 `docs/release-notes/integration/<version>.md`) → `/cut-release`, which gates on that report.
 
+**Release kinds** (`ROADMAP.md`, "Release kinds"). A release milestone says `Kind: spec`,
+`implementation` or `mixed` (no line means `implementation`; `tools/release_stages.py kind <version>`
+reads it). The order above is the same for every kind; what changes is what each step checks:
+
+- A **spec** release ends in accepted and integrated RFCs and builds nothing new. `/gap-analysis`
+  checks that the RFCs and the release's open decisions are ready; the integration session runs as
+  `/milestone-integration-test <version> --spec` and writes worked examples instead of running
+  fixtures; `/cut-release` skips the new-feature score, keeps
+  every repository-wide check, runs the test suite as a no-regression check, and adds the
+  spec-release items: every rule new in the release is routed (it runs, or a Pending marker or a
+  `pending:` fixture names the issue that will make it run, `tools/feature_matrix.py <version>
+  --conformance --since <previous tag>`), and every RFC that changes Metel-Core has its formal-model
+  status recorded.
+- An **implementation** release is what every release before v0.17.0 was, gated as before.
+- A **mixed** release has stages of both kinds; each stage is gated by its own kind and the cut runs
+  the union.
+
+Every release publishes the conformance report (`--conformance`) beside the feature-matrix table:
+how many spec rules the implementation runs, which are pending and the issue for each. A spec
+release leaves `pending:` fixtures behind; they are the acceptance corpus of the implementation that
+follows it.
+
 ### Clippy suppressions
 
 Fix the warning by default. A `#[allow(clippy::...)]` is acceptable only when the lint
