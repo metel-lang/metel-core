@@ -1,0 +1,8 @@
+[expect]
+status = "typecheck_error"
+code = "T0004"
+line = 7
+
+[options]
+error = ["T0004"]
+spec = ["spec.expressions.pipelines.legality-2", "spec.functions.default-parameter-values.legality-3"]

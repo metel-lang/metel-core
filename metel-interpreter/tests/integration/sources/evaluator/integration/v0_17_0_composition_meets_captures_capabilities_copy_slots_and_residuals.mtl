@@ -1,0 +1,55 @@
+// v0.17.0 integration: function composition `>->` (RFC-0258) x closure literal operands with capture lists
+// (`[&var total]`, a by-value `[tag]`, an initializer `[count = 0]`), the inferred `var` and `once` of the
+// chain filling written `var` and `once` slots, a copyable chain in a `copy` slot, an operand that is a
+// call with keyword arguments and defaults, a generic function as a later stage, turbofish in an operand,
+// a local function, a chain inside a generic body that calls `T::make`, `?` on a stage, and stages that
+// return and take a residual of an instantiated generic struct (RFC-0253).
+
+fun inc(n: i64) -> i64 { n + 1 }
+fun identity<T>(value: T) -> T { value }
+fun positive(n: i64) -> Option<i64> { if (n > 0) { Some(value = n) } else { None } }
+fun scaler(by: i64 := 2, offset: i64 := 0) -> copy fun(i64): i64 { [by, offset] |x: i64| { x * by + offset } }
+
+aspect Make { fun make(n: i64) -> Self; fun get(&self) -> i64; }
+struct Box { pub n: i64 }
+extend Box: Make { fun make(n: i64) -> Box { Box(n = n) } fun get(&self) -> i64 { self.n } }
+fun read<T: Make>(t: T) -> i64 { t.get() }
+fun via<T: Make>(n: i64) -> i64 {
+    let g := |x: i64| { T::make(x) } >-> read;
+    g(n)
+}
+
+struct W<T> { pub n: i64, pub value: T }
+fun make_w(n: i64) -> W<String> { W(n = n, value = "w") }
+fun strip(w: W<String>) -> W<String>.{ .n } { let s := w.value; assert(s == "w"); w }
+fun read_n(r: W<String>.{ .n }) -> i64 { r.n }
+
+fun twice_copy(f: copy fun(i64): i64, n: i64) -> i64 { f(f(n)) }
+fun run_var(f: var fun(i64): i64) -> i64 { var g := f; g(1); g(1) }
+fun run_once(f: once fun(i64): i64, n: i64) -> i64 { f(n) }
+
+fun main() {
+    fun halve(n: i64) -> i64 { n / 2 }
+    let pure := |x: i64| { identity::<i64>(x) } >-> inc >-> identity >-> halve;
+    assert(pure(9) == 5);
+    assert(twice_copy(pure, 9) == 3);
+    let scaled := scaler(by = 3, ..) >-> inc;
+    assert(scaled(2) == 7);
+    let checked := positive? >-> |x: i64| { Some(value = x * 2) };
+    assert(checked(4).unwrap_or(0) == 8);
+    assert(checked(-4).unwrap_or(-1) == -1);
+    var total := 0;
+    let add := [&var total] |x: i64| { total = total + x; total };
+    assert(run_var(inc >-> add) == 4);
+    assert(total == 4);
+    let tag := "t";
+    let consume := [tag] |x: i64| { let owned := tag; assert(owned == "t"); x };
+    assert(run_once(inc >-> consume, 1) == 2);
+    var stepped := inc >-> [count = 0] var |x: i64| { count = count + 1; x * count };
+    assert(stepped(1) == 2);
+    assert(stepped(1) == 4);
+    assert(via::<Box>(6) == 6);
+    let residual := make_w >-> strip >-> read_n;
+    assert(residual(5) == 5);
+    println("ok");
+}
