@@ -1,5 +1,5 @@
 [options]
-spec = ["spec.functions.closures.legality-15"]
+spec = ["spec.functions.closures.legality-15", "spec.functions.callable-types.legality-8"]
 
 [expect]
 status = "typecheck_error"
