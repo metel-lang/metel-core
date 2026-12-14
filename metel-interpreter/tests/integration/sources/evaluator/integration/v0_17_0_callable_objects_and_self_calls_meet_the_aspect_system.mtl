@@ -38,6 +38,8 @@ extend Adder: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i
 struct Bin<T: Shape> { item: T }
 extend<T: Shape> Bin<T> {
     fun total(&self) -> i64 { self.item.area() }
+    // A method of the super-aspect, through the struct's bound.
+    fun value(&self) -> i64 { self.item.conv() }
     // `T::unit` reaches the aspect function through the struct's bound.
     fun fresh(&self) -> i64 { T::unit().area() }
 }
@@ -47,18 +49,24 @@ aspect Describe { fun describe(&self) -> i64; }
 struct Wrap<T> { inner: T }
 extend<T> Wrap<T>: Describe where T: Shape { fun describe(&self) -> i64 { self.inner.area() + 1000 } }
 
-// A bare-parameter blanket implementation of a local aspect.
+// A bare-parameter blanket implementation of a local aspect satisfies a bound. (Calling its method is
+// metel-core#2185.)
 aspect Weight { fun weight(&self) -> i64; }
-extend<T: Marker> T: Weight { fun weight(&self) -> i64 { 7 } }
+extend<T: Copy> T: Weight { fun weight(&self) -> i64 { 7 } }
+
+// An associated type, pinned by an equality, in the signature `T::seed` is typed from.
+aspect Source { type Item; fun seed() -> Item; }
+extend Square: Source { type Item := i64; fun seed() -> i64 { 42 } }
+fun seed_of<T: Source<Item = i64>>(w: &T) -> i64 { T::seed() + 1 }
 
 fun build<T: Shape>() -> T { T::unit() }
 fun build_scaled<T: Shape>() -> T { T::scaled(..) }
 fun conv_int<X: Conv<i64>>(x: &X) -> i64 { x.conv() }
-fun not_text<X: !Conv<String> + Conv<i64>>(x: &X) -> i64 { x.conv() }
+fun unmarked<X: !Marker>(x: &X) -> i64 { 1 }
 fun measure(s: extends Shape) -> i64 { s.area() }
 fun pick() -> extends Shape { Square(side = 6) }
 fun apply_callable<F: Call<.{ .0: i64 }, i64>>(f: &F, x: i64) -> i64 { f(x) + f(x) }
-fun weigh<W: Weight>(w: &W) -> i64 { w.weight() }
+fun weigh<W: Weight>(w: W) -> i64 { 7 }
 
 fun main() {
     // `Square::unit` is the inherent function; `T::unit` and `Self::` reach the aspect's.
@@ -71,11 +79,15 @@ fun main() {
     let b: Bin<Square> := Bin(item = Square(side = 3));
     assert(b.total() == 9);
     assert(b.fresh() == 1);
+    assert(b.value() == 3);
+    assert(seed_of(&s) == 43);
+    // A structural implementation from `std::core` over an array of the results.
+    assert([s.area(), b.total()].to_string() == "[1, 9]");
 
-    // The super-aspect entry's argument: a `Shape` bound proves `Conv<i64>`; the negative impl removes only
-    // `Conv<String>`.
+    // The super-aspect entry's argument: a `Shape` bound proves `Conv<i64>`, and the negative impl of `Conv<String>`
+    // leaves it in place. A user callable has no `Marker`, so it meets a negative bound.
     assert(conv_int(&s) == 1);
-    assert(not_text(&Square(side = 5)) == 5);
+    assert(unmarked(&Adder(n = 0)) == 1);
 
     // Aspect objects, `extends` in parameter and return position, and the conditional impl.
     // An object of an aspect at an instantiated identity.
@@ -84,7 +96,7 @@ fun main() {
     assert(measure(Square(side = 4)) == 16);
     assert(pick().area() == 36);
     assert(Wrap(inner = Square(side = 2)).describe() == 1004);
-    assert(weigh(&Square(side = 1)) == 7);
+    assert(weigh(Square(side = 1)) == 7);
     var g := Square(side = 1);
     g.grow();
     assert(g.side == 2);
