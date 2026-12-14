@@ -1,0 +1,98 @@
+// v0.17.0 Function types stage gate: callable objects (RFC-0232), calls through `Self` and type parameters
+// (RFC-0282) and instantiated aspect identities (RFC-0228), together with the aspect features they meet.
+
+// A bodyless aspect, a declared aspect granted by the colon list, and a super-aspect chain with arguments.
+aspect Marker;
+declared aspect Tagged;
+aspect Conv<T> { fun conv(&self) -> T; }
+aspect Shape requires Conv<i64> {
+    fun unit() -> Self;
+    fun scaled(k: i64 := 2) -> Self;
+    fun area(&self) -> i64;
+    // A default body calls the implementing type's function through `Self`.
+    fun double() -> Self { Self::scaled(4) }
+}
+
+// A derived struct with an inherent function and an aspect function of the same name.
+copy struct Square: Tagged { side: i64 }
+extend Square {
+    fun unit() -> Square { Square(side = 100) }
+    fun grow(&var self) { self.side = self.side + 1; }
+}
+extend Square: Conv<i64> { fun conv(&self) -> i64 { self.side } }
+extend Square: !Conv<String>;
+extend Square: Shape {
+    fun unit() -> Square { Square(side = 1) }
+    fun scaled(k: i64) -> Square { Square(side = k) }
+    fun area(&self) -> i64 { self.side * self.side }
+}
+extend Square: Marker;
+
+// A user callable: a struct that implements the three callable aspects at one signature.
+copy struct Adder { n: i64 }
+extend Adder: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+extend Adder: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+extend Adder: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+
+// A bounded generic struct whose inherent block uses the bound without restating it.
+struct Bin<T: Shape> { item: T }
+extend<T: Shape> Bin<T> {
+    fun total(&self) -> i64 { self.item.area() }
+    // `T::unit` reaches the aspect function through the struct's bound.
+    fun fresh(&self) -> i64 { T::unit().area() }
+}
+
+// A conditional implementation, with its bound in a `where` clause.
+aspect Describe { fun describe(&self) -> i64; }
+struct Wrap<T> { inner: T }
+extend<T> Wrap<T>: Describe where T: Shape { fun describe(&self) -> i64 { self.inner.area() + 1000 } }
+
+// A bare-parameter blanket implementation of a local aspect.
+aspect Weight { fun weight(&self) -> i64; }
+extend<T: Marker> T: Weight { fun weight(&self) -> i64 { 7 } }
+
+fun build<T: Shape>() -> T { T::unit() }
+fun build_scaled<T: Shape>() -> T { T::scaled(..) }
+fun conv_int<X: Conv<i64>>(x: &X) -> i64 { x.conv() }
+fun not_text<X: !Conv<String> + Conv<i64>>(x: &X) -> i64 { x.conv() }
+fun measure(s: extends Shape) -> i64 { s.area() }
+fun pick() -> extends Shape { Square(side = 6) }
+fun apply_callable<F: Call<.{ .0: i64 }, i64>>(f: &F, x: i64) -> i64 { f(x) + f(x) }
+fun weigh<W: Weight>(w: &W) -> i64 { w.weight() }
+
+fun main() {
+    // `Square::unit` is the inherent function; `T::unit` and `Self::` reach the aspect's.
+    assert(Square::unit().side == 100);
+    let s: Square := build();
+    assert(s.side == 1);
+    let d: Square := build_scaled();
+    assert(d.side == 2);
+    assert(Square::double().side == 4);
+    let b: Bin<Square> := Bin(item = Square(side = 3));
+    assert(b.total() == 9);
+    assert(b.fresh() == 1);
+
+    // The super-aspect entry's argument: a `Shape` bound proves `Conv<i64>`; the negative impl removes only
+    // `Conv<String>`.
+    assert(conv_int(&s) == 1);
+    assert(not_text(&Square(side = 5)) == 5);
+
+    // Aspect objects, `extends` in parameter and return position, and the conditional impl.
+    let shapes: [dyn Shape] := [Square(side = 2), Square(side = 3)];
+    assert(shapes[0].area() + shapes[1].area() == 13);
+    assert(measure(Square(side = 4)) == 16);
+    assert(pick().area() == 36);
+    assert(Wrap(inner = Square(side = 2)).describe() == 1004);
+    assert(weigh(&Square(side = 1)) == 7);
+    var g := Square(side = 1);
+    g.grow();
+    assert(g.side == 2);
+
+    // A user callable in a written function-type slot, behind a callable bound, and in an object array.
+    let f: fun(i64): i64 := Adder(n = 10);
+    assert(f(1) == 11);
+    assert(apply_callable(&Adder(n = 1), 2) == 6);
+    let table: [fun(i64): i64] := [Adder(n = 1), |x: i64| { x * 3 }];
+    assert(table[0](5) == 6);
+    assert(table[1](5) == 15);
+}

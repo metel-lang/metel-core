@@ -904,3 +904,48 @@ stage = "Row visibility and named records"
 source = ["RFC-0208"]
 subsystems = ["inference"]
 rules = ["spec.types.generics.row-binders.legality-1", "spec.types.generics.row-binders.legality-2", "spec.types.generics.row-binders.legality-3", "spec.types.generics.row-binders.legality-4", "spec.types.generics.row-binders.legality-5", "spec.types.generics.row-binders.legality-6"]
+
+[[features]]
+id = "rfc-0232"
+name = "Written function types are objects over the callable aspects"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0161", "RFC-0232", "RFC-0240"]
+subsystems = ["closures", "functions", "aspects"]
+rules = ["spec.functions.callable-types.legality-1", "spec.functions.callable-types.legality-2", "spec.functions.callable-types.legality-3", "spec.functions.callable-types.legality-4", "spec.functions.callable-types.legality-5", "spec.functions.callable-types.legality-6", "spec.functions.callable-types.legality-7", "spec.functions.callable-types.legality-8", "spec.functions.callable-types.legality-9", "spec.functions.callable-types.legality-10", "spec.functions.callable-types.legality-11", "spec.functions.callable-types.legality-12", "spec.functions.callable-types.legality-13", "spec.functions.callable-types.legality-14"]
+
+[[features]]
+id = "rfc-0248"
+name = "Default parameter values"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0248"]
+subsystems = ["functions"]
+rules = ["spec.functions.default-parameter-values.dynamics-1", "spec.functions.default-parameter-values.legality-1", "spec.functions.default-parameter-values.legality-2", "spec.functions.default-parameter-values.legality-3", "spec.functions.default-parameter-values.legality-4", "spec.functions.default-parameter-values.legality-5"]
+
+[[features]]
+id = "rfc-0262"
+name = "Inferred closure capabilities and named capture initializers"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0262"]
+subsystems = ["closures"]
+rules = ["spec.functions.closures.dynamics-15", "spec.functions.closures.legality-29", "spec.functions.closures.legality-30", "spec.functions.closures.legality-31", "spec.functions.closures.legality-32", "spec.functions.closures.legality-33", "spec.functions.closures.legality-34", "spec.functions.closures.legality-35", "spec.functions.closures.legality-36"]
+
+[[features]]
+id = "rfc-0282"
+name = "Calls through Self and type parameters"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0282"]
+subsystems = ["aspects", "functions"]
+rules = ["spec.functions.self-and-type-parameter-calls.dynamics-1", "spec.functions.self-and-type-parameter-calls.legality-1", "spec.functions.self-and-type-parameter-calls.legality-2", "spec.functions.self-and-type-parameter-calls.legality-3", "spec.functions.self-and-type-parameter-calls.legality-4", "spec.functions.self-and-type-parameter-calls.legality-5", "spec.functions.self-and-type-parameter-calls.legality-6", "spec.functions.self-and-type-parameter-calls.legality-7", "spec.functions.self-and-type-parameter-calls.legality-8", "spec.declarations.aspects.aspect-bounds-on-function-type-parameters.legality-19", "spec.declarations.aspects.implementing-an-aspect.legality-15", "spec.declarations.aspects.implementing-an-aspect.legality-16", "spec.declarations.aspects.implementing-an-aspect.legality-17", "spec.declarations.aspects.implementing-an-aspect.legality-18"]
+
+[[features]]
+id = "rfc-0228"
+name = "Aspects with type arguments: instantiated identities"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0228"]
+subsystems = ["aspects"]
+rules = ["spec.declarations.aspects.negative-impls.legality-7", "spec.declarations.aspects.super-aspects.legality-7", "spec.declarations.aspects.associated-types.legality-8"]
