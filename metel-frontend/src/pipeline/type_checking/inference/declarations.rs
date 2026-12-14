@@ -154,9 +154,11 @@ pub(super) fn infer_decl(
                 }
             }
             // RFC-0196: a `let`-bound closure is no longer generalized, so inside a generic function its
-            // parameter types come from Pass 1 facts that reconstruction of a generic body does not
-            // keep yet (LIMIT-EVALUATION-001, metel-core#1704). Say so at the definition rather than
-            // as an internal error when the function is first instantiated.
+            // parameter types come from Pass 1 facts that this interpreter's reconstruction of a generic
+            // body does not keep (LIMIT-EVALUATION-001). The language infers them (closures legality-26);
+            // requiring them written is an interim limit of this implementation (metel-core#2513, removed
+            // by metel-core#2528). Say so at the definition rather than as an internal error when the
+            // function is first instantiated.
             if ld.type_ann.is_none()
                 && ctx.in_generic_body()
                 && let Expr::Closure { params, .. } = &ld.value
@@ -165,7 +167,7 @@ pub(super) fn infer_decl(
                 return Err(MetelError::type_error(
                     TypeErrorCode::T0002,
                     format!(
-                        "closure parameter `{}` of `{}` has no written type; inside a generic function a closure parameter must be annotated until generic bodies keep their inferred types (metel-core#1704)",
+                        "closure parameter `{}` of `{}` has no written type; inside a generic function this implementation cannot infer a closure parameter yet, so it must be annotated (metel-core#2528)",
                         param.name, ld.name
                     ),
                     &param.span,
