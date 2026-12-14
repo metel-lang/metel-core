@@ -22,6 +22,12 @@ analyse, and no cycle object anywhere.
 python3 tools/release_stages.py open "$ARGUMENTS"
 ```
 
+Read the release's kind first (`python3 tools/release_stages.py kind <version>`; ROADMAP.md, "Release kinds").
+For a **spec** release, or a spec stage, the issues are RFC reviews, decisions and spec edits, not code: in
+Step 1a an RFC below `3-integrated` is the work itself, not a blocker; Step 2e asks for the worked examples and
+the implementation issue each new rule will cite (its route to implementation), not for tests that run; and the
+release's open decisions (ROADMAP.md lists them for each spec release) each need an issue and an owner RFC.
+
 For a staged release the argument is either the numbered release, which reads the release milestone and
 every stage, or a single stage by its title (`"[v0.17.0] Linear types"`), which reads that stage alone. Run
 it on the release when the release starts and on each stage when work on it starts: a stage's entry
