@@ -1,0 +1,9 @@
+// metel-core#2528 (decided interim in #2513): inside a generic function a `let`-bound closure's parameter is
+// inferred like anywhere else, so this is accepted. The current interpreter does not keep the inferred types of a
+// generic body, so today it says `T0002` at the definition instead.
+fun run<T: Copy>(x: T) -> T {
+    let id := |y| { y };
+    id(x)
+}
+
+fun main() { assert(run(5) == 5); }
