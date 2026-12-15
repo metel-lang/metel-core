@@ -1,0 +1,15 @@
+// metel-core#2365: reading a named function makes a new function value, so storing it in a slot of a move-only function
+// type, by a `let`, an assignment or an argument, moves nothing: the name stays usable. A nested function is the same.
+fun inc(x: i64) -> i64 { x + 1 }
+fun take(f: fun(i64): i64) -> i64 { f(1) }
+fun main() {
+    var f: fun(i64): i64 := inc;
+    f = inc;
+    let g: fun(i64): i64 := inc;
+    assert(f(1) + g(1) + take(inc) + take(inc) == 8);
+    fun dbl(x: i64) -> i64 { x * 2 }
+    var h: fun(i64): i64 := dbl;
+    h = dbl;
+    let k: fun(i64): i64 := dbl;
+    assert(h(1) + k(1) == 4);
+}

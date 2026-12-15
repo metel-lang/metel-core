@@ -1,0 +1,7 @@
+// metel-core#2495: the row parameter of an imported struct is a row: a type for it is T0012, which
+// suggests the extraction of that type.
+import lib::Packet;
+import lib::Point;
+fun main() {
+    let p: Packet<Point> := Packet(data = .{ .x = 1, .y = 2 });
+}

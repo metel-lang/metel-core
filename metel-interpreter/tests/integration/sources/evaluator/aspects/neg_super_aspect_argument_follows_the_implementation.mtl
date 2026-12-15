@@ -1,0 +1,7 @@
+// metel-core#2136: the entry is written over the declaring aspect's parameters, so each implementation fixes what it demands.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect Sub<A> requires Op<A> {}
+struct W<T> { t: T }
+extend<T> W<T>: Op<i64> { fun op(&self, a: i64) -> i64 { a } }
+extend<T> W<T>: Sub<T> {}
+fun main() {}

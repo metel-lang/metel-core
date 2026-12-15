@@ -1,0 +1,9 @@
+// RFC-0228 (metel-core#2485): no impl of `Make` for `X` takes a `String`.
+aspect Make<A> { fun make(a: A) -> Self; }
+struct X { n: i64 }
+extend X: Make<i64> { fun make(a: i64) -> X { X(n = a) } }
+extend X: Make<boolean> { fun make(a: boolean) -> X { X(n = 7) } }
+
+fun main() {
+    let x := X::make("s");
+}

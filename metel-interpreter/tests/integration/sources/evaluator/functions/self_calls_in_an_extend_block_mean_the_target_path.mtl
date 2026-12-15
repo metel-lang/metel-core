@@ -1,0 +1,58 @@
+// RFC-0282: in an inherent `extend` block or an aspect implementation, `Self::f` means exactly the
+// target path `X::f`. The inherent function comes first, a nested local function keeps `Self`, a
+// generic or primitive target works the same, and keyword arguments and `..` defaults bind as they
+// do for `X::f`.
+aspect Build { fun make(a: i64) -> Self; }
+
+struct X { n: i64 }
+extend X {
+    fun make(flag: boolean) -> X { if (flag) { return X(n = 100); } X(n = 200) }
+    // `Self::make` is `X::make`, so the inherent function wins over `Build::make`.
+    fun inner() -> X { Self::make(true) }
+    fun nested() -> X {
+        fun local() -> X { Self::make(false) }
+        local()
+    }
+}
+extend X: Build {
+    fun make(a: i64) -> X { X(n = a) }
+}
+
+struct Y { n: i64 }
+extend Y: Build {
+    fun make(a: i64) -> Y { Y(n = a) }
+}
+extend Y {
+    // In `Y` only the aspect supplies `make`, so `Self::make` reaches it.
+    fun seven() -> Y { Self::make(7) }
+}
+
+struct Tok<T> { v: T }
+extend<T> Tok<T> {
+    fun wrap(v: T) -> Tok<T> { Tok(v = v) }
+    fun again(v: T) -> Tok<T> { Self::wrap(v) }
+}
+
+extend i64 {
+    fun zero() -> i64 { 0 }
+    fun also_zero() -> i64 { Self::zero() }
+}
+
+enum E { A, B }
+extend E { fun first() -> E { Self::A } }
+
+struct Sq { n: i64 }
+extend Sq {
+    fun sized(side: i64 := 4) -> i64 { side * 2 }
+    fun keyword() -> i64 { Self::sized(side = 5) + Self::sized(..) }
+}
+
+fun main() {
+    assert(X::inner().n == 100);
+    assert(X::nested().n == 200);
+    assert(Y::seven().n == 7);
+    assert(Tok::again(7).v == 7);
+    assert(i64::also_zero() == 0);
+    match (E::first()) { E::A => {}, E::B => { assert(false); } }
+    assert(Sq::keyword() == 18);
+}

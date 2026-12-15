@@ -1,0 +1,7 @@
+// metel-core#2344: free functions are not overloaded, so a module that declares two `fun`s of one
+// name is rejected; importing it does not merge them into an overload set.
+import alpha::tag;
+
+fun main() {
+    assert(tag(1i64) == "i64");
+}

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::Value;
+use super::{Value, read_path};
 use crate::data::ast::Span;
 use crate::data::types::{NominalId, Type, default_fun_type};
 use crate::pipeline::type_checking::infer_named_type_args;
@@ -13,8 +13,9 @@ use crate::pipeline::type_checking::type_engine::TypeDefinitionRegistry;
 /// function's `TypeScheme` and build the `Substitution` for `ConstructCtx`.
 ///
 /// Limitations:
-/// - Closures: the concrete function type is not stored in the runtime callable, so
-///   `Fun([], Box::new(Unit))` is returned as a placeholder.
+/// - A function value carries the signature of the expression that last read it
+///   (`with_signature`); one that was never read that way, such as a host function, yields
+///   `Fun([], Box::new(Unit))` as a placeholder.
 ///
 /// Generic structs/enums (issue #267): the runtime value itself carries no type
 /// argument info (`Wrapper { value: 5 }`'s only intrinsic type tag is bare
@@ -86,30 +87,15 @@ pub(super) fn value_to_type(value: &Value, registry: &TypeDefinitionRegistry, sp
             super::RuntimeCallable::Closure(rc) => rc
                 .fun_type
                 .clone()
+                .or_else(|| rc.read_signature.clone())
                 .unwrap_or_else(|| default_fun_type(vec![], Type::unit())),
             super::RuntimeCallable::Intrinsic { .. } => default_fun_type(vec![], Type::unit()),
         },
         Value::Reference(rc) => Type::Reference(Box::new(go(&rc.borrow()))),
         Value::MutReference(rc) => Type::MutReference(Box::new(go(&rc.borrow()))),
         Value::FieldReference { root, path } | Value::MutFieldReference { root, path } => {
-            // Approximate: read the leaf type from the current root value.
-            let root_val = root.borrow();
-            let mut cur_type = go(&root_val);
-            for seg in path {
-                cur_type = match (seg, cur_type) {
-                    (super::PathSegment::Field(f), Type::Named(name, ..)) => {
-                        // A synthetic "Outer.field" phantom name, not a real
-                        // declared type -- no identity to carry.
-                        Type::Named(format!("{name}.{f}"), vec![], NominalId::NONE)
-                    }
-                    (super::PathSegment::Field(f), Type::Record(fields)) => fields
-                        .into_iter()
-                        .find(|(name, _)| name == f)
-                        .map_or(Type::unit(), |(_, ty)| ty),
-                    (super::PathSegment::ArrayIndex(_), t) => t,
-                    _ => Type::unit(),
-                };
-            }
+            let cur_type = read_path(&root.borrow(), path, span)
+                .map_or_else(|_| Type::unit(), |leaf| go(&leaf));
             if matches!(value, Value::FieldReference { .. }) {
                 Type::Reference(Box::new(cur_type))
             } else {
@@ -121,10 +107,12 @@ pub(super) fn value_to_type(value: &Value, registry: &TypeDefinitionRegistry, sp
         // type underneath `data` — that's the entire point of the fat pointer.
         Value::DynAspect {
             aspect_name,
+            aspect_id,
             type_args,
             ..
         } => Type::Dyn {
             aspect: aspect_name.clone(),
+            aspect_id: Some(*aspect_id),
             type_args: type_args.clone(),
         },
     }

@@ -1,9 +1,11 @@
+// RFC-0243 (metel-core#2138): a row bound sees a struct's public fields only. `x` is private, so
+// inside its own module the error points at it.
 struct Point {
     x: i64,
 }
 
-fun need_record<record T: .{ .x: i64, .. }>(_value: T) -> i64 { 0 }
+fun need_record<T: .{ .x: i64, .. }>(_value: T) -> i64 { 0 }
 
 fun main() {
-    let _ := need_record(Point { x = 1 });
+    let _ := need_record(Point(x = 1));
 }

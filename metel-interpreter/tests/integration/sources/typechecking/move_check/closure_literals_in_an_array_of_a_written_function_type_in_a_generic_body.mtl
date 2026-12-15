@@ -1,0 +1,13 @@
+// metel-core#2306: a closure literal in an array literal of a written function type flows to that type as it does to a
+// parameter, in a generic body: under a sized or unsized annotation, as an argument, and into a `once` slot.
+fun run_all(fs: [fun(): i64]) -> i64 { fs[0u64]() + fs[1u64]() }
+fun first(fs: [fun(): i64; 2]) -> i64 { fs[0]() }
+fun f<T>(x: T, n: i64, s: String) -> i64 {
+    let sized: [fun(): (); 1] := [|| {}];
+    let unsized: [fun(): i64] := [|| -> i64 { 1 }, [n] || -> i64 { n }];
+    let owned: [once fun(): String; 1] := [[s] || -> String { s }];
+    run_all(unsized) + first([|| -> i64 { 2 }, [n] || -> i64 { n }])
+}
+fun main() {
+    assert(f(0, 5, "s") == 8);
+}

@@ -1,16 +1,16 @@
 type Pair<T> := .{ .left: T, .right: T };
 type Grid := [i64; 3];
-record Cell { value: i64, grid: Grid }
-type Residual<record R> := .{ ..R };
+struct Cell { pub value: i64, pub grid: Grid }
+type Residual<R> := .{ ..R };
 fun swap(p: Pair<i64>) -> Pair<i64> { .{ .left = p.right, .right = p.left } }
 fun strip(c: Cell) -> Residual<.{ .grid: Grid }> {
     let .{ .value: _, ..rest } := c;
-    rest
+    .{ ..rest }
 }
 fun main() {
     let s := swap(.{ .left = 1, .right = 2 });
     assert(s.left == 2);
-    let r := strip(Cell { value = 9, grid = [1, 2, 3] });
+    let r := strip(Cell(value = 9, grid = [1, 2, 3]));
     assert(r.grid[1] == 2);
     extend_ok();
 }

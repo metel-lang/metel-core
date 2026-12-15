@@ -1,0 +1,12 @@
+// RFC-0262 (legality-31): a method argument is judged by the parameter it meets, as a function argument is.
+struct Gauge { base: i64 }
+extend Gauge { fun add(&self, p: &i64) -> i64 { self.base + *p } }
+
+fun main() {
+    var n := 3;
+    let q := &var n;
+    let g := Gauge(base = 10);
+    let f := [q, &g] || { g.add(q) };
+    assert(f() == 13);
+    assert(f() == 13);
+}

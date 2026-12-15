@@ -1,8 +1,8 @@
-fun takes(g: || -> i64) -> i64 {
+fun takes(g: fun(): i64) -> i64 {
     g()
 }
 
-fun mk() -> || -> i64 {
+fun mk() -> fun(): i64 {
     || { 42 }
 }
 
@@ -26,7 +26,7 @@ fun main() {
     let explicit_ret := || -> i64 { return 42; };
     assert(explicit_ret() == 42);
 
-    let annotated_binding: || -> i64 := || { return 42; };
+    let annotated_binding: fun(): i64 := || { return 42; };
     assert(annotated_binding() == 42);
 
     let annotated_call := tail();

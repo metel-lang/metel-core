@@ -1,0 +1,8 @@
+// metel-core#2394 (legality-8): a closure that consumes its generic capture is `once`, so a second call
+// is a use of a moved value.
+fun run<T>(x: T) {
+    let f := [x] || { x };
+    let a := f();
+    let b := f();
+}
+fun main() {}

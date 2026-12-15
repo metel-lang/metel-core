@@ -1,0 +1,12 @@
+// metel-core#2090: boolean literals in the elements of a tuple pattern cover the tuple together in a generic body.
+fun rank<T>(a: boolean, b: boolean, unused: T) -> i64 {
+    match ((a, b)) {
+        (true, true) => 3,
+        (true, false) => 2,
+        (false, _) => 0,
+    }
+}
+fun main() {
+    assert(rank(true, false, 0) == 2);
+    assert(rank(false, true, 0) == 0);
+}

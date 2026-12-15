@@ -1,0 +1,55 @@
+// A for loop in a generic body is analysed for every iterable, as in a non-generic body: a `[T; N]`,
+// `List<T>`, `Range` or user `Iterable<T>` binding owns the element `next` yields, and the loop does not
+// consume the iterable.
+
+struct Counter { current: i64, limit: i64 }
+
+extend Counter: Iterable<i64> {
+    fun next(&var self) -> Option<i64> {
+        if (self.current < self.limit) {
+            let v := self.current;
+            self.current = self.current + 1;
+            return Option::Some(value = v);
+        }
+        return None;
+    }
+}
+
+fun keep_all<T>(items: List<T>) -> List<T> {
+    var out: List<T> := List::new();
+    for (item in items) {
+        out.push(item);
+    }
+    let n := items.len();
+    out
+}
+
+fun keep_borrowed<T>(items: &List<T>) -> i64 {
+    var n := 0;
+    for (item in items) { n += 1; }
+    n
+}
+
+fun keep_pair<T>(pair: [T; 2]) -> List<T> {
+    var out: List<T> := List::new();
+    for (item in pair) { out.push(item); }
+    out
+}
+
+fun total<T>(tag: T) -> i64 {
+    var sum := 0;
+    for (i in 0..4) { sum += i; }
+    for (x in Counter(current = 0, limit = 3)) { sum += x; }
+    sum
+}
+
+fun main() {
+    var names: List<String> := List::new();
+    names.push("a");
+    names.push("b");
+    assert(keep_borrowed(&names) == 2);
+    let kept := keep_all(names);
+    assert(kept.len() == 2);
+    assert(keep_pair(["x", "y"]).len() == 2);
+    assert(total("x") == 9);
+}

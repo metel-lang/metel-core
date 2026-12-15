@@ -1,0 +1,29 @@
+// metel-core#2136: an `&var` argument of a call through a callable aspect is reborrowed when the row is
+// formed, as for a parameter of that type, so the reference can be passed again; the same holds for the
+// aspect's method called by name with a row literal.
+struct Bump {}
+extend Bump: CallOnce<.{ .0: &var i64 }, ()> { fun call_once(self, args: .{ .0: &var i64 }) { *args.0 = *args.0 + 1; } }
+extend Bump: CallMut<.{ .0: &var i64 }, ()> { fun call_mut(&var self, args: .{ .0: &var i64 }) { *args.0 = *args.0 + 1; } }
+extend Bump: Call<.{ .0: &var i64 }, ()> { fun call(&self, args: .{ .0: &var i64 }) { *args.0 = *args.0 + 1; } }
+
+fun concrete(b: &Bump, n: &var i64) {
+    b(n);
+    b(n);
+    b.call(.{ .0 = n });
+}
+
+fun bounded<F: Call<.{ .0: &var i64 }, ()>>(f: &F, n: &var i64) {
+    f(n);
+    f(n);
+    f.call(.{ .0 = n });
+}
+
+fun main() {
+    var n := 0;
+    let b := Bump();
+    b(&var n);
+    concrete(&b, &var n);
+    bounded(&b, &var n);
+    bounded(&|x: &var i64| { *x = *x + 10; }, &var n);
+    assert(n == 37);
+}

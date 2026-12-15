@@ -8,7 +8,7 @@ struct Handle {
     fd: i64,
 }
 
-extend Handle: !Drop;
+extend Handle: !Deinit;
 
 aspect Greet {
     fun greet(&self) -> String;
@@ -21,6 +21,6 @@ extend Handle: Greet {
 }
 
 fun main() {
-    let h := Handle { fd = 3 };
+    let h := Handle(fd = 3);
     assert(h.greet() == "handle");
 }

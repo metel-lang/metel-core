@@ -9,11 +9,11 @@ use crate::data::ast::{
     FunDecl, GenericParam, ImplBlock, ImportDecl, ImportPath, ImportTree, LetDecl, LetPatternDecl,
     Literal, MatchArm, MatchExpr, MutDecl, NativeBinding, Param, PathRoot, Pattern, Polarity,
     Program, ReceiverKind, ReturnExpr, RowBound, RowBoundField, RowEquation, RowTail, Span, Stmt,
-    StructDecl, StructKind, TypeExpr, UnaryOp, VariantDef, Visibility, WhereClause,
-    WhereConstraint, WhileStmt,
+    StructDecl, TypeExpr, UnaryOp, VariantDef, Visibility, WhereClause, WhereConstraint, WhileStmt,
 };
 use crate::data::error::{MetelError, ParseErrorCode};
 use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+use crate::pipeline::parsing::row_binders;
 
 #[derive(Parser)]
 #[grammar = "grammar.pest"]
@@ -346,16 +346,8 @@ fn parse_single_decl(
         Rule::let_decl => Ok(Decl::Let(parse_let_decl(inner, filename)?)),
         Rule::let_mut_decl => Ok(Decl::Mut(parse_mut_decl(inner, filename)?)),
         Rule::fun_decl => Ok(Decl::Fun(parse_fun_decl(inner, filename, false)?)),
-        Rule::struct_decl => Ok(Decl::Struct(parse_struct_decl(
-            inner,
-            filename,
-            StructKind::Struct,
-        )?)),
-        Rule::record_decl => Ok(Decl::Struct(parse_struct_decl(
-            inner,
-            filename,
-            StructKind::Record,
-        )?)),
+        Rule::struct_decl => Ok(Decl::Struct(parse_struct_decl(inner, filename)?)),
+        Rule::record_decl => Err(retired_record_declaration(inner, filename)),
         Rule::enum_decl => Ok(Decl::Enum(parse_enum_decl(inner, filename)?)),
         Rule::aspect_decl => Ok(Decl::Aspect(parse_aspect_decl(inner, filename)?)),
         Rule::type_alias => Ok(Decl::TypeAlias(parse_type_alias(inner, filename)?)),
@@ -421,7 +413,9 @@ fn parse_opt_type_then_expr(
         .ok_or_else(|| MetelError::internal("expected type annotation or expression"))?;
     match next.as_rule() {
         Rule::type_expr => {
-            let type_ann = Some(parse_type_expr(next, filename)?);
+            let mut ty = parse_type_expr(next, filename)?;
+            row_binders::lower_body_type(&mut ty)?;
+            let type_ann = Some(ty);
             let expr_pair = inner
                 .next()
                 .ok_or_else(|| MetelError::internal("expected expression after type annotation"))?;
@@ -547,7 +541,11 @@ fn parse_fun_decl(
             Rule::where_clause => where_clause = Some(parse_where_clause(p, filename)?),
             Rule::fun_decl_param_list => params = parse_param_list(p, filename)?,
             Rule::type_expr => return_type = Some(parse_type_expr(p, filename)?),
-            Rule::block => body = Some(parse_block(p, filename)?),
+            Rule::block => {
+                body = Some(row_binders::with_body_scope(&generics, || {
+                    parse_block(p, filename)
+                })?);
+            }
             _ => {}
         }
     }
@@ -574,6 +572,21 @@ fn parse_fun_decl(
         }
     };
 
+    let scope = if is_method {
+        row_binders::Scope::of_method(&generics)
+    } else {
+        row_binders::Scope::of(&generics)
+    };
+    row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
+    row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
+    let signature: Vec<&TypeExpr> = params.iter().filter_map(|p| p.type_ann.as_ref()).collect();
+    row_binders::check_row_only_params(&generics, where_clause.as_ref(), &signature, &span)?;
+    if native.is_some() && params.iter().any(|p| p.default.is_some()) {
+        return Err(MetelError::not_implemented(
+            "a default value on a parameter of a `native` function (RFC-0248, metel-core#2352)",
+        ));
+    }
+    let body = with_default_prologue(&name, &params, body)?;
     Ok(FunDecl {
         visibility,
         name,
@@ -585,6 +598,270 @@ fn parse_fun_decl(
         body,
         span,
     })
+}
+
+/// RFC-0248: the callee applies its own defaults. For each parameter `p: T := default`, in order, the
+/// body starts with `let p: T := if (absent(&p)) { default } else { p };`, so a default is checked,
+/// resolved and moved exactly like code at the top of the body: in the scope of the parameters, with
+/// each earlier parameter already completed. A default that names a later parameter is rejected here,
+/// since the prologue would otherwise see that parameter's argument.
+fn with_default_prologue(
+    fun: &str,
+    params: &[Param],
+    mut body: Block,
+) -> Result<Block, MetelError> {
+    let mut prologue = Vec::new();
+    for (index, param) in params.iter().enumerate() {
+        let Some(default) = &param.default else {
+            continue;
+        };
+        let later: Vec<&str> = params[index + 1..]
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        let mut later_use: Option<(String, Span)> = None;
+        crate::data::decl_walk::for_each_expression_in_expr(default, &mut |expr| {
+            if let Expr::Ident(used, used_span) = expr
+                && later_use.is_none()
+                && later.contains(&used.as_str())
+            {
+                later_use = Some((used.clone(), used_span.clone()));
+            }
+        });
+        if let Some((used, used_span)) = later_use {
+            return Err(MetelError::type_error(
+                crate::data::error::TypeErrorCode::T0003,
+                format!(
+                    "the default of `{}` names `{used}`, a later parameter of `{fun}`; a default sees \
+                     only the parameters declared before it",
+                    param.name
+                ),
+                &used_span,
+            ));
+        }
+        // Every prologue node needs a span of its own: identity and construction key bindings and
+        // references by span, so reusing the default's span would make `h := w`'s `let h` the binding
+        // `w` resolves to. Within the parameter's text, a prefix `[start, start + k)` or a suffix
+        // `[start + k, end)` (0 < k) is no real node's span: the parameter's own span is the whole
+        // text, and its type and default start later and end earlier or at the end.
+        let prefix = |k: usize| inner_span(&param.span, 0, k);
+        let suffix = |k: usize| inner_span(&param.span, k, param.span.end - param.span.start);
+        let read = || Expr::Ident(param.name.clone(), prefix(1));
+        let absent = Expr::ParamAbsent {
+            operand: Box::new(Expr::UnaryOp(UnaryOp::Ref, Box::new(read()), prefix(2))),
+            span: prefix(3),
+        };
+        let value = Expr::If {
+            condition: Box::new(absent),
+            then_branch: Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(default.clone())),
+                span: suffix(2),
+            },
+            else_branch: Some(Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(read())),
+                span: suffix(3),
+            }),
+            span: suffix(1),
+        };
+        prologue.push(Decl::Let(LetDecl {
+            name: param.name.clone(),
+            type_ann: param.type_ann.clone(),
+            value,
+            span: prefix(4),
+        }));
+    }
+    if !prologue.is_empty() {
+        prologue.append(&mut body.stmts);
+        body.stmts = prologue;
+    }
+    Ok(body)
+}
+
+/// Add `method` to an aspect's methods, followed by its defaults companion when it declares defaults.
+fn push_with_companion(
+    methods: &mut Vec<AspectMethod>,
+    method: AspectMethod,
+) -> Result<(), MetelError> {
+    let companion = defaults_companion_method(&method)?;
+    methods.push(method);
+    methods.extend(companion);
+    Ok(())
+}
+
+/// RFC-0248: the hidden aspect method that applies `method`'s defaults, when it declares any (see
+/// [`crate::data::ast::DEFAULTS_COMPANION_SUFFIX`]). Its default body is the defaults prologue followed by
+/// the call of `method` with every parameter, so the defaults are resolved once, in the aspect's scope,
+/// and each implementation receives the completed argument list.
+///
+/// Its nodes need spans of their own, because identity keys bindings by span: each parameter's span is
+/// widened past the written parameter, so its binding and its prologue's spans differ from the written
+/// method's, and the call's nodes take short prefixes of the method's span.
+fn defaults_companion_method(method: &AspectMethod) -> Result<Option<AspectMethod>, MetelError> {
+    if !method.params.iter().any(|p| p.default.is_some()) {
+        return Ok(None);
+    }
+    let name = crate::data::ast::defaults_companion(&method.name);
+    let widened = |span: &Span, by: usize| Span {
+        end: span.end + by,
+        ..span.clone()
+    };
+    // The companion declares the method's own generic parameters again; identity keys a written
+    // type name by its span, so every type the companion writes gets a span of its own too.
+    let retyped = |ty: &TypeExpr| {
+        let mut ty = ty.clone();
+        widen_type_spans(&mut ty, 100);
+        ty
+    };
+    let params: Vec<Param> = method
+        .params
+        .iter()
+        .map(|p| Param {
+            span: widened(&p.span, 100),
+            type_ann: p.type_ann.as_ref().map(retyped),
+            ..p.clone()
+        })
+        .collect();
+    let generics: Vec<GenericParam> = method
+        .generics
+        .iter()
+        .map(|g| {
+            let mut g = g.clone();
+            for bound in &mut g.bounds {
+                if let crate::data::ast::BoundHead::Aspect(head) = &mut bound.head {
+                    widen_type_spans(head, 100);
+                }
+                for (_, ty) in &mut bound.assoc_bindings {
+                    widen_type_spans(ty, 100);
+                }
+            }
+            g
+        })
+        .collect();
+    let args: Vec<Expr> = params
+        .iter()
+        .filter(|p| p.receiver.is_none())
+        .map(|p| Expr::Ident(p.name.clone(), widened(&p.span, 1)))
+        .collect();
+    let at = |k: usize| inner_span(&method.span, 0, k);
+    let call = if params.iter().any(|p| p.receiver.is_some()) {
+        Expr::MethodCall {
+            receiver: Box::new(Expr::Ident("self".to_string(), at(3))),
+            input_first: false,
+            method: method.name.clone(),
+            type_args: Vec::new(),
+            args,
+            span: at(2),
+        }
+    } else {
+        // An aspect function without a receiver is called through the implementing type, which
+        // each implementation's copy of this body names (`crate::data::ast::with_impl_type`).
+        Expr::Call {
+            callee: Box::new(Expr::Path(
+                vec![
+                    crate::data::ast::IMPL_TYPE_SEGMENT.to_string(),
+                    method.name.clone(),
+                ],
+                vec![at(3), at(5)],
+                at(6),
+            )),
+            input_first: false,
+            type_args: Vec::new(),
+            args,
+            span: at(2),
+        }
+    };
+    let body = Block {
+        stmts: Vec::new(),
+        tail: Some(Box::new(call)),
+        span: at(1),
+    };
+    let body = with_default_prologue(&method.name, &params, body)?;
+    Ok(Some(AspectMethod {
+        name,
+        generics,
+        params,
+        return_type: method.return_type.as_ref().map(retyped),
+        default_body: Some(body),
+        span: at(4),
+    }))
+}
+
+/// Move the end of every span written in `ty` `by` bytes later (see [`defaults_companion_method`]).
+fn widen_type_spans(ty: &mut TypeExpr, by: usize) {
+    let widen = |span: &mut Span| span.end += by;
+    match ty {
+        TypeExpr::Named(_, args, name_span) => {
+            widen(&mut name_span.0);
+            for a in args.iter_mut() {
+                widen_type_spans(a, by);
+            }
+        }
+        TypeExpr::Record(fields) => {
+            for (_, t) in fields.iter_mut() {
+                widen_type_spans(t, by);
+            }
+        }
+        TypeExpr::OpenRecord(fields, tail) => {
+            for (_, t) in fields.iter_mut() {
+                widen_type_spans(t, by);
+            }
+            widen(&mut tail.span);
+        }
+        TypeExpr::Array(inner)
+        | TypeExpr::SizedArray(inner, _)
+        | TypeExpr::Reference(inner)
+        | TypeExpr::MutReference(inner)
+        | TypeExpr::RowArgLiteral(inner) => widen_type_spans(inner, by),
+        TypeExpr::Fun {
+            params,
+            return_type,
+            ..
+        } => {
+            for p in params.iter_mut() {
+                widen_type_spans(p, by);
+            }
+            if let Some(ret) = return_type {
+                widen_type_spans(ret, by);
+            }
+        }
+        TypeExpr::ImplAspect { bound, span, .. } | TypeExpr::DynAspect { bound, span, .. } => {
+            widen(span);
+            widen_type_spans(bound, by);
+        }
+        TypeExpr::Projection { base, span, .. } => {
+            widen(span);
+            widen_type_spans(base, by);
+        }
+        TypeExpr::RecordProjection { args, span, .. } => {
+            widen(span);
+            for a in args.iter_mut() {
+                widen_type_spans(a, by);
+            }
+        }
+        TypeExpr::OpenRecordProjection {
+            args, tail, span, ..
+        } => {
+            widen(span);
+            widen(&mut tail.span);
+            for a in args.iter_mut() {
+                widen_type_spans(a, by);
+            }
+        }
+        TypeExpr::RowArg(tail) => widen(&mut tail.span),
+    }
+}
+
+/// The part `[from, to)` of `span`, by offset into it, on the span's first line.
+fn inner_span(span: &Span, from: usize, to: usize) -> Span {
+    Span {
+        start: span.start + from,
+        end: span.start + to,
+        filename: span.filename.clone(),
+        line: span.line,
+        col: span.col + u32::try_from(from).unwrap_or(0),
+    }
 }
 
 /// An empty placeholder block for `native` functions, which have no body.
@@ -599,7 +876,6 @@ fn empty_block(span: &Span) -> Block {
 fn parse_struct_decl(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
-    kind: StructKind,
 ) -> Result<StructDecl, MetelError> {
     let span = Span::of(&pair, filename);
     let mut inner = pair.into_inner().peekable();
@@ -634,35 +910,11 @@ fn parse_struct_decl(
             _ => {}
         }
     }
-    // RFC-0120 §5: a `record`'s declared row is its public interface, so every field
-    // is public by construction and carries no visibility modifier. A field is
-    // `Public` here only if `pub` was written (the unmarked default is `Private`),
-    // which is the one thing a record rejects; then the default is applied.
-    if kind == StructKind::Record {
-        if let Some(field) = fields.iter().find(|f| f.visibility == Visibility::Public) {
-            // The modifier is the field's first token, so its span is the field's own
-            // start, as wide as the keyword.
-            let mut modifier = field.span.clone();
-            modifier.end = modifier.start + "pub".len();
-            return Err(MetelError::parse(
-                ParseErrorCode::P0001,
-                format!(
-                    "`pub` is not written on field `{}` of `record {name}`: every \
-                     field of a record is public, so a record field takes no visibility \
-                     modifier -- remove `pub` (declare a `struct` instead if `{}` \
-                     should stay private)",
-                    field.name, field.name
-                ),
-                &modifier,
-            ));
-        }
-        for field in &mut fields {
-            field.visibility = Visibility::Public;
-        }
-    }
+    let scope = row_binders::Scope::of(&generics);
+    row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
+    row_binders::lower_fields(&scope, &mut fields)?;
     Ok(StructDecl {
         visibility,
-        kind,
         name,
         generics,
         clauses,
@@ -861,6 +1113,11 @@ fn parse_enum_decl(
             _ => {}
         }
     }
+    let scope = row_binders::Scope::of(&generics);
+    row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
+    for variant in &mut variants {
+        row_binders::lower_fields(&scope, &mut variant.fields)?;
+    }
     Ok(EnumDecl {
         visibility,
         name,
@@ -933,7 +1190,14 @@ fn parse_extend_impl_block(
                         Rule::assoc_type_def => {
                             assoc_type_defs.push(parse_assoc_type_def(inner, filename)?);
                         }
-                        Rule::fun_decl => methods.push(parse_fun_decl(inner, filename, true)?),
+                        Rule::fun_decl => methods.push(row_binders::with_self_target(
+                            target_type.as_ref(),
+                            || {
+                                row_binders::with_body_scope(&generics, || {
+                                    parse_fun_decl(inner, filename, true)
+                                })
+                            },
+                        )?),
                         _ => {}
                     }
                 }
@@ -942,8 +1206,44 @@ fn parse_extend_impl_block(
         }
     }
 
-    let target_type = target_type
+    let mut target_type = target_type
         .ok_or_else(|| MetelError::internal("extend_impl_block: missing target type"))?;
+    // RFC-0208: the block's row binders, for its target, its `where` clause, its aspects' arguments
+    // and every method (the methods already lowered their own binders; this adds the block's).
+    let scope = row_binders::Scope::of(&generics);
+    row_binders::lower_generics_and_where(&scope, &mut generics, &mut where_clause)?;
+    row_binders::lower_type(&scope, &mut target_type, false)?;
+    let mut bare_row_args = Vec::new();
+    for (_, _, args) in &mut aspects {
+        let mut bare = Vec::new();
+        for (position, a) in args.iter_mut().enumerate() {
+            row_binders::lower_type(&scope, a, true)?;
+            let TypeExpr::RowArg(tail) = a else {
+                continue;
+            };
+            // `..R` splices a row; only a binder's bare name stands for an argument.
+            if !tail.bare {
+                return Err(MetelError::parse(
+                    ParseErrorCode::P0001,
+                    "a row splice (`..R`) is not supported in an aspect's own type argument list",
+                    &span,
+                ));
+            }
+            *a = TypeExpr::OpenRecord(Vec::new(), tail.clone());
+            bare.push(position);
+        }
+        bare_row_args.push(bare);
+    }
+    let mut determining: Vec<&TypeExpr> = vec![&target_type];
+    for (_, _, args) in &aspects {
+        determining.extend(args.iter());
+    }
+    row_binders::check_row_only_params(&generics, where_clause.as_ref(), &determining, &span)?;
+    for m in &mut methods {
+        let method_scope = scope.with(&m.generics);
+        row_binders::lower_generics_and_where(&method_scope, &mut m.generics, &mut m.where_clause)?;
+        row_binders::lower_signature(&method_scope, &mut m.params, &mut m.return_type)?;
+    }
 
     if bodyless {
         if aspects.is_empty() {
@@ -963,20 +1263,24 @@ fn parse_extend_impl_block(
 
         return aspects
             .into_iter()
-            .map(|(polarity, aspect_name, aspect_type_args)| {
-                Ok(ImplBlock {
-                    from_clause: false,
-                    polarity,
-                    generics: generics.clone(),
-                    aspect_name: Some(aspect_name),
-                    aspect_type_args,
-                    target_type: target_type.clone(),
-                    where_clause: where_clause.clone(),
-                    assoc_type_defs: vec![],
-                    methods: vec![],
-                    span: span.clone(),
-                })
-            })
+            .zip(bare_row_args)
+            .map(
+                |((polarity, aspect_name, aspect_type_args), bare_row_args)| {
+                    Ok(ImplBlock {
+                        bare_row_args,
+                        from_clause: false,
+                        polarity,
+                        generics: generics.clone(),
+                        aspect_name: Some(aspect_name),
+                        aspect_type_args,
+                        target_type: target_type.clone(),
+                        where_clause: where_clause.clone(),
+                        assoc_type_defs: vec![],
+                        methods: vec![],
+                        span: span.clone(),
+                    })
+                },
+            )
             .collect();
     }
 
@@ -1002,6 +1306,23 @@ fn parse_extend_impl_block(
         Some((_, name, args)) => (Some(name), args),
         None => (None, vec![]),
     };
+    // RFC-0248: an aspect method's defaults come from the aspect's declaration, never an impl's.
+    if let Some(aspect) = &aspect_name
+        && let Some(defaulted) = methods
+            .iter()
+            .flat_map(|m| m.params.iter())
+            .find(|p| p.default.is_some())
+    {
+        return Err(MetelError::type_error(
+            crate::data::error::TypeErrorCode::T0049,
+            format!(
+                "parameter `{}` of an `{aspect}` method declares a default in an `extend` block; \
+                 an aspect method's defaults are declared once, on the aspect",
+                defaulted.name
+            ),
+            &defaulted.span,
+        ));
+    }
 
     Ok(vec![ImplBlock {
         from_clause: false,
@@ -1009,6 +1330,7 @@ fn parse_extend_impl_block(
         generics,
         aspect_name,
         aspect_type_args,
+        bare_row_args: bare_row_args.into_iter().next().unwrap_or_default(),
         target_type,
         where_clause,
         assoc_type_defs,
@@ -1109,6 +1431,7 @@ fn parse_param(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Para
             receiver: Some(ReceiverKind::Value),
             name: "self".into(),
             type_ann: None,
+            default: None,
             span,
         });
     }
@@ -1118,6 +1441,7 @@ fn parse_param(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Para
             receiver: Some(ReceiverKind::Ref),
             name: "self".into(),
             type_ann: None,
+            default: None,
             span,
         });
     }
@@ -1127,6 +1451,7 @@ fn parse_param(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Para
             receiver: Some(ReceiverKind::RefMut),
             name: "self".into(),
             type_ann: None,
+            default: None,
             span,
         });
     }
@@ -1141,11 +1466,19 @@ fn parse_param(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Para
         .next()
         .map(|p| parse_type_expr(p, filename))
         .transpose()?;
+    // RFC-0248: `name: T := value`.
+    let default = inner
+        .next()
+        .filter(|p| p.as_rule() == Rule::param_default)
+        .and_then(|p| p.into_inner().next())
+        .map(|p| parse_expr(p, filename))
+        .transpose()?;
     Ok(Param {
         mutable: false,
         receiver: None,
         name,
         type_ann,
+        default,
         span,
     })
 }
@@ -1212,6 +1545,7 @@ fn parse_enum_variant(
 fn parse_aspect_method(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
+    aspect_generics: &[GenericParam],
 ) -> Result<AspectMethod, MetelError> {
     let span = Span::of(&pair, filename);
     let mut inner = pair.into_inner();
@@ -1230,10 +1564,15 @@ fn parse_aspect_method(
             Rule::generic_params => generics = parse_generic_params(p, filename, &row_uses)?,
             Rule::param_list => params = parse_param_list(p, filename)?,
             Rule::type_expr => return_type = Some(parse_type_expr(p, filename)?),
-            Rule::block => default_body = Some(parse_block(p, filename)?),
+            Rule::block => {
+                let scope = row_binders::Scope::of_aspect_method(aspect_generics, &generics);
+                default_body = Some(row_binders::with_scope(scope, || parse_block(p, filename))?);
+            }
             _ => {}
         }
     }
+    let scope = row_binders::Scope::of_aspect_method(aspect_generics, &generics);
+    row_binders::lower_signature(&scope, &mut params, &mut return_type)?;
     Ok(AspectMethod {
         name,
         generics,
@@ -1380,12 +1719,14 @@ fn parse_expr(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result<Expr,
             parse_expr(inner, filename)
         }
         Rule::assign_expr => parse_assign_expr(pair, filename),
+        Rule::pipeline_expr => parse_pipeline_expr(pair, filename),
         Rule::or_expr
         | Rule::and_expr
         | Rule::cmp_expr
         | Rule::range_expr
         | Rule::add_expr
         | Rule::mul_expr => parse_lr_binary(pair, filename),
+        Rule::compose_expr => parse_compose_expr(pair, filename),
         Rule::cast_expr => parse_cast_expr(pair, filename),
         Rule::asc_expr => parse_asc_expr(pair, filename),
         Rule::unary_expr => parse_unary_expr(pair, filename),
@@ -1656,6 +1997,7 @@ fn parse_string_literal_expr(text: &str, span: Span, filename: &str) -> Result<E
                 parse_interpolation_expr(&raw[expr_start..expr_end], &expr_span, filename)?;
             shift_expr_span(&mut expr, expr_span.start, expr_span.line, expr_span.col);
             parts.push(Expr::MethodCall {
+                input_first: false,
                 receiver: Box::new(expr),
                 method: "to_string".to_string(),
                 type_args: vec![],
@@ -1869,6 +2211,7 @@ fn shift_expr_span(expr: &mut Expr, base_start: usize, base_line: u32, base_col:
             shift_span(span, base_start, base_line, base_col);
         }
         Expr::Literal(_, span)
+        | Expr::UseDefaults(span)
         | Expr::Ident(_, span)
         | Expr::Array(_, span)
         | Expr::RepeatArray(_, _, span)
@@ -1879,7 +2222,11 @@ fn shift_expr_span(expr: &mut Expr, base_start: usize, base_line: u32, base_col:
         | Expr::ResolvedPath { span, .. } => {
             shift_span(span, base_start, base_line, base_col);
         }
-        Expr::NamedArg { value, span, .. } => {
+        Expr::NamedArg { value, span, .. }
+        | Expr::ParamAbsent {
+            operand: value,
+            span,
+        } => {
             shift_expr_span(value, base_start, base_line, base_col);
             shift_span(span, base_start, base_line, base_col);
         }
@@ -2389,6 +2736,18 @@ fn parse_closure_expr(
             _ => {}
         }
     }
+    // RFC-0248: a closure parameter has no default.
+    if let Some(defaulted) = params.iter().find(|p| p.default.is_some()) {
+        return Err(MetelError::type_error(
+            crate::data::error::TypeErrorCode::T0049,
+            format!(
+                "closure parameter `{}` declares a default; a default belongs to a named function's \
+                 parameter, and a closure applies one by calling that function with `..`",
+                defaulted.name
+            ),
+            &defaulted.span,
+        ));
+    }
     Ok(Expr::Closure {
         captures,
         call_multiplicity,
@@ -2410,19 +2769,28 @@ fn parse_capture_list(
         .map(|item| {
             let span = Span::of(&item, filename);
             let spelling = item.as_str().trim();
-            let name = item
+            let ident = item
                 .clone()
                 .into_inner()
                 .find(|p| p.as_rule() == Rule::ident)
-                .ok_or_else(|| MetelError::internal("capture_item: expected identifier"))?
-                .as_str()
-                .to_string();
+                .ok_or_else(|| MetelError::internal("capture_item: expected identifier"))?;
+            let name = ident.as_str().to_string();
+            // An item is classified from its grammar node, not its text: `[a = b.clone()]` ends in `.clone()`.
+            if let Some(initializer) = item
+                .clone()
+                .into_inner()
+                .find(|p| p.as_rule() == Rule::expr)
+            {
+                return Ok(CaptureSpec::Init {
+                    name,
+                    value: Box::new(parse_expr(initializer, filename)?),
+                    span,
+                });
+            }
             Ok(if spelling.starts_with("&var") {
                 CaptureSpec::MutRef { name, span }
             } else if spelling.starts_with('&') {
                 CaptureSpec::SharedRef { name, span }
-            } else if spelling.ends_with(".clone()") {
-                CaptureSpec::Clone { name, span }
             } else {
                 CaptureSpec::Owned { name, span }
             })
@@ -2578,6 +2946,64 @@ fn parse_record_projection_expr(
         fields,
         span,
     })
+}
+
+/// The arguments of a `type_args` list: types, row splices and literal rows.
+fn parse_type_args(
+    p: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<Vec<TypeExpr>, MetelError> {
+    let mut args = vec![];
+    for arg in p.into_inner() {
+        match arg.as_rule() {
+            Rule::type_expr => args.push(parse_type_expr(arg, filename)?),
+            // RFC-0121 item 2 (metel-core#1310), representation
+            // only: `Session<..R>` / `Session<..>` -- a row
+            // splice slotted directly into this `Named`'s
+            // existing args list.
+            Rule::row_arg => {
+                let row = arg
+                    .into_inner()
+                    .next()
+                    .ok_or_else(|| MetelError::internal("row_arg: expected a row"))?;
+                if row.as_rule() == Rule::row_literal {
+                    // RFC-0180: `..{ host: String, ..R }` / `..{}`.
+                    let lit = row.into_inner().next().ok_or_else(|| {
+                        MetelError::internal("row_literal: expected a record type")
+                    })?;
+                    args.push(TypeExpr::RowArgLiteral(Box::new(parse_type_expr(
+                        lit, filename,
+                    )?)));
+                } else {
+                    let tail_span = Span::of(&row, filename);
+                    let var = row
+                        .into_inner()
+                        .find(|q| q.as_rule() == Rule::ident)
+                        .map(|q| q.as_str().to_string());
+                    args.push(TypeExpr::RowArg(RowTail {
+                        var,
+                        span: tail_span,
+                        bare: false,
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(args)
+}
+
+/// RFC-0253: `Self.{ … }` inside a nominal `extend` block is its target with its arguments.
+fn self_projection_base(path: &mut Vec<String>, args: &mut Vec<TypeExpr>) {
+    if path.len() == 1
+        && path[0] == "Self"
+        && args.is_empty()
+        && let Some((target, target_args)) = row_binders::self_projection_base()
+        && !target_args.is_empty()
+    {
+        *path = target;
+        *args = target_args;
+    }
 }
 
 fn collect_path_components(pair: pest::iterators::Pair<Rule>) -> Result<Vec<String>, MetelError> {
@@ -2762,6 +3188,117 @@ fn parse_unary_expr(pair: pest::iterators::Pair<Rule>, filename: &str) -> Result
 
 // ── Postfix ───────────────────────────────────────────────────────────────────
 
+fn parse_pipeline_expr(
+    pair: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<Expr, MetelError> {
+    let mut parts = pair.into_inner();
+    let input = parts
+        .next()
+        .ok_or_else(|| MetelError::internal("pipeline_expr: expected input"))?;
+    parts.try_fold(parse_expr(input, filename)?, |input, stage| {
+        parse_pipeline_stage(input, stage, filename)
+    })
+}
+
+/// RFC-0258: a chain `f >-> g?` is written here as a call to the marker name
+/// [`crate::data::ast::COMPOSE_MARKER`] whose arguments are the operands. A stage that ends in an
+/// unparenthesized `?` carries it as a [`Expr::NamedArg`] named `?`, because grouping leaves no node to tell
+/// `(f()?)` from `f()?`. Name resolution runs next; the chain is then lowered to the closure it means
+/// (`clause_expansion::composition`), so nothing after that pass sees the marker.
+fn parse_compose_expr(
+    pair: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<Expr, MetelError> {
+    let span = Span::of(&pair, filename);
+    let mut operands: Vec<_> = pair.into_inner().collect();
+    if operands.len() == 1 {
+        let only = operands
+            .pop()
+            .ok_or_else(|| MetelError::internal("compose_expr: missing operand"))?;
+        return parse_expr(only, filename);
+    }
+    let mut args = Vec::new();
+    for operand in operands {
+        let propagates = operand.as_str().trim_end().ends_with('?');
+        let operand_span = Span::of(&operand, filename);
+        let parsed = parse_expr(operand, filename)?;
+        args.push(match parsed {
+            Expr::PropagateError { expr, .. } if propagates => Expr::NamedArg {
+                name: "?".to_string(),
+                value: expr,
+                span: operand_span,
+            },
+            other => other,
+        });
+    }
+    Ok(Expr::Call {
+        callee: Box::new(Expr::Ident(
+            crate::data::ast::COMPOSE_MARKER.to_string(),
+            span.clone(),
+        )),
+        input_first: false,
+        type_args: Vec::new(),
+        args,
+        span,
+    })
+}
+
+fn parse_pipeline_stage(
+    input: Expr,
+    stage: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<Expr, MetelError> {
+    let span = Span::of(&stage, filename);
+    let mut parts = stage.clone().into_inner();
+    let primary_is_path = parts.next().is_some_and(|primary| {
+        primary
+            .into_inner()
+            .next()
+            .is_some_and(|inner| inner.as_rule() == Rule::path_expr)
+    });
+    let mut suffix = parts.next_back();
+    if suffix
+        .as_ref()
+        .is_some_and(|postfix| postfix.as_str() == "?")
+    {
+        suffix = parts.next_back();
+    }
+    let path_call = suffix.is_some() && primary_is_path && parts.next().is_none();
+    let method_call = suffix.is_some_and(|postfix| {
+        let written = postfix.as_str();
+        written.starts_with('.') && written.ends_with(')')
+    });
+    // Grouping a callee leaves no expression node, so validate its source shape.
+    let mut stage = parse_postfix_expr(stage, filename)?;
+    let call = match &mut stage {
+        Expr::PropagateError { expr, .. } => expr.as_mut(),
+        call => call,
+    };
+    match call {
+        Expr::Call {
+            args, input_first, ..
+        } if path_call => {
+            args.insert(0, input);
+            *input_first = true;
+        }
+        Expr::MethodCall {
+            args, input_first, ..
+        } if method_call => {
+            args.insert(0, input);
+            *input_first = true;
+        }
+        _ => {
+            return Err(MetelError::parse(
+                ParseErrorCode::P0001,
+                "a pipeline stage must be a written path or method call, optionally ending in `?`",
+                &span,
+            ));
+        }
+    }
+    Ok(stage)
+}
+
 fn parse_postfix_expr(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
@@ -2826,6 +3363,7 @@ fn apply_postfix(
             _ => vec![],
         };
         Ok(Expr::Call {
+            input_first: false,
             callee: Box::new(base),
             type_args,
             args,
@@ -2838,6 +3376,7 @@ fn apply_postfix(
             _ => vec![],
         };
         Ok(Expr::Call {
+            input_first: false,
             callee: Box::new(base),
             type_args: vec![],
             args,
@@ -2896,6 +3435,7 @@ fn apply_postfix(
                         _ => vec![],
                     };
                     Ok(Expr::MethodCall {
+                        input_first: false,
                         receiver: Box::new(base),
                         method: name,
                         type_args,
@@ -2911,6 +3451,7 @@ fn apply_postfix(
                         _ => vec![],
                     };
                     Ok(Expr::MethodCall {
+                        input_first: false,
                         receiver: Box::new(base),
                         method: name,
                         type_args: vec![],
@@ -2937,8 +3478,12 @@ fn collect_args(
     filename: &str,
 ) -> Result<Vec<Expr>, MetelError> {
     pairs
-        .filter(|p| p.as_rule() == Rule::call_arg)
-        .map(|p| parse_call_arg(p, filename))
+        .filter_map(|p| match p.as_rule() {
+            Rule::call_arg => Some(parse_call_arg(p, filename)),
+            // RFC-0248: the final `..`.
+            Rule::use_defaults => Some(Ok(Expr::UseDefaults(Span::of(&p, filename)))),
+            _ => None,
+        })
         .collect()
 }
 
@@ -3480,6 +4025,14 @@ fn parse_open_record_fields_and_tail(
                 tail = Some(RowTail {
                     var,
                     span: tail_span,
+                    bare: false,
+                });
+            }
+            Rule::bare_row_tail => {
+                tail = Some(RowTail {
+                    var: Some(inner_pair.as_str().to_string()),
+                    span: Span::of(&inner_pair, filename),
+                    bare: true,
                 });
             }
             _ => {}
@@ -3634,6 +4187,11 @@ fn parse_type_expr(
                 None => Ok(TypeExpr::Array(Box::new(elem))),
             }
         }
+        Rule::retired_fun_type => Err(MetelError::parse(
+            ParseErrorCode::P0001,
+            "function types now use `fun(T): U`",
+            &Span::of(&pair, filename),
+        )),
         Rule::fun_type => {
             let mut params = vec![];
             let mut return_type = None;
@@ -3686,6 +4244,11 @@ fn parse_type_expr(
                     _ => {}
                 }
             }
+            // `once var` is `once`: the capability chain has three steps, and `once` is the top one
+            // whatever else is written (closures legality-29).
+            if call_multiplicity == CallMultiplicity::Once {
+                call_mutation = CallMutation::Reading;
+            }
             Ok(TypeExpr::Fun {
                 params,
                 return_type,
@@ -3704,40 +4267,7 @@ fn parse_type_expr(
             let mut args = vec![];
             for p in inner {
                 if p.as_rule() == Rule::type_args {
-                    for arg in p.into_inner() {
-                        match arg.as_rule() {
-                            Rule::type_expr => args.push(parse_type_expr(arg, filename)?),
-                            // RFC-0121 item 2 (metel-core#1310), representation
-                            // only: `Session<..R>` / `Session<..>` -- a row
-                            // splice slotted directly into this `Named`'s
-                            // existing args list.
-                            Rule::row_arg => {
-                                let row = arg.into_inner().next().ok_or_else(|| {
-                                    MetelError::internal("row_arg: expected a row")
-                                })?;
-                                if row.as_rule() == Rule::row_literal {
-                                    // RFC-0180: `..{ host: String, ..R }` / `..{}`.
-                                    let lit = row.into_inner().next().ok_or_else(|| {
-                                        MetelError::internal("row_literal: expected a record type")
-                                    })?;
-                                    args.push(TypeExpr::RowArgLiteral(Box::new(parse_type_expr(
-                                        lit, filename,
-                                    )?)));
-                                } else {
-                                    let tail_span = Span::of(&row, filename);
-                                    let var = row
-                                        .into_inner()
-                                        .find(|q| q.as_rule() == Rule::ident)
-                                        .map(|q| q.as_str().to_string());
-                                    args.push(TypeExpr::RowArg(RowTail {
-                                        var,
-                                        span: tail_span,
-                                    }));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    args.extend(parse_type_args(p, filename)?);
                 }
             }
             Ok(TypeExpr::Named(name, args, name_span.into()))
@@ -3748,10 +4278,24 @@ fn parse_type_expr(
             let path_pair = inner
                 .next()
                 .ok_or_else(|| MetelError::internal("record_projection_type: expected path"))?;
-            let path = collect_path_components(path_pair)?;
-            let mut fields: Vec<String> = inner.map(|p| unlabel(p).as_str().to_string()).collect();
+            let mut path = collect_path_components(path_pair)?;
+            let mut args = vec![];
+            let mut fields: Vec<String> = vec![];
+            for p in inner {
+                if p.as_rule() == Rule::type_args {
+                    args = parse_type_args(p, filename)?;
+                } else {
+                    fields.push(unlabel(p).as_str().to_string());
+                }
+            }
+            self_projection_base(&mut path, &mut args);
             sort_record_labels(&mut fields, filename, &span, "record projection")?;
-            Ok(TypeExpr::RecordProjection { path, fields, span })
+            Ok(TypeExpr::RecordProjection {
+                path,
+                args,
+                fields,
+                span,
+            })
         }
         // RFC-0121 installment 2: `Handle.{ fd, ..R }` / `Handle.{ .. }` --
         // reached only from a `fun_decl` parameter's type
@@ -3763,10 +4307,12 @@ fn parse_type_expr(
                 MetelError::internal("open_record_projection_type: expected path")
             })?;
             let path = collect_path_components(path_pair)?;
+            let mut args = vec![];
             let mut fields = vec![];
             let mut tail = None;
             for p in inner {
                 match p.as_rule() {
+                    Rule::type_args => args = parse_type_args(p, filename)?,
                     Rule::label => fields.push(unlabel(p).as_str().to_string()),
                     Rule::row_tail => {
                         let tail_span = Span::of(&p, filename);
@@ -3777,6 +4323,14 @@ fn parse_type_expr(
                         tail = Some(RowTail {
                             var,
                             span: tail_span,
+                            bare: false,
+                        });
+                    }
+                    Rule::bare_row_tail => {
+                        tail = Some(RowTail {
+                            var: Some(p.as_str().to_string()),
+                            span: Span::of(&p, filename),
+                            bare: true,
                         });
                     }
                     _ => {}
@@ -3786,8 +4340,11 @@ fn parse_type_expr(
             let tail = tail.ok_or_else(|| {
                 MetelError::internal("open_record_projection_type: expected a row tail")
             })?;
+            let mut path = path;
+            self_projection_base(&mut path, &mut args);
             Ok(TypeExpr::OpenRecordProjection {
                 path,
+                args,
                 fields,
                 tail,
                 span,
@@ -3811,13 +4368,17 @@ fn parse_type_expr(
         }
         Rule::dyn_type => {
             let span = Span::of(&pair, filename);
-            let bound_pair = pair
-                .into_inner()
+            let mut inner = pair.into_inner();
+            let bound_pair = inner
                 .next()
                 .ok_or_else(|| MetelError::internal("dyn_type: expected bound"))?;
             let bound = parse_type_expr(bound_pair, filename)?;
+            let markers = inner
+                .map(|marker| parse_type_expr(marker, filename))
+                .collect::<Result<_, _>>()?;
             Ok(TypeExpr::DynAspect {
                 bound: Box::new(bound),
+                markers,
                 span,
             })
         }
@@ -4299,7 +4860,10 @@ fn parse_where_clause(
             let rhs = inner
                 .next()
                 .ok_or_else(|| MetelError::internal("row_equation: expected right-hand side"))?;
-            let (fields, tail) = if rhs.as_rule() == Rule::open_record_type {
+            let (fields, tail) = if matches!(
+                rhs.as_rule(),
+                Rule::open_record_type | Rule::row_literal_open
+            ) {
                 parse_open_record_fields_and_tail(rhs, filename)?
             } else {
                 // RFC-0121 §2: a decomposition with no tail at all is
@@ -4340,14 +4904,13 @@ fn parse_where_clause(
             field_wise.push(FieldWiseConstraint { var, bounds, span });
             continue;
         }
-        let mut is_record = false;
-        let name_pair = if first.as_rule() == Rule::record_kw {
-            is_record = true;
-            it.next()
-                .ok_or_else(|| MetelError::internal("where_constraint: expected param name"))?
-        } else {
-            first
-        };
+        let is_record = false;
+        if first.as_rule() == Rule::record_kw {
+            let span = Span::of(&first, filename);
+            let written = it.next().map_or("T", |name| name.as_str()).to_string();
+            return Err(retired_parameter_kind("record", &written, &span));
+        }
+        let name_pair = first;
         let name = name_pair.as_str().to_string();
         let bounds = it
             .next()
@@ -4383,6 +4946,9 @@ fn row_uses_of<'i>(
                         uses.insert(name.as_str().to_string());
                     }
                 }
+                Rule::bare_row_tail => {
+                    uses.insert(p.as_str().to_string());
+                }
                 Rule::field_wise_constraint | Rule::row_equation => {
                     if let Some(name) = p.into_inner().find(|inner| inner.as_rule() == Rule::ident)
                     {
@@ -4396,6 +4962,56 @@ fn row_uses_of<'i>(
     uses
 }
 
+/// RFC-0243 (records legality-1): `record X { … }` is not a declaration form. The error asks for a
+/// struct with every field public, and a row binder for each `record`-kinded parameter.
+fn retired_record_declaration(pair: pest::iterators::Pair<Rule>, filename: &str) -> MetelError {
+    let span = Span::of(&pair, filename);
+    let mut name = String::new();
+    let mut row_params = vec![];
+    for p in pair.into_inner() {
+        match p.as_rule() {
+            Rule::ident if name.is_empty() => name = p.as_str().to_string(),
+            Rule::generic_params => {
+                for param in p.into_inner() {
+                    let mut it = param.into_inner();
+                    if let (Some(kw), Some(ident)) = (it.next(), it.next())
+                        && matches!(kw.as_rule(), Rule::record_kw | Rule::row_kw)
+                    {
+                        row_params.push(format!("`<..{}>`", ident.as_str()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let params = if row_params.is_empty() {
+        String::new()
+    } else {
+        format!(", with {} for its row parameters", row_params.join(", "))
+    };
+    MetelError::parse(
+        ParseErrorCode::P0001,
+        format!(
+            "the `record` declaration is retired: declare `struct {name} {{ pub … }}` with every \
+             field public{params}; a struct meets row bounds through its public fields"
+        ),
+        &span,
+    )
+}
+
+/// RFC-0254: `record T` (and the older `row R`) as a generic parameter kind is retired.
+fn retired_parameter_kind(kw: &str, name: &str, span: &Span) -> MetelError {
+    MetelError::parse(
+        ParseErrorCode::P0001,
+        format!(
+            "the `{kw}` parameter kind is retired; a parameter's kind follows its use: write \
+             `<..{name}>` with `.{{ {name} }}` for a row, or `<{name}>` with a row bound \
+             (`{name}: .{{ .x: i64, .. }}`) to keep the argument's type"
+        ),
+        span,
+    )
+}
+
 fn parse_generic_params(
     pair: pest::iterators::Pair<Rule>,
     filename: &str,
@@ -4407,30 +5023,32 @@ fn parse_generic_params(
             let mut it = p.into_inner();
             let mut is_record = false;
             let mut is_row = false;
+            let mut row_binder = false;
             let first = it
                 .next()
                 .ok_or_else(|| MetelError::internal("generic_param: expected name"))?;
             let name_pair = match first.as_rule() {
-                Rule::record_kw => {
-                    is_record = true;
+                Rule::row_binder_dots => {
+                    // RFC-0208: `<..R>` binds a row; it is always a row parameter.
+                    row_binder = true;
+                    is_row = true;
                     it.next()
                         .ok_or_else(|| MetelError::internal("generic_param: expected name"))?
                 }
-                Rule::row_kw => {
+                Rule::record_kw | Rule::row_kw => {
+                    // RFC-0254: the `record` parameter kind is retired (and `row` before it); a
+                    // parameter's kind follows its use.
                     let span = Span::of(&first, filename);
+                    let kw = first.as_str().to_string();
                     let written = it.next().map_or("R", |name| name.as_str()).to_string();
-                    return Err(MetelError::parse(
-                        ParseErrorCode::P0001,
-                        format!(
-                            "the `row` kind was removed (RFC-0186); declare `record {written}`"
-                        ),
-                        &span,
-                    ));
+                    return Err(retired_parameter_kind(&kw, &written, &span));
                 }
                 _ => first,
             };
             let name = name_pair.as_str().to_string();
-            if is_record && row_uses.contains(&name) {
+            // RFC-0254: a parameter's kind follows its use, not a keyword. One whose row is
+            // extracted (`..T`) is a row parameter, as `record T` used that way always was.
+            if !row_binder && row_uses.contains(&name) {
                 is_record = false;
                 is_row = true;
             }
@@ -4439,15 +5057,73 @@ fn parse_generic_params(
                 .map(|bl| parse_bound_list(bl, filename))
                 .transpose()?
                 .unwrap_or_default();
+            // RFC-0254: a row bound on a plain parameter (`<T: .{ .x: f64, .. }>`) makes it
+            // record-kinded, as `<T: …>` was.
+            if !is_row && bounds.iter().any(|b| b.row_bound().is_some()) {
+                is_record = true;
+            }
             params.push(GenericParam {
                 name,
                 is_record,
                 is_row,
+                row_binder,
                 bounds,
             });
         }
     }
     Ok(params)
+}
+
+/// An aspect's own parameters. A bound on a row binder is rejected: nothing would enforce it.
+fn parse_aspect_generics(
+    pair: pest::iterators::Pair<Rule>,
+    filename: &str,
+    row_uses: &std::collections::HashSet<String>,
+    span: &Span,
+) -> Result<Vec<GenericParam>, MetelError> {
+    let generics = parse_generic_params(pair, filename, row_uses)?;
+    if let Some(g) = generics
+        .iter()
+        .find(|g| g.row_binder && !g.bounds.is_empty())
+    {
+        return Err(MetelError::parse(
+            ParseErrorCode::P0001,
+            format!(
+                "a bound on an aspect's row binder `{}` is not supported",
+                g.name
+            ),
+            span,
+        ));
+    }
+    Ok(generics)
+}
+
+/// A super-aspect entry's aspect and the arguments it names.
+fn parse_super_aspect_type(
+    pair: pest::iterators::Pair<Rule>,
+    filename: &str,
+) -> Result<(String, Vec<TypeExpr>), MetelError> {
+    let mut parts = pair.into_inner();
+    let path = parts
+        .next()
+        .ok_or_else(|| MetelError::internal("super_aspect: expected aspect path"))?
+        .as_str()
+        .trim()
+        .to_string();
+    let mut args = Vec::new();
+    for list in parts.filter(|part| part.as_rule() == Rule::type_args) {
+        for arg in list.into_inner() {
+            if arg.as_rule() != Rule::type_expr {
+                return Err(MetelError::parse(
+                    ParseErrorCode::P0001,
+                    "a row splice (`..R`) is not supported in an aspect's own type argument list",
+                    &Span::of(&arg, filename),
+                ));
+            }
+            args.push(parse_type_expr(arg, filename)?);
+        }
+    }
+    Ok((path, args))
 }
 
 fn parse_aspect_decl(
@@ -4481,10 +5157,11 @@ fn parse_aspect_decl(
         .ok_or_else(|| MetelError::internal("aspect_decl: expected name"))?
         .as_str()
         .to_string();
-    let mut generics = vec![];
+    let mut generics: Vec<GenericParam> = vec![];
     let mut supers = vec![];
     let mut assoc_types = vec![];
     let mut methods = vec![];
+    let row_uses = row_uses_of(inner.clone());
     for p in inner {
         match p.as_rule() {
             Rule::super_aspects => {
@@ -4496,15 +5173,20 @@ fn parse_aspect_decl(
                     let mut negative = false;
                     let mut derived = false;
                     let mut name = String::new();
+                    let mut args = Vec::new();
                     for part in entry.into_inner() {
                         match part.as_rule() {
                             Rule::bang => negative = true,
                             Rule::derived_mark => derived = true,
-                            _ => name = part.as_str().trim().to_string(),
+                            _ => (name, args) = parse_super_aspect_type(part, filename)?,
                         }
+                    }
+                    for arg in &mut args {
+                        row_binders::lower_super_argument(&generics, arg)?;
                     }
                     supers.push(crate::data::ast::SuperAspect {
                         name,
+                        args,
                         negative,
                         derived,
                         span,
@@ -4523,22 +5205,13 @@ fn parse_aspect_decl(
                 return Err(MetelError::parse(ParseErrorCode::P0001, message, &span));
             }
             Rule::generic_params => {
-                for gp in p.into_inner() {
-                    if gp.as_rule() == Rule::generic_param {
-                        let pname = gp
-                            .into_inner()
-                            .next()
-                            .map(|i| i.as_str().to_string())
-                            .unwrap_or_default();
-                        generics.push(pname);
-                    }
-                }
+                generics = parse_aspect_generics(p, filename, &row_uses, &span)?;
             }
             Rule::assoc_type_decl => {
                 assoc_types.push(parse_assoc_type_decl(p, filename)?);
             }
             Rule::aspect_method => {
-                methods.push(parse_aspect_method(p, filename)?);
+                push_with_companion(&mut methods, parse_aspect_method(p, filename, &generics)?)?;
             }
             _ => {}
         }
@@ -4546,7 +5219,12 @@ fn parse_aspect_decl(
     Ok(AspectDecl {
         visibility,
         name,
-        generics,
+        row_binders: generics
+            .iter()
+            .filter(|g| g.row_binder)
+            .map(|g| g.name.clone())
+            .collect(),
+        generics: generics.into_iter().map(|g| g.name).collect(),
         properties,
         supers,
         assoc_types,

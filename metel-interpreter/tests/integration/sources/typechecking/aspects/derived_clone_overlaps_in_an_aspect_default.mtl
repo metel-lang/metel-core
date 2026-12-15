@@ -1,0 +1,10 @@
+aspect Count {
+    fun count(&self) -> i64 {
+        struct P derives Clone { n: i64 }
+        extend P: Clone { fun clone(&self) -> Self { P(n = self.n) } }
+        P(n = 2).clone().n
+    }
+}
+struct Counter {}
+extend Counter: Count {}
+fun main() { assert(Counter().count() == 2); }

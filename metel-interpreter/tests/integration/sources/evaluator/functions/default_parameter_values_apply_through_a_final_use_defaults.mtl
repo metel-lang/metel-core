@@ -1,0 +1,54 @@
+// RFC-0248 (metel-core#2352): a parameter declares a default with `:=`, and a call that ends with a
+// bare `..` binds every parameter its arguments left unbound to that default.
+fun pad(text: String, width: i64 := 6, fill: String := "*") -> String {
+    var out := text;
+    while (out.len() < width) {
+        out = out + fill;
+    }
+    out
+}
+
+// A default may read an earlier parameter.
+fun area(w: i64, h: i64 := w) -> i64 {
+    w * h
+}
+
+struct Counter {
+    value: i64,
+}
+
+extend Counter {
+    fun bumped(self, by: i64 := 1) -> i64 {
+        self.value + by
+    }
+
+    fun start(at: i64 := 10) -> Counter {
+        Counter(value = at)
+    }
+}
+
+fun main() {
+    // Every default.
+    assert(pad("ab", ..) == "ab****");
+    // Positional and keyword arguments bind first; `..` fills the rest.
+    assert(pad("ab", 4, ..) == "ab**");
+    assert(pad("ab", fill = "-", ..) == "ab----");
+    assert(pad(width = 3, text = "ab", ..) == "ab*");
+    // Without `..` every parameter is written; with all of them bound, `..` does nothing.
+    assert(pad("ab", 3, "+") == "ab+");
+    assert(pad("ab", 3, "+", ..) == "ab+");
+    // In a pipeline the piped value is the first argument.
+    assert(("ab" |> pad(3, ..)) == "ab*");
+    assert(area(3, ..) == 9);
+    assert(area(3, 5) == 15);
+    // Methods and associated functions.
+    assert(Counter(value = 1).bumped(..) == 2);
+    assert(Counter(value = 1).bumped(10) == 11);
+    assert(Counter::start(..).value == 10);
+    // A local function, by `..` and by keyword.
+    fun scale(x: i64, by: i64 := 2) -> i64 {
+        x * by
+    }
+    assert(scale(5, ..) == 10);
+    assert(scale(5, by = 3) == 15);
+}

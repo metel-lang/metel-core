@@ -1,0 +1,11 @@
+// metel-core#2429: called, it is T0008 too, not an internal disagreement (I0010) between the definition
+// and its instantiation.
+enum Mode { On, Off }
+
+fun f<T>(m: Mode, unused: T) -> i64 {
+    match (m) {
+        Mode::On => 1,
+    }
+}
+
+fun main() { assert(f(Mode::On, 0) == 1); }

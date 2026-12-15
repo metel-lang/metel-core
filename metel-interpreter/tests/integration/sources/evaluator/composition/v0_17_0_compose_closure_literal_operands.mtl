@@ -1,0 +1,14 @@
+// RFC-0258 section 1: a closure literal is an operand like any other, and as the first operand its parameters are the
+// chain's.
+fun double(x: i64) -> i64 { x * 2 }
+
+fun main() {
+    let after := double >-> |y: i64| -> i64 { y + 1 };
+    assert(after(5) == 11);
+
+    let before := (|a: i64, b: i64| -> i64 { a + b }) >-> double;
+    assert(before(2, 3) == 10);
+
+    let inferred := double >-> |y| { y + 1 };
+    assert(inferred(5) == 11);
+}

@@ -1,0 +1,62 @@
+struct Sink { seen: i64 }
+struct Frame { payload: List<i64> }
+
+fun from_payload(payload: List<i64>) -> Sink {
+    Sink(seen = 0)
+}
+
+fun next(trace: &var i64, digit: i64) -> i64 {
+    *trace = *trace * 10 + digit;
+    digit
+}
+
+fun make_sink(trace: &var i64, digit: i64) -> Sink {
+    Sink(seen = next(trace, digit))
+}
+
+extend Sink {
+    fun write(self, input: i64, first: i64, second: i64) -> i64 {
+        input * 1000 + self.seen * 100 + first * 10 + second
+    }
+
+    fun finish_length(self, input: i64) -> i64 { input }
+
+    fun finish(self, input: i64) -> i64 {
+        input * 10 + self.seen
+    }
+}
+
+fun positive(input: i64) -> Option<i64> {
+    if (input <= 0) { return None; }
+    Some(value = input)
+}
+
+fun run(input: i64, trace: &var i64) -> Option<i64> {
+    let result := input |> positive()? |> make_sink(trace, 6).finish();
+    Some(value = result)
+}
+
+fun bump(value: &var i64) -> () { *value += 1; }
+
+fun main() {
+    let frame := Frame(payload = List::new());
+    let length := frame.payload.len() |> from_payload(frame.payload).finish_length();
+    assert(length == 0);
+    var trace := 0;
+    let result := next(&var trace, 1)
+        |> make_sink(&var trace, 2).write(second = next(&var trace, 3), first = next(&var trace, 4))
+        |> make_sink(&var trace, 5).finish();
+    assert(trace == 12345);
+    assert(result == 12435);
+
+    assert(run(0, &var trace).unwrap_or(0) == 0);
+    assert(trace == 12345);
+    assert(run(7, &var trace).unwrap_or(0) == 76);
+    assert(trace == 123456);
+
+    var value := 0;
+    let reference := &var value;
+    reference |> bump();
+    reference |> bump();
+    assert(value == 2);
+}

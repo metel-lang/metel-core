@@ -27,6 +27,14 @@ pub(super) fn infer_record_definition(
     }
     let enclosing = super::structural_binders::enclosing_definition(method, implementation);
     let definition = record_definition(method, &enclosing, ctx);
+    ctx.track_anonymous_rows(
+        definition
+            .declaration
+            .generics
+            .iter()
+            .filter(|generic| generic.name == "Self" || generic.row_binder)
+            .filter_map(|generic| definition.names.get(&generic.name).copied()),
+    );
     let saved_names = ctx.swap_type_params(definition.names.clone());
     let saved_positive = ctx.swap_type_param_bounds(definition.positive.clone());
     let saved_negative = ctx.swap_negative_type_param_bounds(definition.negative.clone());
@@ -40,6 +48,8 @@ pub(super) fn infer_record_definition(
     let saved_fields = ctx.swap_row_field_vars();
     let checkpoint = ctx.rigidity_tracking_checkpoint();
     ctx.track_rigidity_parameters(definition.names.values().copied());
+    let saved_aspect_arguments =
+        enter_definition_aspect_arguments(method, &definition, &enclosing, ctx);
     let parameters = parameter_types(method, &definition.names, ctx);
     let result = method
         .return_type
@@ -65,6 +75,7 @@ pub(super) fn infer_record_definition(
     ctx.pop_return_type(saved_return);
     ctx.flow_exit_body(saved_flow);
     ctx.pop_scope();
+    ctx.restore_aspect_type_arguments(saved_aspect_arguments);
     let projections = ctx.take_recorded_assoc_projections();
     ctx.restore_assoc_projections(saved_memo, saved_projections);
     ctx.swap_row_decompositions(saved_rows);
@@ -108,6 +119,49 @@ pub(super) fn infer_record_definition(
     Ok(())
 }
 
+/// The definition's aspect arguments, the impl's own aspect on `Self` included (`extend<..R> .{ R }: Op<String>`
+/// has `Self: Op<String>`), as `infer_impl_method` keeps them: without them the abstract signature is not
+/// retained (metel-core#1994, metel-core#2314).
+fn enter_definition_aspect_arguments(
+    method: &FunDecl,
+    definition: &Definition,
+    enclosing: &ImplBlock,
+    ctx: &mut InferContext,
+) -> crate::pipeline::type_checking::type_engine::AspectTypeArguments {
+    let mut aspect_arguments = super::declarations::collect_aspect_type_arguments(
+        definition.declaration.generics.iter(),
+        definition.declaration.where_clause.iter(),
+        &definition.names,
+    );
+    if let Some(aspect) = &enclosing.aspect_name
+        && !enclosing.aspect_type_args.is_empty()
+    {
+        aspect_arguments.insert(
+            (definition.names["Self"], aspect.clone()),
+            vec![
+                enclosing
+                    .aspect_type_args
+                    .iter()
+                    .map(|argument| {
+                        super::type_expr_to_infer_with_generics(argument, &definition.names)
+                    })
+                    .collect(),
+            ],
+        );
+    }
+    let saved = ctx.enter_aspect_type_arguments(aspect_arguments);
+    ctx.record_definition_aspect_arguments(
+        method.span.clone(),
+        super::declarations::collect_polarized_aspect_arguments(
+            definition.declaration.generics.iter(),
+            definition.declaration.where_clause.iter(),
+            &definition.names,
+            crate::data::ast::Polarity::Negative,
+        ),
+    );
+    saved
+}
+
 fn record_definition(
     method: &FunDecl,
     implementation: &ImplBlock,
@@ -139,6 +193,7 @@ fn record_definition(
             name: "Self".to_string(),
             is_record: true,
             is_row: false,
+            row_binder: false,
             bounds: vec![],
         },
     );
@@ -148,8 +203,8 @@ fn record_definition(
         .map(|generic| (generic.name.clone(), ctx.fresh_type_var_raw()))
         .collect();
     let self_variable = names["Self"];
-    // The receiver may be nominal: even a pure tail describes its fields, not
-    // its identity or nominal aspect membership.
+    // A structural impl has an anonymous receiver. Its tail describes the
+    // remaining fields and carries its own shape and field-wise facts.
     let mut positive = collect_fun_type_var_bounds(&declaration, &names);
     let mut negative = collect_negative_fun_type_var_bounds(&declaration, &names);
     if let crate::data::ast::TypeExpr::OpenRecord(fields, tail) = &implementation.target_type

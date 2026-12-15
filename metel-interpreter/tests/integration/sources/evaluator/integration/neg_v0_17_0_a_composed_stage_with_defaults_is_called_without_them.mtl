@@ -1,0 +1,11 @@
+// v0.17.0 integration: `>->` (RFC-0258) x default parameter values (RFC-0248). A later stage is called with
+// the one result of the stage before it and no `..`, so its defaults stay unbound: the arity error, reported
+// at that operand.
+
+fun inc(n: i64) -> i64 { n + 1 }
+fun scale(n: i64, by: i64 := 2) -> i64 { n * by }
+
+fun main() {
+    let chain := inc >-> scale; // ERROR[T0004]
+    assert(chain(1) == 4);
+}

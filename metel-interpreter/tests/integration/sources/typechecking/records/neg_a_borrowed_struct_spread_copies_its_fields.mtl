@@ -1,0 +1,8 @@
+// RFC-0254 (open-rows legality-6): a borrowed spread copies the fields it carries, so each must be
+// `Copy`; here `owner` is carried and is not.
+struct Ledger { total: i64, owner: String }
+
+fun main() {
+    let ledger := Ledger(total = 3, owner = "a".to_string());
+    let row := .{ ..&ledger, .total = 4 };
+}

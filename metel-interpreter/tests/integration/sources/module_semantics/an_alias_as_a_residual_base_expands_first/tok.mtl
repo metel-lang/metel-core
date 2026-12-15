@@ -1,0 +1,9 @@
+pub struct Token { pub kind: i64, offset: i64, pub text: String }
+
+pub type Offset := Token.{ .offset };
+pub type Kind := Token.{ .kind };
+
+pub struct Box<T> { pub value: T, pub label: String }
+pub type Wrap<T> := Box<T>;
+
+pub fun make() -> Token { Token(kind = 1, offset = 2, text = "t".to_string()) }

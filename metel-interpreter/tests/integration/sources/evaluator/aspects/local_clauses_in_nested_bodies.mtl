@@ -1,0 +1,26 @@
+declared aspect Marked;
+fun need_mark<T: Marked>(value: T) {}
+
+fun main() {
+    struct View<T> derives Clone(..), Copy(..) { value: &T }
+    let run := || -> i64 {
+        if (true) {
+            struct Wrapped<T> derives Clone(..), Copy(..) { inner: View<T>, n: i64 }
+            struct Token: Marked { n: i64 }
+            enum Message derives Clone { Text { value: String } }
+            let text := "hi".to_string();
+            let wrapped := Wrapped(inner = View(value = &text), n = 1);
+            let first := wrapped;
+            let second := wrapped;
+            assert(first.n + second.n == 2);
+            let original := Message::Text(value = "message".to_string());
+            let cloned := original.clone();
+            match (cloned) {
+                Message::Text { value } => { assert(value == "message"); }
+            };
+            need_mark(Token(n = 1));
+            2
+        } else { 0 }
+    };
+    assert(run() == 2);
+}

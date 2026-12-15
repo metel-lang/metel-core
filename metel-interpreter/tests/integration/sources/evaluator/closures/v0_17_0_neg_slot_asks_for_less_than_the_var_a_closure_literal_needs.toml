@@ -1,0 +1,8 @@
+[options]
+error = ["T0001"]
+spec = ["spec.functions.closures.legality-25"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "this closure is `var` because it writes through captured `count`"

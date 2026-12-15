@@ -110,9 +110,8 @@ struct_fields = { (struct_field ~ ",")* ~ struct_field? }
 // record is rejected after parsing, in `projections::check`).
 struct_field  = { pub_kw? ~ ident ~ ":" ~ (open_record_type | type_expr) }
 
-// RFC-0120: identical grammar to `struct_decl` (reuses `struct_fields`) -- the two
-// kinds differ only in whether the declared row is structurally visible, a
-// semantic distinction the type checker enforces, not the grammar.
+// RFC-0243 (metel-core#2138): the `record` declaration is retired. The rule stays so the parser
+// can reject `record X { … }` with a targeted error that asks for `struct X { pub … }`.
 record_decl = { pub_kw? ~ class_kw? ~ "record" ~ ident ~ generic_params? ~ colon_list? ~ derives_clause? ~ where_clause? ~ "{" ~ struct_fields ~ "}" }
 
 enum_decl   = { pub_kw? ~ class_kw? ~ "enum" ~ ident ~ generic_params? ~ colon_list? ~ derives_clause? ~ where_clause? ~ "{" ~ enum_variants ~ "}" }
@@ -145,7 +144,7 @@ auto_kw       = @{ "auto" ~ !(ASCII_ALPHANUMERIC | "_") }
 requires_kw   = @{ "requires" ~ !(ASCII_ALPHANUMERIC | "_") }
 derived_mark  = @{ "derived" ~ !(ASCII_ALPHANUMERIC | "_") }
 super_aspects = { requires_kw ~ super_aspect ~ ("," ~ super_aspect)* }
-super_aspect  = { bang? ~ derived_mark? ~ type_path }
+super_aspect  = { bang? ~ derived_mark? ~ named_type }
 deriving_mark = @{ "deriving" ~ !(ASCII_ALPHANUMERIC | "_") }
 legacy_super_aspects = { ":" ~ legacy_super_aspect ~ ("," ~ legacy_super_aspect)* }
 legacy_super_aspect  = { bang? ~ (derived_mark | deriving_mark)? ~ type_path }
@@ -156,7 +155,9 @@ assoc_type_decl = { "type" ~ ident ~ (":" ~ bound_list)? ~ ";" }
 // ── Parameters ────────────────────────────────────────────────────────────────
 
 param_list = { param ~ ("," ~ param)* ~ ","? }
-param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ type_expr)?) }
+param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ type_expr ~ param_default?)?) }
+// RFC-0248: a parameter's default, `width: i64 := 8` (`:=`: the parameter introduces a name, RFC-0183).
+param_default = { ":=" ~ expr }
 
 // RFC-0121: a `fun_decl`'s own param list additionally accepts an open-row-tailed
 // record type (`{ x: f64, ..R }`), distinct from `param_list`/`param` above (shared
@@ -166,12 +167,14 @@ param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ type_expr)?) 
 // native function, since neither has a body a row-kinded parameter's structural
 // check could run against the same way a free function's call sites do.
 fun_decl_param_list = { fun_decl_param ~ ("," ~ fun_decl_param)* ~ ","? }
-fun_decl_param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ (open_record_type | open_record_projection_type | type_expr))?) }
+fun_decl_param      = { ("&" ~ mut_kw? ~ "self") | "self" | (ident ~ (":" ~ (open_record_type | open_record_projection_type | type_expr) ~ param_default?)?) }
 
 generic_params   = { "<" ~ generic_param ~ ("," ~ generic_param)* ~ ">" }
 // RFC-0186: a record-valued parameter is `record R`. `row_kw` is still read so the removed
 // `row R` form gets a targeted error instead of a bare parse failure.
-generic_param    = { (record_kw | row_kw)? ~ ident ~ (":" ~ bound_list)? }
+// RFC-0208: `<..R>` binds a row; its bare name `R` is the row wherever a row is expected.
+generic_param    = { (row_binder_dots | record_kw | row_kw)? ~ ident ~ (":" ~ bound_list)? }
+row_binder_dots  = { ".." }
 // A bound is always an aspect name (+ optional generics/assoc-bindings), never a
 // full `type_expr` — so `bound_head` starts from `type_path`, not `type_expr`, and
 // never risks `type_expr`'s own `never_type = { "!" }` alternative swallowing a
@@ -204,7 +207,8 @@ where_constraint = { row_equation | field_wise_constraint | (record_kw? ~ ident 
 // identical to an ordinary bound -- but the grammar still accepts a bare
 // `type_expr` so a malformed (tail-less) equation gets a clear parse-time
 // rejection downstream rather than silently failing to match this rule.
-row_equation = { ident ~ "=" ~ (open_record_type | type_expr) }
+// RFC-0208: the right-hand side may be a row literal, `R = ..{ .token: Token, Rest }`.
+row_equation = { ident ~ "=" ~ (row_literal_open | open_record_type | type_expr) }
 // RFC-0123 / RFC-0186: the unpacked row operand bounds every field type.
 field_wise_constraint = { ".." ~ ident ~ ":" ~ bound_list }
 
@@ -239,7 +243,8 @@ for_in_stmt  = { "for" ~ "(" ~ (("let" ~ mut_kw?) | mut_kw)? ~ ident ~ "in" ~ ex
 
 // ── Expressions (precedence via layering) ─────────────────────────────────────
 
-expr             = { or_expr }
+expr             = { pipeline_expr }
+pipeline_expr    = { or_expr ~ ("|>" ~ postfix_expr)* }
 // A value expression never assigns; a statement position (`stmt_expr`) may. `assign_expr` is tried
 // first: it needs an `assign_op` after a unary target, which no value expression continues with.
 stmt_expr        = { assign_expr | expr }
@@ -266,8 +271,11 @@ and_op           = { "&&" }
 cmp_expr         = { range_expr ~ (cmp_op ~ range_expr)? }
 cmp_op           = { "==" | "!=" | "<=" | ">=" | "<" | ">" }
 
-range_expr       = { add_expr ~ (range_op ~ add_expr)? }
+range_expr       = { compose_expr ~ (range_op ~ compose_expr)? }
 range_op         = { "..=" | ".." }
+
+// RFC-0258: `f >-> g` is one closure. Left-associative, between the range and additive levels.
+compose_expr     = { add_expr ~ (">->" ~ add_expr)* }
 
 add_expr         = { mul_expr ~ (add_op ~ mul_expr)* }
 add_op           = { "+" | "-" }
@@ -296,7 +304,10 @@ postfix          = {
 
 // RFC-0223: keyword arguments at every call. `keyword_arg` is tried before `expr` (keyword-first is
 // mandatory once `=` is an assignment expression, and harmless today: assignment is spelled `:=`).
-arg_list    = { call_arg ~ ("," ~ call_arg)* ~ ","? }
+arg_list    = { ((call_arg ~ ("," ~ call_arg)* ~ ("," ~ use_defaults)?) | use_defaults) ~ ","? }
+// RFC-0248: a final bare `..` binds every parameter the call left unbound to its default. It ends the
+// argument list, so `f(.., x)` and `f(..x)` are syntax errors.
+use_defaults = { ".." ~ &(("," ~ ")") | ")") }
 call_arg    = { keyword_arg | expr }
 keyword_arg = { ident ~ "=" ~ !"=" ~ expr }
 
@@ -372,7 +383,8 @@ loop_expr   = { "loop" ~ block }
 // RFC-0219: `copy` is not a closure-literal qualifier; the parser rejects it with an explanation.
 closure_expr = { capture_list? ~ copy_kw? ~ once_kw? ~ mut_kw? ~ "|" ~ param_list? ~ "|" ~ ("->" ~ type_expr)? ~ block }
 capture_list = { "[" ~ (capture_item ~ ("," ~ capture_item)* ~ ","?)? ~ "]" }
-capture_item = { "&" ~ mut_kw ~ ident | "&" ~ ident | ident ~ "." ~ clone_kw ~ "(" ~ ")" | ident }
+// RFC-0273: `name = expression` captures the value of an expression of the enclosing scope.
+capture_item = { "&" ~ mut_kw ~ ident | "&" ~ ident | ident ~ "=" ~ !"=" ~ expr | ident }
 
 struct_literal = { type_path ~ "{" ~ (struct_field_init ~ ("," ~ struct_field_init)* ~ ","?)? ~ "}" }
 struct_field_init = { ident ~ ("=" ~ expr)? }
@@ -429,6 +441,7 @@ bind_pattern    = { ident }
 
 type_expr = {
     fun_type
+  | retired_fun_type
   | mut_reference_type
   | reference_type
   | bracket_array_type  // "[" Type (";" INT)? "]" — RFC-0171
@@ -461,7 +474,8 @@ extends_type = { "extends" ~ named_type }
 // exactly (a keyword applied to a named aspect type); unlike `extends_type`,
 // `dyn_type` is a real type, not per-call-site generic sugar, so it is not
 // positionally restricted to parameter/return position.
-dyn_type = { "dyn" ~ named_type }
+// RFC-0232 rule 9: a callable object may add `+ Copy`; the checker rejects any other `+`.
+dyn_type = { "dyn" ~ named_type ~ ("+" ~ named_type)* }
 
 unit_type  = { "()" }
 grouped_type = { "(" ~ type_expr ~ ")" }
@@ -472,22 +486,29 @@ record_type_field = { label ~ ":" ~ type_expr }
 // regular type expression. Function parameters retain a dedicated top-level
 // checking path for row bounds; nested and reusable occurrences use ordinary
 // row-extension inference.
-open_record_type = { ".{" ~ record_type_field ~ ("," ~ record_type_field)* ~ "," ~ row_tail ~ ","? ~ "}"
-                    | ".{" ~ row_tail ~ "," ~ record_type_field ~ ("," ~ record_type_field)* ~ ","? ~ "}"
-                    | ".{" ~ row_tail ~ ","? ~ "}" }
+open_record_type = { ".{" ~ record_type_field ~ ("," ~ record_type_field)* ~ "," ~ any_row_tail ~ ","? ~ "}"
+                    | ".{" ~ any_row_tail ~ "," ~ record_type_field ~ ("," ~ record_type_field)* ~ ","? ~ "}"
+                    | ".{" ~ any_row_tail ~ ","? ~ "}" }
 row_tail          = { ".." ~ ident? }
-record_projection_type = { type_path ~ ".{" ~ (label ~ ("," ~ label)* ~ ","?)? ~ "}" }
+// RFC-0208: a row binder's bare name as a tail (`.{ .x: f64, R }`). A field always starts with a
+// dotted label, so a bare identifier in these positions can only be a row. Not accepted as a
+// generic argument: `Packet<R>` parses as an ordinary type argument and is lowered after parsing,
+// when the declaration's row binders are known.
+bare_row_tail     = { ident }
+any_row_tail      = _{ row_tail | bare_row_tail }
+// RFC-0253: the base may be instantiated, `Box<String>.{ .value }`.
+projection_args = _{ "<" ~ type_args ~ ">" }
+record_projection_type = { type_path ~ projection_args? ~ ".{" ~ (label ~ ("," ~ label)* ~ ","?)? ~ "}" }
 // RFC-0121 installment 2: a struct's own residual-projection tail
 // (`Handle.{ fd, ..R }` / `Handle.{ .. }`) -- same `fun_decl_param`-only
 // restriction as `open_record_type` above, and the same reason.
-open_record_projection_type = { type_path ~ ".{" ~ label ~ ("," ~ label)* ~ "," ~ row_tail ~ ","? ~ "}"
-                              | type_path ~ ".{" ~ row_tail ~ ","? ~ "}" }
-// RFC-0154: pipe-delimited parameter list. `->` and the return type stay mandatory in a
-// written function type (unlike the closure literal above). `fun_type` is `type_expr`'s
-// first alternative and now unambiguous — nothing else in `type_expr` starts with `|`
-// (or a `once`/`mut` qualifier then `|`).
-fun_type   = { fun_type_qualifier* ~ "|" ~ type_list? ~ "|" ~ "->" ~ type_expr }
-// RFC-0219: `copy |T| -> U` is a copyable function type; the qualifiers may come in any order.
+open_record_projection_type = { type_path ~ projection_args? ~ ".{" ~ label ~ ("," ~ label)* ~ "," ~ any_row_tail ~ ","? ~ "}"
+                              | type_path ~ projection_args? ~ ".{" ~ any_row_tail ~ ","? ~ "}" }
+// RFC-0240: function types use a colon. Closures and declarations retain their arrow.
+fun_type = { fun_type_qualifier* ~ "fun" ~ "(" ~ type_list? ~ ")" ~ ":" ~ type_expr }
+// Recognize retired spellings only to point callers to the replacement.
+retired_fun_type = { fun_type_qualifier* ~ ("|" ~ type_list? ~ "|" | "fun" ~ "(" ~ type_list? ~ ")") ~ "->" ~ type_expr }
+// RFC-0219: qualifiers may come in any order.
 fun_type_qualifier = { once_kw | mut_kw | copy_kw }
 reference_type = { "&" ~ type_expr }
 mut_reference_type = { "&" ~ mut_kw ~ type_expr }
@@ -512,9 +533,9 @@ row_arg    = { row_literal | row_tail }
 // record type; the body is the same field-and-tail shape, so the two arms below mirror `open_record_type`
 // and `record_type` with the dedicated opener.
 row_literal = { row_literal_open | row_literal_closed }
-row_literal_open = { "..{" ~ record_type_field ~ ("," ~ record_type_field)* ~ "," ~ row_tail ~ ","? ~ "}"
-                   | "..{" ~ row_tail ~ "," ~ record_type_field ~ ("," ~ record_type_field)* ~ ","? ~ "}"
-                   | "..{" ~ row_tail ~ ","? ~ "}" }
+row_literal_open = { "..{" ~ record_type_field ~ ("," ~ record_type_field)* ~ "," ~ any_row_tail ~ ","? ~ "}"
+                   | "..{" ~ any_row_tail ~ "," ~ record_type_field ~ ("," ~ record_type_field)* ~ ","? ~ "}"
+                   | "..{" ~ any_row_tail ~ ","? ~ "}" }
 row_literal_closed = { "..{" ~ (record_type_field ~ ("," ~ record_type_field)* ~ ","?)? ~ "}" }
 type_args  = { (row_arg | type_expr) ~ ("," ~ (row_arg | type_expr))* }
 type_list  = { type_expr ~ ("," ~ type_expr)* }

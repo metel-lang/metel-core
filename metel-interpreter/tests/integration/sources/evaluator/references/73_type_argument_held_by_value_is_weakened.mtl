@@ -1,0 +1,52 @@
+// metel-core#2337: a type that holds its argument by value may still be read with `&T` for `&var T`.
+struct Box<T> { value: T }
+
+struct Outer<T> { inner: Box<T>, all: [T] }
+
+struct Maker<T> { make: fun(): T }
+
+struct Marker<T> { n: i64 }
+
+struct Holder<T> { f: fun(T): () }
+
+fun read(b: Box<&i64>) -> i64 { *b.value }
+
+fun read_borrowed(b: &Box<&i64>) -> i64 { *b.value }
+
+fun read_outer(o: Outer<&i64>) -> i64 { *o.inner.value + *o.all[0] }
+
+fun read_maker(m: Maker<&i64>) {}
+
+fun read_marker(m: Marker<&i64>) -> i64 { m.n }
+
+fun read_list(l: List<&i64>) -> i64 { l.len() }
+
+fun write(x: &var i64) { *x = 5; }
+
+fun use_it<T>(h: Holder<T>, x: T) { (h.f)(x) }
+
+fun main() {
+    var n := 1;
+    var m := 2;
+
+    let a: Box<&var i64> := Box(value = &var n);
+    assert(read_borrowed(&a) == 1);
+    assert(read(a) == 1);
+
+    let o: Outer<&var i64> := Outer(inner = Box(value = &var n), all = [&var m]);
+    assert(read_outer(o) == 3);
+
+    let maker: Maker<&var i64> := Maker(make = || -> &var i64 { panic("unused") });
+    read_maker(maker);
+
+    let marker: Marker<&var i64> := Marker(n = 4);
+    assert(read_marker(marker) == 4);
+
+    var list: List<&var i64> := List::new();
+    list.push(&var n);
+    assert(read_list(list) == 1);
+
+    // Used at the kind it was built with, a type that takes its argument as a parameter works as before.
+    use_it(Holder(f = write), &var n);
+    assert(n == 5);
+}

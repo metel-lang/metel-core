@@ -7,6 +7,6 @@ fun main() {
     let p: &Colour := &Colour::Red;
     match (p) {
         Colour::Red => (),
-        Colour::Green => assert(false, "expected Red"),
+        Colour::Green => assert_msg(false, "expected Red"),
     };
 }

@@ -1,0 +1,14 @@
+// metel-core#2294 (legality-10): a `once` call consumes the function, so a reference is not enough.
+fun make() -> once fun(i32): String {
+    let s := "x".to_string();
+    [s] once |n: i32| -> String { s }
+}
+fun twice(a: &once fun(i32): String) {
+    a(1i32);
+    a(1i32);
+}
+
+fun main() {
+    let a := make();
+    twice(&a);
+}

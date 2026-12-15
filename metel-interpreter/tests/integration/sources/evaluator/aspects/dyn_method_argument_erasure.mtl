@@ -1,0 +1,6 @@
+aspect Other { fun get(&self) -> i64; }
+aspect UsesOther { fun use_other(&self, x: dyn Other) -> i64; }
+struct C {}
+extend C: Other { fun get(&self) -> i64 { 7 } }
+extend C: UsesOther { fun use_other(&self, x: dyn Other) -> i64 { x.get() } }
+fun main() { let d: dyn UsesOther := C(); assert(d.use_other(C()) == 7); }

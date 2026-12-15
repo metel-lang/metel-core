@@ -28,6 +28,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::inference::primitive_type_from_name;
 use super::object_safety::check_object_safe;
+use super::object_safety::mentions_self;
 use crate::data::ast::{
     AspectDecl, AspectMethod, AssignTarget, Block, Bound, BoundHead, Decl, Expr, ForInit, FunDecl,
     GenericParam, ImplBlock, Param, Program, Span, Stmt, TypeExpr, Visibility, WhereClause,
@@ -245,6 +246,7 @@ impl Cx<'_> {
             &generics,
             local_types,
         )?;
+        self.opaque_tails(fun, public_api && fun.visibility == Visibility::Public)?;
         // RFC-0121 item 2 / #1381: an anonymous row argument (`Builder<..>`) is
         // allowed throughout a function's reusable type positions. Inference gives
         // each occurrence a fresh row variable; the marker is carried through the
@@ -476,7 +478,26 @@ impl Cx<'_> {
         local_types: &[HashSet<String>],
     ) -> Result<(), MetelError> {
         match te {
-            TypeExpr::RecordProjection { path, fields, span } => {
+            TypeExpr::RecordProjection {
+                path,
+                args,
+                fields,
+                span,
+            } => {
+                self.residual_base(path, args, generics, span)?;
+                // RFC-0253: an instantiated base is checked as the named type it spells.
+                if !args.is_empty() {
+                    self.ty_at(
+                        &TypeExpr::Named(path.join("::"), args.clone(), span.clone().into()),
+                        span,
+                        field_of,
+                        generics,
+                        self_allowed,
+                        self_target,
+                        impl_aspect_allowed,
+                        local_types,
+                    )?;
+                }
                 self.projection(path, fields, span, field_of, self_target)
             }
             TypeExpr::Named(name, args, _) => {
@@ -521,10 +542,20 @@ impl Cx<'_> {
                         return Err(MetelError::type_error(
                             TypeErrorCode::T0012,
                             if wants_row {
+                                // row-binders legality-5: a type where a row is expected is
+                                // an error suggesting the row of that type, `..T`.
+                                let suggestion = match a {
+                                    TypeExpr::Named(written, written_args, _)
+                                        if written_args.is_empty() =>
+                                    {
+                                        format!("; to use the public fields of `{written}`, write `..{written}`")
+                                    }
+                                    _ => String::new(),
+                                };
                                 format!(
                                     "{param} of `{name}` is `row`-kinded; its argument must be \
                                      a record type, a row variable (`..R`) or a literal row \
-                                     (`..{{ x: T, .. }}`)"
+                                     (`..{{ x: T, .. }}`){suggestion}"
                                 )
                             } else {
                                 format!(
@@ -672,7 +703,7 @@ impl Cx<'_> {
             // a real, visible aspect; object safety is then checked independently,
             // since a `dyn` bound additionally requires RFC-0008 §3's three rules,
             // which an `impl Aspect`/generic bound never needed.
-            TypeExpr::DynAspect { bound, .. } => {
+            TypeExpr::DynAspect { bound, markers, .. } => {
                 self.aspect_type(
                     bound,
                     span,
@@ -681,27 +712,51 @@ impl Cx<'_> {
                     self_target,
                     local_types,
                 )?;
-                let TypeExpr::Named(aspect_name, _, _) = bound.as_ref() else {
+                let TypeExpr::Named(aspect_name, aspect_args, _) = bound.as_ref() else {
                     unreachable!("dyn_type grammar only ever produces a named_type bound")
                 };
-                let methods = self
-                    .registry
-                    .aspect_method_defs_in(self.current_module, aspect_name)
-                    .map_or(&[][..], Vec::as_slice);
-                let assoc_type_names: HashSet<&str> = self
-                    .registry
-                    .aspect_assoc_type_decls_in(self.current_module, aspect_name)
-                    .map(|decls| decls.iter().map(|d| d.name.as_str()).collect())
-                    .unwrap_or_default();
-                if let Err(violation) = check_object_safe(methods, &assoc_type_names) {
+                let aspect_id = self.registry.resolve_type_id(self.current_module, aspect_name);
+                if aspect_id.is_some_and(crate::identity::symbols::is_callable_aspect) {
+                    return self.callable_object_type(aspect_name, aspect_args, markers, span);
+                }
+                if !markers.is_empty() {
                     return Err(MetelError::type_error(
                         TypeErrorCode::T0025,
                         format!(
-                            "aspect {aspect_name} is not object-safe\n       reason: {aspect_name}::{} {}\n       use impl {aspect_name} (static dispatch) instead",
-                            violation.method_name, violation.reason
+                            "`dyn {aspect_name}` cannot add an aspect with `+`: only a callable object may add `+ Copy`"
                         ),
                         span,
                     ));
+                }
+                let name = self.registry.canonicalize_type_name(self.current_module, aspect_name);
+                for (name, _, entry) in self.registry.erased_aspect_interface(
+                    self.current_module, name.as_deref().unwrap_or(aspect_name), aspect_id,
+                ) {
+                    let assoc_type_names = entry.assoc_type_decls.iter()
+                        .map(|decl| decl.name.as_str()).collect();
+                    if entry
+                        .super_arguments
+                        .iter()
+                        .any(|(_, written)| written.iter().any(mentions_self))
+                    {
+                        return Err(MetelError::type_error(
+                            TypeErrorCode::T0025,
+                            format!(
+                                "aspect {aspect_name} is not object-safe\n       reason: {name} requires an aspect at an argument that mentions Self"
+                            ),
+                            span,
+                        ));
+                    }
+                    if let Err(violation) = check_object_safe(&entry.method_defs, &assoc_type_names) {
+                        return Err(MetelError::type_error(
+                            TypeErrorCode::T0025,
+                            format!(
+                                "aspect {aspect_name} is not object-safe\n       reason: {name}::{} {}\n       use impl {aspect_name} (static dispatch) instead",
+                                violation.method_name, violation.reason
+                            ),
+                            span,
+                        ));
+                    }
                 }
                 Ok(())
             }
@@ -712,13 +767,183 @@ impl Cx<'_> {
             // `infer_fun_decl`, which has that generic-param context and
             // this pass does not.
             TypeExpr::OpenRecordProjection {
-                path, fields, span, ..
-            } => self.projection(path, fields, span, field_of, self_target),
+                path,
+                args,
+                fields,
+                span,
+                ..
+            } => {
+                self.residual_base(path, args, generics, span)?;
+                if !args.is_empty() {
+                    self.ty_at(
+                        &TypeExpr::Named(path.join("::"), args.clone(), span.clone().into()),
+                        span,
+                        field_of,
+                        generics,
+                        self_allowed,
+                        self_target,
+                        impl_aspect_allowed,
+                        local_types,
+                    )?;
+                }
+                self.projection(path, fields, span, field_of, self_target)
+            }
             // RFC-0121 item 2: `Session<..R>` -- a row variable as a generic
             // argument. It must name a declared `row`-kinded generic; once
             // bound, a row argument is an ordinary closed record type.
-            TypeExpr::RowArg(tail) => Self::row_var_use(tail, generics, span),
+            TypeExpr::RowArg(tail) => {
+                // RFC-0254 (row-extraction legality-1): `..Point` names a type, not a row
+                // parameter, and is the row of that type's public fields.
+                if let Some(name) = tail.var.as_deref()
+                    && !generics.contains(name)
+                    && self.is_type_name(name, generics, self_allowed, local_types)
+                {
+                    return Ok(());
+                }
+                Self::row_var_use(tail, generics, span)
+            }
         }
+    }
+
+    /// RFC-0253 (open-rows legality-8, visibility legality-8): an open tail anchored on a named
+    /// type (`Handle.{ .name, R }`) binds every remaining field, private ones included. Where a
+    /// remaining field is not visible to this module, `R` is opaque, and in a `pub` signature it is
+    /// opaque whenever a remaining field is private: it is only inferred, and passed on only in
+    /// another residual anchored on the same type, never as `.{ R }`, as a row argument, or in a
+    /// `where` clause.
+    fn opaque_tails(&self, fun: &FunDecl, public: bool) -> Result<(), MetelError> {
+        let mut anchored: Vec<(String, String, bool)> = vec![];
+        for p in &fun.params {
+            if let Some(t) = &p.type_ann {
+                self.collect_anchored_tails(t, public, &mut anchored);
+            }
+        }
+        for (var, base, api_only) in &anchored {
+            let err = |span: &Span| {
+                let reason = if *api_only {
+                    format!("in the public function `{}`", fun.name)
+                } else {
+                    "outside its module".to_string()
+                };
+                MetelError::type_error(
+                    TypeErrorCode::T0009,
+                    format!(
+                        "`{var}` is an opaque tail of `{base}`: it binds fields of `{base}` that are \
+                         private {reason}, so it can only be passed on in another `{base}.{{ … }}` \
+                         residual, never as `.{{ {var} }}`, a row argument or in a `where` clause"
+                    ),
+                    span,
+                )
+            };
+            let mut types: Vec<(&TypeExpr, &Span)> = fun
+                .params
+                .iter()
+                .filter_map(|p| p.type_ann.as_ref().map(|t| (t, &p.span)))
+                .collect();
+            if let Some(ret) = &fun.return_type {
+                types.push((ret, &fun.span));
+            }
+            for (t, span) in types {
+                if mentions_tail_outside(t, var, base) {
+                    return Err(err(span));
+                }
+            }
+            if let Some(wc) = &fun.where_clause {
+                let in_where = wc.constraints.iter().any(|c| c.name == *var)
+                    || wc.field_wise.iter().any(|c| c.var == *var)
+                    || wc.row_equations.iter().any(|eq| {
+                        eq.var == *var
+                            || eq.tail.var.as_deref() == Some(var.as_str())
+                            || eq
+                                .fields
+                                .iter()
+                                .any(|(_, ty)| mentions_tail_outside(ty, var, base))
+                    });
+                if in_where {
+                    return Err(err(&fun.span));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The opaque anchored tails `(binder, base, opaque only for the API)` written in `te`.
+    fn collect_anchored_tails(
+        &self,
+        te: &TypeExpr,
+        public: bool,
+        out: &mut Vec<(String, String, bool)>,
+    ) {
+        match te {
+            TypeExpr::OpenRecordProjection {
+                path, fields, tail, ..
+            } => {
+                let Some(var) = tail.var.clone() else {
+                    return;
+                };
+                let name = path.join("::");
+                let Some((id, _, declared)) = self
+                    .registry
+                    .projection_struct_fields(self.current_module, &name)
+                else {
+                    return;
+                };
+                let home = self.registry.struct_declaring_module_by_id(id);
+                let foreign = home.is_some_and(|m| m.as_slice() != self.current_module);
+                let private_remainder = declared
+                    .iter()
+                    .any(|f| f.visibility != Visibility::Public && !fields.contains(&f.name));
+                if private_remainder && (foreign || public) {
+                    out.push((var, name, !foreign));
+                }
+            }
+            TypeExpr::Reference(inner) | TypeExpr::MutReference(inner) => {
+                self.collect_anchored_tails(inner, public, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// RFC-0253 (narrowing legality-6): a residual's base is a nominal type with all its type
+    /// arguments, or `Self`. A type parameter is not a base, and a generic base's arguments are
+    /// never inferred.
+    fn residual_base(
+        &self,
+        path: &[String],
+        args: &[TypeExpr],
+        generics: &HashSet<String>,
+        span: &Span,
+    ) -> Result<(), MetelError> {
+        let name = path.join("::");
+        if path.len() == 1 && path[0] == "Self" {
+            return Ok(());
+        }
+        if path.len() == 1 && generics.contains(&name) {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0001,
+                format!(
+                    "the type parameter `{name}` is not a residual base: a residual names a \
+                     nominal type, `Box<T>.{{ .value }}`"
+                ),
+                span,
+            ));
+        }
+        let expected = self
+            .registry
+            .struct_generic_names_for(self.current_module, &name)
+            .map_or(0, Vec::len);
+        if expected != args.len() {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0004,
+                format!(
+                    "`{name}` takes {expected} type argument(s) but its residual base gives {}; \
+                     a residual base is written with all its arguments (`{name}<…>.{{ … }}`)",
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        Ok(())
     }
 
     fn impl_block(
@@ -795,6 +1020,11 @@ impl Cx<'_> {
     ) -> Result<(), MetelError> {
         let mut generics = inherited_generics.clone();
         generics.extend(aspect.generics.iter().cloned());
+        for entry in &aspect.supers {
+            for argument in &entry.args {
+                self.ty(argument, &entry.span, &generics, true, None, local_types)?;
+            }
+        }
         for assoc in &aspect.assoc_types {
             for bound in &assoc.bounds {
                 self.bound(bound, &assoc.span, &generics, true, None, local_types)?;
@@ -957,6 +1187,64 @@ impl Cx<'_> {
         Ok(())
     }
 
+    /// RFC-0232 rules 1, 7 and 9: a callable object is object-safe although `call_once` takes `self` by
+    /// value, and may add `+ Copy` and nothing else. Its argument row is written out, `.{ .0: P₀, … }`,
+    /// since it is the written function type of that row.
+    fn callable_object_type(
+        &self,
+        aspect: &str,
+        args: &[TypeExpr],
+        markers: &[TypeExpr],
+        span: &Span,
+    ) -> Result<(), MetelError> {
+        if let Some(marker) = markers.iter().find(|marker| {
+            !matches!(marker, TypeExpr::Named(name, marker_args, _)
+                if marker_args.is_empty() && self.registry.is_copy_aspect(self.current_module, name))
+        }) {
+            let marker = match marker {
+                TypeExpr::Named(name, ..) => name.as_str(),
+                _ => "this type",
+            };
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0025,
+                format!(
+                    "`dyn {aspect}` cannot add `{marker}`: a callable object may add `+ Copy` and no other aspect"
+                ),
+                span,
+            ));
+        }
+        let positional = |fields: &[(String, TypeExpr)]| {
+            let mut positions: Vec<usize> = fields
+                .iter()
+                .filter_map(|(label, _)| label.parse().ok())
+                .collect();
+            positions.sort_unstable();
+            positions.len() == fields.len() && positions.iter().copied().eq(0..fields.len())
+        };
+        // A row parameter (`dyn CallMut<Args, Ret>`, rule 3) is the function type of whatever row it is
+        // instantiated with; a written row names positions.
+        match args.first() {
+            Some(TypeExpr::Record(fields)) if !positional(fields) => Err(MetelError::type_error(
+                TypeErrorCode::T0025,
+                format!(
+                    "`dyn {aspect}` takes its arguments by position: write its row as `.{{ .0: T, .1: U }}`"
+                ),
+                span,
+            )),
+            Some(TypeExpr::Record(_)) => Ok(()),
+            // Over a row parameter the object stays an aspect object, which is never `Copy` (RFC-0008).
+            _ if !markers.is_empty() => Err(MetelError::type_error(
+                TypeErrorCode::T0025,
+                format!(
+                    "`dyn {aspect}` over a row parameter cannot add `+ Copy`: write its row out, as in \
+                     `dyn {aspect}<.{{ .0: T }}, R> + Copy`"
+                ),
+                span,
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn aspect_type(
         &self,
         aspect: &TypeExpr,
@@ -993,6 +1281,7 @@ impl Cx<'_> {
     ) -> Result<(), MetelError> {
         match expr {
             Expr::Literal(_, _)
+            | Expr::UseDefaults(_)
             | Expr::Ident(_, _)
             | Expr::Path(..)
             | Expr::ResolvedPath { .. }
@@ -1022,6 +1311,7 @@ impl Cx<'_> {
             Expr::RepeatArray(value, _, _)
             | Expr::UnaryOp(_, value, _)
             | Expr::NamedArg { value, .. }
+            | Expr::ParamAbsent { operand: value, .. }
             | Expr::FieldAccess { object: value, .. }
             | Expr::PropagateError { expr: value, .. } => {
                 self.expr(value, generics, self_allowed, self_target, local_types)
@@ -1044,6 +1334,7 @@ impl Cx<'_> {
                 type_args,
                 args,
                 span,
+                ..
             } => {
                 self.expr(callee, generics, self_allowed, self_target, local_types)?;
                 for ty in type_args {
@@ -1186,16 +1477,15 @@ impl Cx<'_> {
 
     fn with_generics(inherited: &HashSet<String>, params: &[GenericParam]) -> HashSet<String> {
         let mut result = inherited.clone();
-        result.extend(params.iter().map(|param| param.name.clone()));
-        // RFC-0121: a `row` parameter also gets a `..R` marker entry, so
-        // `row_var_use` can kind-check a spliced row variable without
-        // threading generic kinds through every walker.
-        result.extend(
-            params
-                .iter()
-                .filter(|param| param.is_row)
-                .map(|param| format!("..{}", param.name)),
-        );
+        for param in params {
+            result.insert(param.name.clone());
+            let row = format!("..{}", param.name);
+            if param.is_row {
+                result.insert(row);
+            } else {
+                result.remove(&row);
+            }
+        }
         result
     }
 
@@ -1226,7 +1516,7 @@ impl Cx<'_> {
                 TypeErrorCode::T0003,
                 format!(
                     "undefined row variable `{name}` -- declare it as a generic \
-                     parameter (`<record {name}>`)"
+                     row parameter (`<..{name}>`)"
                 ),
                 span,
             ));
@@ -1235,7 +1525,7 @@ impl Cx<'_> {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0012,
                 format!(
-                    "`{name}` is not a row parameter; declare it `<record {name}>`, \
+                    "`{name}` is not a row parameter; declare it `<..{name}>`, \
                      not `<{name}>`"
                 ),
                 &tail.span,
@@ -1429,10 +1719,9 @@ impl Cx<'_> {
                 Some(VisibleTypeKind::Enum) => format!(
                     "`{target}` is an enum; only structs have a row to project (an enum is a sum, not a product)"
                 ),
-                // A struct (or RFC-0120 record -- projection works identically) the
-                // registry knows but cannot project here: either declared later than
+                // A struct the registry knows but cannot project here: either declared later than
                 // this use, or not visible from this module.
-                Some(VisibleTypeKind::Struct | VisibleTypeKind::Record) => format!(
+                Some(VisibleTypeKind::Struct) => format!(
                     "`{target}` is not available at this point — a projection cannot refer to a struct declared later in the same module"
                 ),
                 None => format!("unknown type `{target}`"),
@@ -1475,5 +1764,53 @@ impl Cx<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether `te` mentions the row binder `var` anywhere other than as the tail of a residual
+/// anchored on `base`.
+fn mentions_tail_outside(te: &TypeExpr, var: &str, base: &str) -> bool {
+    let named = |tail: &crate::data::ast::RowTail| tail.var.as_deref() == Some(var);
+    match te {
+        TypeExpr::OpenRecordProjection {
+            path, tail, args, ..
+        } => {
+            (named(tail) && path.join("::") != base)
+                || args.iter().any(|a| mentions_tail_outside(a, var, base))
+        }
+        TypeExpr::RecordProjection { args, .. } => {
+            args.iter().any(|a| mentions_tail_outside(a, var, base))
+        }
+        TypeExpr::OpenRecord(fields, tail) => {
+            named(tail)
+                || fields
+                    .iter()
+                    .any(|(_, ty)| mentions_tail_outside(ty, var, base))
+        }
+        TypeExpr::RowArg(tail) => named(tail),
+        TypeExpr::Named(name, args, _) => {
+            name == var || args.iter().any(|a| mentions_tail_outside(a, var, base))
+        }
+        TypeExpr::Record(fields) => fields
+            .iter()
+            .any(|(_, ty)| mentions_tail_outside(ty, var, base)),
+        TypeExpr::RowArgLiteral(inner)
+        | TypeExpr::Array(inner)
+        | TypeExpr::SizedArray(inner, _)
+        | TypeExpr::Reference(inner)
+        | TypeExpr::MutReference(inner)
+        | TypeExpr::ImplAspect { bound: inner, .. }
+        | TypeExpr::DynAspect { bound: inner, .. }
+        | TypeExpr::Projection { base: inner, .. } => mentions_tail_outside(inner, var, base),
+        TypeExpr::Fun {
+            params,
+            return_type,
+            ..
+        } => {
+            params.iter().any(|p| mentions_tail_outside(p, var, base))
+                || return_type
+                    .as_ref()
+                    .is_some_and(|r| mentions_tail_outside(r, var, base))
+        }
     }
 }

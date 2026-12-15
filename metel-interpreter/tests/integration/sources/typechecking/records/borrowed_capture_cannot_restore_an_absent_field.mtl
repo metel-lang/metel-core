@@ -1,0 +1,7 @@
+fun main() {
+    var q := .{ .a = "x".to_string(), .b = "y".to_string() };
+    let a := q.a;
+    let f := [&var q] var || {
+        q.a = "restored".to_string();
+    };
+}

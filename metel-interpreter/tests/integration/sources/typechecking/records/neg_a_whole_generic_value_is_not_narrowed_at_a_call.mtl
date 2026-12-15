@@ -1,0 +1,10 @@
+// RFC-0253 (narrowing legality-7): a call never narrows an argument implicitly; a whole
+// `Box<String>` is not a `Box<String>.{ .value }`.
+struct Box<T> { pub value: T, pub label: String }
+
+fun show(v: &Box<String>.{ .value }) -> i64 { 1 }
+
+fun main() {
+    let b := Box(value = "a".to_string(), label = "l".to_string());
+    show(&b);
+}

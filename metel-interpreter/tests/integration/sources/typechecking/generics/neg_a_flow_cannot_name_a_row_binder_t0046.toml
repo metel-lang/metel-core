@@ -1,0 +1,10 @@
+[options]
+error = ["T0046"]
+spec = ["spec.declarations.aspects.declaration-clauses.legality-11", "spec.types.generics.row-binders.legality-1"]
+
+[expect]
+status = "typecheck_error"
+code = "T0046"
+contains = "a flow lists type parameters only"
+line = 2
+col = 34

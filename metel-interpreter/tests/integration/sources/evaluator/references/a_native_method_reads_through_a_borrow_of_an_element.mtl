@@ -1,0 +1,25 @@
+// metel-core#2448: a native method called through a borrow of an indexed or field place reads the
+// element, as a user method does: a borrow of a local array's element, of a struct field's element,
+// one a function returned, and a mutating native through `&var` of a `List` element.
+struct Box2 { items: [String] }
+fun first(b: &Box2) -> &String { &b.items[0] }
+struct Bag { lists: [List<i64>] }
+
+fun main() {
+    let xs := ["abc"];
+    let e := &xs[0];
+    assert(e.len() == 3);
+    let b := Box2(items = ["a", "bc"]);
+    let q := &b.items[1];
+    assert(q.len() == 2);
+    assert(q.to_upper() == "BC");
+    let f := first(&b);
+    assert(f.len() == 1);
+    assert(first(&b).len() == 1);
+    var bag := Bag(lists = [List::new(), List::new()]);
+    let m := &var bag.lists[1];
+    m.push(4);
+    m.push(5);
+    assert(bag.lists[1].len() == 2);
+    assert(bag.lists[0].len() == 0);
+}

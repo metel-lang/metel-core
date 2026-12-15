@@ -3,16 +3,16 @@
 // `let v := p` is a use-after-move. Construction used to stamp `b`'s record with `a`'s identity, so
 // the checker judged it by `a`'s field types and accepted the move.
 fun a() -> i64 {
-    record P { x: i64 }
-    let p := P { x = 1 };
+    struct P { pub x: i64 }
+    let p := P(x = 1);
     let u := p;
     let v := p;
     u.x + v.x
 }
 
 fun b() -> i64 {
-    record P { x: String }
-    let p := P { x = "s" };
+    struct P { pub x: String }
+    let p := P(x = "s");
     let u := p;
     let v := p;
     0

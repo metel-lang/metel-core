@@ -1,0 +1,6 @@
+// metel-core#2308: an implementation whose aspect argument names its own parameter satisfies a bound at the instantiated type.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct W<T> { v: T }
+extend<T> W<T>: Op<T> { fun op(&self, args: T) -> i64 { 1 } }
+fun f<F: Op<i64>>(x: &F) -> i64 { x.op(2) }
+fun main() { assert(f(&W(v = 3)) == 1); }

@@ -1,0 +1,12 @@
+// A module function called from a generic body keeps a retained call contract, so the body is
+// analysed and the run executes under `--move-check` (#1433).
+fun render_int(value: i64) -> String { "int" }
+fun render_text(value: String) -> String { "text" }
+
+fun label_int<T>(unused: T) -> String { render_int(7) }
+fun label_text<T>(unused: T) -> String { render_text("seven") }
+
+fun main() {
+    assert(label_int(true) == "int");
+    assert(label_text(1.5) == "text");
+}

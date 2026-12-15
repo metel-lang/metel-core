@@ -1,0 +1,10 @@
+// RFC-0228 section 2: `U` in `X: Conv<U>` is fixed by inference or an explicit type argument, not by
+// picking among `L`'s impls; nothing in this call fixes it, and `L` implements `Conv` at two.
+aspect Conv<T> { fun conv(&self) -> T; }
+struct L { n: i64 }
+extend L: Conv<i64> { fun conv(&self) -> i64 { self.n } }
+extend L: Conv<String> { fun conv(&self) -> String { "s" } }
+fun use_it<X: Conv<U>, U>(x: &X) -> i64 { let u := x.conv(); 0 }
+fun main() {
+    use_it(&L(n = 1));
+}

@@ -1,0 +1,1 @@
+pub aspect Conv<T> { fun conv(&self) -> T; }

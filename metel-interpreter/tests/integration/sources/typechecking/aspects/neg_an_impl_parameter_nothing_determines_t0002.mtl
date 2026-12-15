@@ -1,0 +1,5 @@
+aspect Step { type Out; fun s(&self) -> Out; }
+struct W<F> { f: F }
+// `C` is named by neither the target nor a bound on `F`: no use of the block can say what it is.
+extend<C, F> W<F> where F: Step { fun k(&self) -> i64 { 1 } }
+fun main() { }

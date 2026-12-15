@@ -1,0 +1,9 @@
+// metel-core#2449: the loop variable over `I: Iterable<i64>` is an `i64`, not any type the body asks for.
+fun first_text<I: Iterable<i64>>(source: I) -> String {
+    for (x in source) {
+        let s: String := x;
+        return s;
+    }
+    ""
+}
+fun main() {}

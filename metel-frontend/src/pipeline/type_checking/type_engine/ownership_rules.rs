@@ -164,10 +164,7 @@ impl TypeDefinitionRegistry {
         }
         let target = identity.get()?;
         let aspect_id = self.resolve_type_id(&["std".to_string(), "core".to_string()], aspect)?;
-        if self.uncertain_ownership_impls.contains(&(None, aspect_id))
-            || (self.record_structs.contains(&target)
-                && self.uncertain_record_ownership_impls.contains(&aspect_id))
-        {
+        if self.uncertain_ownership_impls.contains(&(None, aspect_id)) {
             return None;
         }
         let rules = self.ownership_rules.get(&(target, aspect_id))?;
@@ -252,9 +249,10 @@ fn ordinary_where_clause(implementation: &ImplBlock) -> bool {
 /// - a nested application reduces through its own stored rule, a concrete type is asked directly;
 /// - a tuple and a record are `Copy` when every component is; a sized array when its element is;
 /// - a shared reference and the borrowed `T[]` view are always `Copy`, `&var T` never;
-/// - a function type is `Copy` when it says so.
+/// - a function type is `Copy` when it says so;
+/// - an aspect object is never `Copy` (RFC-0008).
 ///
-/// `None` is *undecided*: an open row, a residual, a `dyn` value, or a component that is. A component that is
+/// `None` is *undecided*: an open row, a residual, or a component that is. A component that is
 /// definitely not `Copy` decides the whole conjunction.
 fn flow_condition(
     registry: &TypeDefinitionRegistry,
@@ -290,7 +288,8 @@ fn flow_condition(
         AbstractType::Record(fields) => all(&mut fields.iter().map(|(_, ty)| ty)),
         AbstractType::SizedArray(item, _) => flow_condition(registry, item, identity, facts),
         AbstractType::Reference(_) | AbstractType::Array(_) => Some(true),
-        AbstractType::MutReference(_) => Some(false),
+        // `&var T` is never `Copy`, and neither is an aspect object (RFC-0008, metel-core#2370).
+        AbstractType::MutReference(_) | AbstractType::Dyn { .. } => Some(false),
         AbstractType::Function { usage, .. } => Some(*usage == UseMultiplicity::Copy),
         // A closure is `Copy` when every capture it owns is (RFC-0134), as the move check decides it.
         AbstractType::Closure { owned_captures, .. } => all(&mut owned_captures.iter()),

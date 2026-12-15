@@ -1,0 +1,6 @@
+// metel-core#2309: a conditional implementation supplies the argument it writes and no other.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct W<T> { v: T }
+extend<T: Copy> W<T>: Op<i64> { fun op(&self, args: i64) -> i64 { args + 1 } }
+fun f<F: Op<String>>(x: &F) -> i64 { x.op("a") }
+fun main() { f(&W(v = 1)); }

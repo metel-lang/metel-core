@@ -21,13 +21,14 @@ extend Box1: Container {
     }
 }
 
-fun unwrap<T: Container>(c: &T) -> i64 {
+// The bound fixes `T::Item` to `i64`, so the body may return it as one (metel-core#2375).
+fun unwrap<T: Container<Item = i64>>(c: &T) -> i64 {
     let x: T::Item := c.get();
     return x;
 }
 
 fun main() {
-    let b := Box1 { v = 7 };
+    let b := Box1(v = 7);
     assert(b.get() == 7);
     assert(unwrap(&b) == 7);
 }

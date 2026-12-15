@@ -1,0 +1,9 @@
+// metel-core#2136: a callable bound is satisfied only at its signature.
+struct Offset { amount: i64 }
+extend Offset: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { args.0 + self.amount } }
+extend Offset: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.call(args) } }
+extend Offset: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { self.call(args) } }
+fun consume<..A, R, F: CallOnce<A, R>>(f: F, a: .{ A }) -> R { f.call_once(a) }
+fun mutate<..A, R, F: CallMut<A, R>>(f: &var F, a: .{ A }) -> R { f.call_mut(a) }
+fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }
+fun main() { let r: i64 := shared(&Offset(amount = 1), .{ .0 = "a" }); }

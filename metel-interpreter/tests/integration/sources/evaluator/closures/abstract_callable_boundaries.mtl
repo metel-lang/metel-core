@@ -1,9 +1,9 @@
 // Written callable boundaries preserve capture effects without recovering Copy.
-fun returned<T>(value: T) -> once || -> T {
+fun returned<T>(value: T) -> once fun(): T {
     [value] once || { value }
 }
 
-fun invoke(callback: once || -> i64) -> i64 { callback() }
+fun invoke(callback: once fun(): i64) -> i64 { callback() }
 
 fun argument<T>(value: T) -> i64 {
     let callback := [value] once || { 7 };
@@ -11,7 +11,7 @@ fun argument<T>(value: T) -> i64 {
 }
 
 fun annotated<T>(value: T) -> T {
-    let callback: once || -> T := [value] once || { value };
+    let callback: once fun(): T := [value] once || { value };
     callback()
 }
 

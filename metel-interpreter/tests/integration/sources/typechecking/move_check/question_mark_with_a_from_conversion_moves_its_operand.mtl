@@ -1,0 +1,10 @@
+// metel-core#1770: `?` with a `From`-converted error moves its operand in a generic body; a later use is T0019.
+struct E1 { n: i64 }
+struct E2 { n: i64 }
+extend E2: From<E1> { fun from(value: E1) -> E2 { return E2(n = value.n); } }
+fun conv<T>(a: Result<T, E1>) -> Result<T, E2> {
+    let x := a?;
+    let again := a;
+    return Result::Ok(value = x);
+}
+fun main() {}

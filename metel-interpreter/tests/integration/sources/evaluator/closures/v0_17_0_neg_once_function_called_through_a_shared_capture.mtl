@@ -1,0 +1,7 @@
+// RFC-0262: a `once` call through a reference is an error at every capability.
+fun main() {
+    let s := "a".to_string();
+    let f := [s] once || { s.len() };
+    let w := [&f] once || { f() };
+    assert(w() == 1);
+}

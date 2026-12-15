@@ -1,0 +1,26 @@
+// A user callable whose three methods are told apart by their results.
+struct Adder { n: i64 }
+
+extend Adder: CallOnce<.{ .0: i64 }, i64> {
+    fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 + 1000 }
+}
+
+extend Adder: CallMut<.{ .0: i64 }, i64> {
+    fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 + 100 }
+}
+
+extend Adder: Call<.{ .0: i64 }, i64> {
+    fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+fun once_of(f: once fun(i64): i64) -> i64 { f(1) }
+
+fun main() {
+    let shared: fun(i64): i64 := Adder(n = 5);
+    assert(shared(1) == 6);
+    var exclusive: var fun(i64): i64 := Adder(n = 5);
+    assert(exclusive(1) == 106);
+    // Widening keeps the value: the `once` slot calls `call_once` on it.
+    let widened: fun(i64): i64 := Adder(n = 5);
+    assert(once_of(widened) == 1006);
+}

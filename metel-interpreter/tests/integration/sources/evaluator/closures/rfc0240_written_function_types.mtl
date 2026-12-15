@@ -1,0 +1,28 @@
+fun increment(x: i64) -> i64 {
+    x + 1
+}
+
+fun returned(_x: i64) -> (copy fun(i64): i64) {
+    increment
+}
+
+fun tuple_returned(_x: i64) -> (copy fun(i64): i64,) {
+    (increment,)
+}
+
+fun main() {
+    let nested: fun(i64): copy fun(i64): i64 := returned;
+    let inner := nested(0);
+    assert(inner(41) == 42);
+
+    let tuple := tuple_returned(0);
+    assert(tuple.0(41) == 42);
+
+    let one_arg: fun((i64, i64)): i64 := |pair: (i64, i64)| -> i64 { pair.0 + pair.1 };
+    let two_args: fun(i64, i64): i64 := |a: i64, b: i64| { a + b };
+    assert(one_arg((19, 23)) == 42);
+    assert(two_args(19, 23) == 42);
+
+    let zero_args: fun(): () := || -> () {};
+    zero_args();
+}

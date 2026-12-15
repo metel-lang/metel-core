@@ -1,0 +1,7 @@
+struct Point { x: i64 }
+
+fun upgrade(p: &Point) -> &var Point {
+    p // ERROR[T0001]
+}
+
+fun main() {}

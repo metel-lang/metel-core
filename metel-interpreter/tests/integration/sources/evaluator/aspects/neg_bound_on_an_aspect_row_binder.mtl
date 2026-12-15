@@ -1,0 +1,3 @@
+// metel-core#2136: a bound on an aspect's row binder is rejected rather than ignored.
+aspect Op<..Args: .{ .x: i64, .. }> { fun op(&self); }
+fun main() {}

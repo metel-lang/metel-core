@@ -1,0 +1,7 @@
+// RFC-0273 dynamics-15: the residual `[pair]` captures has no `left`, which the initializer before it took.
+struct Pair { left: String, right: i64 }
+
+fun main() {
+    let pair := Pair(left = "l".to_string(), right = 2);
+    let f := [left = pair.left, pair] once || -> i64 { pair.left.len() }; // ERROR[T0019]
+}

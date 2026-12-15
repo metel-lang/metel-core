@@ -18,6 +18,7 @@ use super::conversions::{
     type_expr_to_infer_with_generics, type_expr_to_infer_with_generics_and_self,
     type_expr_to_infer_with_self, type_to_infer,
 };
+use super::type_engine::contains_dyn_erasure;
 
 /// A resolved struct field alongside the declaration metadata needed to
 /// finish typing the access: the substitution-ready field entry, its
@@ -109,7 +110,10 @@ fn type_expr_to_infer_with_ctx(
         current_aspect: None,
         local_types: &[],
     };
-    type_expr_to_infer_with_assoc_ctx(te, generics, None, &assoc_ctx)
+    // In a default body checked for an implementation, `Self` in an annotation is the
+    // implementing type, as it is in the body's own signature (RFC-0282 decision 4,
+    // metel-core#2483).
+    type_expr_to_infer_with_assoc_ctx(te, generics, ctx.current_self_type(), &assoc_ctx)
 }
 
 /// Build the per-quantified-var `assoc_projections` map from the body's recorded
@@ -223,7 +227,7 @@ fn ann_to_infer(te: &TypeExpr, ctx: &mut InferContext) -> InferType {
 }
 
 /// Give every anonymous row splice in a body annotation its own inference
-/// variable.  Unlike a named `<record R>` argument, `..` is intentionally fresh at
+/// variable.  Unlike a named `<R>` argument, `..` is intentionally fresh at
 /// each occurrence, including return/local annotations and nested reusable types.
 fn freshen_anonymous_row_args(ty: InferType, ctx: &mut InferContext) -> InferType {
     match ty {
@@ -274,15 +278,28 @@ fn freshen_anonymous_row_args(ty: InferType, ctx: &mut InferContext) -> InferTyp
             use_,
             mutation,
         ),
-        InferType::Dyn { aspect, type_args } => InferType::Dyn {
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => InferType::Dyn {
+            aspect_id,
             aspect,
             type_args: type_args
                 .into_iter()
                 .map(|arg| freshen_anonymous_row_args(arg, ctx))
                 .collect(),
         },
-        InferType::Residual { brand, fields } => InferType::Residual {
+        InferType::Residual {
             brand,
+            args,
+            fields,
+        } => InferType::Residual {
+            brand,
+            args: args
+                .into_iter()
+                .map(|arg| freshen_anonymous_row_args(arg, ctx))
+                .collect(),
             fields: fields
                 .into_iter()
                 .map(|(name, ty)| (name, freshen_anonymous_row_args(ty, ctx)))
@@ -302,7 +319,8 @@ fn dyn_array_elem_ann(ann: &TypeExpr) -> Option<&TypeExpr> {
         TypeExpr::Array(elem) | TypeExpr::SizedArray(elem, _) => elem.as_ref(),
         _ => return None,
     };
-    matches!(elem, TypeExpr::DynAspect { .. }).then_some(elem)
+    // RFC-0232 rule 5: a written function type is an object too, so its elements may be of different types.
+    matches!(elem, TypeExpr::DynAspect { .. } | TypeExpr::Fun { .. }).then_some(elem)
 }
 
 /// RFC-0008 §6 / metel-core#876: infer a `dyn Aspect`-annotated array
@@ -315,13 +333,8 @@ fn dyn_array_elem_ann(ann: &TypeExpr) -> Option<&TypeExpr> {
 /// the same use case via `push`, one element at a time, so this is the
 /// array-literal-specific gap).
 ///
-/// Constraining each element against `elem_ty` (rather than unifying them
-/// against each other) reuses the ordinary `ctx.add_constraint` mechanism —
-/// nothing new: the already-existing permissive `Dyn`-vs-concrete `unify`
-/// arm (RFC-0008 slice 2) already accepts any concrete element against a
-/// `Dyn` element type, deferring the real aspect-satisfaction check to
-/// `maybe_dyn_coerce` in Pass 2 construction, same as every other coercion
-/// site.
+/// Each literal element gets its own expected-type constraint so that erasure
+/// can be checked and emitted for each value during construction.
 ///
 /// Scoped narrowly to the two call sites that already have a genuine
 /// annotation in hand (`Decl::Let`/`Decl::Mut`) — a heterogeneous array
@@ -338,9 +351,47 @@ fn infer_dyn_array_literal(
 ) -> Result<InferType, MetelError> {
     for elem in elems {
         let ty = infer_expr(elem, ctx, fun_generalizations)?;
-        ctx.add_constraint(ty, elem_ty.clone(), span.clone());
+        ctx.add_expected_constraint(ty, elem_ty.clone(), span.clone());
     }
-    Ok(InferType::Array(Box::new(elem_ty.clone())))
+    // An owning `[T; N]`, as any array literal is, which coerces to `[T]` where one is expected. The literal bypasses
+    // `infer_expr`, so it keeps its type fact here for a generic body's translation (metel-core#2306).
+    let ty = InferType::SizedArray(Box::new(elem_ty.clone()), elems.len() as u64);
+    if ctx.current_return_type().is_some() {
+        ctx.record_definition_expression_type(span.clone(), ty.clone());
+    }
+    Ok(ty)
+}
+
+fn infer_annotated_dyn_fields(
+    expr: &Expr,
+    expected: &InferType,
+    ctx: &mut InferContext,
+    generalizations: &mut Vec<FunGeneralization>,
+) -> Result<InferType, MetelError> {
+    if let (
+        Expr::RecordLiteral {
+            fields,
+            spread: None,
+            ..
+        },
+        InferType::Record(declared),
+    ) = (expr, expected)
+        && contains_dyn_erasure(expected)
+    {
+        let mut result = Vec::with_capacity(fields.len());
+        for (name, value) in fields {
+            let field = if let Some((_, hint)) = declared.iter().find(|(label, _)| label == name) {
+                let found = infer_annotated_dyn_fields(value, hint, ctx, generalizations)?;
+                constrain_at_declared_boundary(ctx, found, hint.clone(), value.span().clone())
+            } else {
+                infer_expr(value, ctx, generalizations)?
+            };
+            result.push((name.clone(), field));
+        }
+        result.sort_by(|(a, _), (b, _)| crate::data::types::label_cmp(a, b));
+        return Ok(InferType::Record(result));
+    }
+    infer_expr(expr, ctx, generalizations)
 }
 
 /// Register the names of all direct `FunDecl`s in `decls` with fresh type
@@ -496,11 +547,16 @@ fn infer_type_to_concrete_if_closed(ty: &InferType) -> Option<Type> {
             .map(infer_type_to_concrete_if_closed)
             .collect::<Option<Vec<_>>>()
             .map(|args| Type::Named(name.clone(), args, crate::data::types::NominalId::NONE)),
-        InferType::Dyn { aspect, type_args } => type_args
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => type_args
             .iter()
             .map(infer_type_to_concrete_if_closed)
             .collect::<Option<Vec<_>>>()
             .map(|type_args| Type::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 type_args,
             }),
@@ -546,7 +602,7 @@ fn mentions_type_param(ty: &TypeExpr, params: &std::collections::HashSet<&str>) 
         }
         // RFC-0121 item 2 (metel-core#1310), representation-only slice:
         // `Session<..R>` -- unlike `OpenRecord`/`OpenRecordProjection`, this
-        // *can* appear in an impl block's target type (`impl<record R>
+        // *can* appear in an impl block's target type (`impl<R>
         // Session<..R>: Aspect`), parsed before `projections::check` gets a
         // chance to reject it. Mirrors the `Named` case above: the spliced
         // row variable "mentions" a param exactly when it names one.
@@ -633,14 +689,24 @@ fn substitute_impl_params(
             *use_mult,
             *call_mutation,
         ),
-        InferType::Residual { brand, fields } => InferType::Residual {
+        InferType::Residual {
+            brand,
+            args,
+            fields,
+        } => InferType::Residual {
             brand: brand.clone(),
+            args: args.iter().map(go).collect(),
             fields: fields
                 .iter()
                 .map(|(label, field_ty)| (label.clone(), go(field_ty)))
                 .collect(),
         },
-        InferType::Dyn { aspect, type_args } => InferType::Dyn {
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => InferType::Dyn {
+            aspect_id: *aspect_id,
             aspect: aspect.clone(),
             type_args: type_args.iter().map(go).collect(),
         },
@@ -659,6 +725,11 @@ fn type_expr_as_infer(ty: &TypeExpr, params: &[ImplParam]) -> InferType {
     }
     let go = |t: &TypeExpr| type_expr_as_infer(t, params);
     match ty {
+        TypeExpr::RowArg(tail) => tail
+            .var
+            .as_ref()
+            .and_then(|name| params.iter().find(|p| &p.name == name))
+            .map_or_else(|| type_expr_to_infer(ty), |param| InferType::Var(param.var)),
         TypeExpr::Named(name, args, _) => InferType::Named(
             name.clone(),
             args.iter().map(go).collect(),
@@ -814,17 +885,32 @@ pub(super) fn check_fields_have_aspect(
     Ok(())
 }
 
+/// T0037 for a block that declares two `fun`s of one name. Functions in a block are hoisted
+/// and mutually visible, so the second one cannot shadow the first; free functions are not
+/// overloaded either (metel-core#2344). The module level is checked by name resolution.
+fn reject_duplicate_block_functions(decls: &[Decl]) -> Result<(), MetelError> {
+    let mut seen: HashMap<&str, &crate::data::ast::Span> = HashMap::new();
+    for decl in decls {
+        if let Decl::Fun(fun) = decl
+            && let Some(first) = seen.insert(fun.name.as_str(), &fun.span)
+        {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0037,
+                format!(
+                    "duplicate declaration of value `{}`: already declared at {}:{}:{}",
+                    fun.name, first.filename, first.line, first.col
+                ),
+                &fun.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
     for decl in decls {
         if let Decl::Fun(fun) = decl {
-            // Overloaded names are not bound to a single shared type — each
-            // definition is checked independently and dispatched by SymbolId
-            // (METEL-180). Binding here would unify their distinct signatures.
-            // This applies to native overloads too (std::core's assert pair).
-            if ctx.is_overloaded(&fun.name) {
-                continue;
-            }
             // RFC-0195: a hoisted local `fun` is an item, not a local value of the enclosing
             // function, so a nested function may still name it.
             ctx.mark_local_fun_item(&fun.name);
@@ -921,7 +1007,7 @@ pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
                             crate::data::types::NominalId::NONE,
                         );
                     }
-                    type_expr_to_infer_with_generics(te, &generic_map)
+                    type_expr_to_infer_with_ctx(te, &generic_map, ctx)
                 };
 
                 let param_types: Vec<InferType> = fun
@@ -975,7 +1061,7 @@ pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
                             let tv = ctx.fresh_type_var_raw();
                             extended_map.insert(placeholder.clone(), tv);
                         }
-                        type_expr_to_infer_with_generics(&rewritten, &extended_map)
+                        type_expr_to_infer_with_ctx(&rewritten, &extended_map, ctx)
                     } else {
                         te_to_infer(ann, ctx)
                     }
@@ -985,7 +1071,30 @@ pub(super) fn hoist_fun_decls(decls: &[Decl], ctx: &mut InferContext) {
 
                 let env_fvs = ctx.env_free_vars();
                 let provisional_fun_ty = InferType::fun(param_types, ret_ty);
-                let provisional_scheme = generalize(provisional_fun_ty, &env_fvs);
+                let mut provisional_scheme = generalize(provisional_fun_ty, &env_fvs);
+                // A forward call names a type parameter that carries evidence with explicit type
+                // arguments as a later one does, so the provisional scheme quantifies it too, with
+                // the bound that makes it evidence (RFC-0282 decision 1, metel-core#2482).
+                let evidence_bounds: HashMap<TypeVar, Vec<GenericBound>> = type_var_bounds
+                    .iter()
+                    .filter(|(var, bounds)| {
+                        !env_fvs.contains(var)
+                            && fun.generics.iter().any(|generic| {
+                                !generic.is_row
+                                    && !generic.is_record
+                                    && generic_map.get(&generic.name) == Some(*var)
+                            })
+                            && !free_vars(&provisional_scheme.ty).contains(var)
+                            && declarations::bounds_declare_receiverless_function(bounds, ctx)
+                    })
+                    .map(|(var, bounds)| (*var, bounds.clone()))
+                    .collect();
+                if !evidence_bounds.is_empty() {
+                    let vars: Vec<TypeVar> = evidence_bounds.keys().copied().collect();
+                    provisional_scheme = provisional_scheme
+                        .with_evidence_vars(&vars)
+                        .with_bounds(&evidence_bounds);
+                }
                 ctx.bind_poly(&fun.name, provisional_scheme);
             }
         }
@@ -1001,6 +1110,14 @@ fn fun_generic_map(fun: &FunDecl, ctx: &mut InferContext) -> HashMap<String, Typ
 
 pub(super) fn collect_fun_type_var_bounds(
     fun: &FunDecl,
+    generic_map: &HashMap<String, TypeVar>,
+) -> HashMap<TypeVar, Vec<GenericBound>> {
+    collect_fun_type_var_bounds_in_scope(fun, &[], generic_map)
+}
+
+pub(super) fn collect_fun_type_var_bounds_in_scope(
+    fun: &FunDecl,
+    enclosing_generics: &[GenericParam],
     generic_map: &HashMap<String, TypeVar>,
 ) -> HashMap<TypeVar, Vec<GenericBound>> {
     let mut map: HashMap<TypeVar, Vec<GenericBound>> = HashMap::new();
@@ -1025,6 +1142,7 @@ pub(super) fn collect_fun_type_var_bounds(
         }
     }
     if let Some(wc) = &fun.where_clause {
+        let generics = SignatureGenerics::new(fun, enclosing_generics);
         // RFC-0121 §2: `where R = { token: Token, ..Rest }` subsumes the bound
         // `R: { token: Token, .. }` -- the row variable's own type var carries
         // it, so a `Session<..R>` parameter's row is checked at the call site
@@ -1043,6 +1161,7 @@ pub(super) fn collect_fun_type_var_bounds(
                             })
                             .collect(),
                         open: true,
+                        anonymous: false,
                     }));
             }
         }
@@ -1052,7 +1171,7 @@ pub(super) fn collect_fun_type_var_bounds(
         // open-row parameter's tail (and a decomposition remainder) attaches through
         // `field_wise_bounds` instead and is skipped here.
         for (index, constraint) in wc.field_wise.iter().enumerate() {
-            if !field_wise_names_nominal_row_arg(fun, index) {
+            if !field_wise_names_nominal_row_arg(fun, generics, index) {
                 continue;
             }
             let Some(&tv) = generic_map.get(constraint.var.as_str()) else {
@@ -1067,6 +1186,8 @@ pub(super) fn collect_fun_type_var_bounds(
             map.entry(tv).or_default().push(GenericBound::AllFields {
                 aspects,
                 except: vec![],
+                // RFC-0254: on a type parameter used as a type, its extracted (public) row.
+                interface: generic_used_as_type(fun, &constraint.var),
             });
         }
         for constraint in &wc.constraints {
@@ -1141,7 +1262,12 @@ pub(super) fn collect_fun_type_var_record_kinds(
 ) -> HashMap<TypeVar, bool> {
     let mut map: HashMap<TypeVar, bool> = HashMap::new();
     for gp in &fun.generics {
-        if (gp.is_record || gp.is_row)
+        // A row binder, or a parameter only ever a row, stands for a row; a row bound asks for a
+        // record (#2138 lets structs meet it). A whole `T` that is also written `..T` is neither:
+        // `..T` extracts whatever `T` is.
+        let row_kinded = gp.is_row && (gp.row_binder || !generic_used_as_type(fun, &gp.name))
+            || gp.bounds.iter().any(|b| b.row_bound().is_some());
+        if (gp.is_record || row_kinded)
             && let Some(&tv) = generic_map.get(&gp.name)
         {
             map.insert(tv, true);
@@ -1165,17 +1291,17 @@ pub(super) fn collect_fun_type_var_record_kinds(
 /// existing structural row-bound checking (`check_fun_call_bounds` /
 /// `check_type_satisfies_bounds`, `construction/calls.rs`) entirely
 /// unchanged, rather than teaching unification a new row-shaped `InferType`.
-/// The row variable's own name (`R`, if named; `..` alone needs none) is
-/// validated against the function's declared `row`-kinded generic params,
-/// but carries no value of its own yet -- `R` is not usable in a `where`
-/// equation or elsewhere in the signature until a later installment.
+/// A named tail must resolve to a row parameter in the signature's generic
+/// scope, including the enclosing extend block for a method. The connection
+/// between the fresh whole-parameter type and the named tail is retained in
+/// the scheme's row remainders.
 ///
 /// Returns, per open-record parameter (keyed by its index into `fun.params`),
 /// the fresh `TypeVar` standing in for that parameter's whole type, plus the
 /// bound/record-kind entries the caller must merge into the function's own
 /// bound tables *before* registering them (`ctx.register_fun_bounds`/
 /// `register_fun_record_kinds`), so every call site checks them exactly as
-/// it would a declared `<record T: { x: f64, .. }>` parameter. Shared between
+/// it would a declared `<T: { x: f64, .. }>` parameter. Shared between
 /// `infer_fun_decl`'s real inference pass and `hoist_fun_decls`'s provisional
 /// forward-reference pre-registration, both of which build `param_types` from
 /// `fun.params` directly and must agree on this desugaring.
@@ -1199,17 +1325,42 @@ pub(super) fn collect_open_record_param_vars(
     fun: &FunDecl,
     ctx: &mut InferContext,
 ) -> Result<OpenRecordParamVars, MetelError> {
-    collect_open_record_param_vars_with(fun, || ctx.fresh_type_var_raw())
+    collect_open_record_param_vars_with(fun, &[], || ctx.fresh_type_var_raw())
+}
+
+#[derive(Clone, Copy)]
+struct SignatureGenerics<'a> {
+    local: &'a [GenericParam],
+    enclosing: &'a [GenericParam],
+}
+
+impl<'a> SignatureGenerics<'a> {
+    fn new(fun: &'a FunDecl, enclosing: &'a [GenericParam]) -> Self {
+        Self {
+            local: &fun.generics,
+            enclosing,
+        }
+    }
+
+    fn get(self, name: &str) -> Option<&'a GenericParam> {
+        self.local
+            .iter()
+            .chain(self.enclosing)
+            .find(|g| g.name == name)
+    }
 }
 
 /// The entries of the row bounds written on the generic parameter a row tail names.
-fn declared_row_bound_fields(tail: &RowTail, generics: &[GenericParam]) -> Vec<RowConstraintField> {
+fn declared_row_bound_fields(
+    tail: &RowTail,
+    generics: SignatureGenerics<'_>,
+) -> Vec<RowConstraintField> {
     let Some(name) = &tail.var else {
         return Vec::new();
     };
     generics
-        .iter()
-        .filter(|g| &g.name == name)
+        .get(name)
+        .into_iter()
         .flat_map(|g| g.bounds.iter())
         .filter(|bound| bound.polarity == crate::data::ast::Polarity::Positive)
         .filter_map(|bound| match &bound.head {
@@ -1224,16 +1375,16 @@ fn declared_row_bound_fields(tail: &RowTail, generics: &[GenericParam]) -> Vec<R
         .collect()
 }
 
-fn check_row_var(tail: &RowTail, generics: &[GenericParam]) -> Result<(), MetelError> {
+fn check_row_var(tail: &RowTail, generics: SignatureGenerics<'_>) -> Result<(), MetelError> {
     let Some(name) = &tail.var else {
         return Ok(());
     };
-    match generics.iter().find(|g| &g.name == name) {
+    match generics.get(name) {
         None => Err(MetelError::type_error(
             TypeErrorCode::T0003,
             format!(
                 "undefined row variable `{name}` -- declare it as a generic \
-                 parameter (`<record {name}>`)"
+                 row parameter (`<..{name}>`)"
             ),
             &tail.span,
         )),
@@ -1257,7 +1408,7 @@ fn check_row_var(tail: &RowTail, generics: &[GenericParam]) -> Result<(), MetelE
 fn resolve_decomposed_fields(
     tail: &RowTail,
     where_clause: Option<&WhereClause>,
-    generics: &[GenericParam],
+    generics: SignatureGenerics<'_>,
 ) -> Result<Vec<(String, TypeExpr)>, MetelError> {
     let (Some(name), Some(where_clause)) = (&tail.var, where_clause) else {
         return Ok(vec![]);
@@ -1278,21 +1429,26 @@ fn resolve_decomposed_fields(
 fn field_wise_bounds(
     tail: &RowTail,
     explicit: &[String],
-    decomposed: &[(String, TypeExpr)],
     where_clause: Option<&WhereClause>,
     consumed: &mut Vec<usize>,
 ) -> Result<Vec<GenericBound>, MetelError> {
     let (Some(name), Some(where_clause)) = (&tail.var, where_clause) else {
         return Ok(vec![]);
     };
-    let remainder = where_clause
-        .row_equation_for(name)
-        .and_then(|equation| equation.tail.var.as_deref());
+    // Every equation on the tail (`where R = .{ .a: T, ..A }, R = .{ .b: U, ..B }`) has its own
+    // remainder, which excludes that equation's labels.
+    let remainder_of = |var: &str| {
+        where_clause
+            .row_equations
+            .iter()
+            .filter(|equation| equation.var == *name)
+            .find(|equation| equation.tail.var.as_deref() == Some(var))
+    };
     let mut out = vec![];
     for (index, constraint) in where_clause.field_wise.iter().enumerate() {
         let mut except: Vec<String> = explicit.to_vec();
-        if remainder == Some(constraint.var.as_str()) {
-            except.extend(decomposed.iter().map(|(label, _)| label.clone()));
+        if let Some(equation) = remainder_of(&constraint.var) {
+            except.extend(equation.fields.iter().map(|(label, _)| label.clone()));
         } else if constraint.var != *name {
             continue;
         }
@@ -1316,7 +1472,11 @@ fn field_wise_bounds(
             }
         }
         consumed.push(index);
-        out.push(GenericBound::AllFields { aspects, except });
+        out.push(GenericBound::AllFields {
+            aspects,
+            except,
+            interface: false,
+        });
     }
     Ok(out)
 }
@@ -1325,7 +1485,11 @@ fn field_wise_bounds(
 /// generic that appears as the row argument of a nominal type in a parameter or the
 /// return type (`Packet<..R>`), the shape that has a row to walk without being an
 /// open-row parameter's tail (metel-core#1444).
-fn field_wise_names_nominal_row_arg(fun: &FunDecl, index: usize) -> bool {
+fn field_wise_names_nominal_row_arg(
+    fun: &FunDecl,
+    generics: SignatureGenerics<'_>,
+    index: usize,
+) -> bool {
     let Some(constraint) = fun
         .where_clause
         .as_ref()
@@ -1333,18 +1497,28 @@ fn field_wise_names_nominal_row_arg(fun: &FunDecl, index: usize) -> bool {
     else {
         return false;
     };
-    if !fun
-        .generics
-        .iter()
-        .any(|g| g.is_row && g.name == constraint.var)
-    {
+    if !generics.get(&constraint.var).is_some_and(|g| g.is_row) {
         return false;
     }
     fun.params
         .iter()
         .filter_map(|param| param.type_ann.as_ref())
         .chain(fun.return_type.as_ref())
-        .any(|ty| type_names_row_arg(ty, &constraint.var))
+        .any(|ty| {
+            type_names_row_arg(ty, &constraint.var)
+                // RFC-0254: `where ..T: A` on a type parameter used as a type extracts its row.
+                || crate::pipeline::parsing::row_binders::mentions_as_type(ty, &constraint.var)
+        })
+}
+
+/// RFC-0254: whether a type parameter is used as a type in `fun`'s signature, so `..T` extracts
+/// the row of whatever it is, rather than making `T` record-kinded.
+pub(super) fn generic_used_as_type(fun: &FunDecl, name: &str) -> bool {
+    fun.params
+        .iter()
+        .filter_map(|param| param.type_ann.as_ref())
+        .chain(fun.return_type.as_ref())
+        .any(|ty| crate::pipeline::parsing::row_binders::mentions_as_type(ty, name))
 }
 
 /// Whether `ty` contains `Nominal<.., ..R, ..>` for the row variable `var`.
@@ -1371,7 +1545,11 @@ fn type_names_row_arg(ty: &TypeExpr, var: &str) -> bool {
 
 /// Every `where ..R: ..` must name the row tail of some open-row parameter (or
 /// a decomposition's remainder), or a row generic used as a nominal type's row argument.
-fn check_field_wise_consumed(fun: &FunDecl, consumed: &[usize]) -> Result<(), MetelError> {
+fn check_field_wise_consumed(
+    fun: &FunDecl,
+    generics: SignatureGenerics<'_>,
+    consumed: &[usize],
+) -> Result<(), MetelError> {
     let Some(where_clause) = &fun.where_clause else {
         return Ok(());
     };
@@ -1380,10 +1558,11 @@ fn check_field_wise_consumed(fun: &FunDecl, consumed: &[usize]) -> Result<(), Me
             &RowTail {
                 var: Some(constraint.var.clone()),
                 span: constraint.span.clone(),
+                bare: false,
             },
-            &fun.generics,
+            generics,
         )?;
-        if !consumed.contains(&index) && !field_wise_names_nominal_row_arg(fun, index) {
+        if !consumed.contains(&index) && !field_wise_names_nominal_row_arg(fun, generics, index) {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0012,
                 format!(
@@ -1404,8 +1583,10 @@ fn check_field_wise_consumed(fun: &FunDecl, consumed: &[usize]) -> Result<(), Me
 /// identically to the inference pass.
 pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
     fun: &FunDecl,
+    enclosing_generics: &[GenericParam],
     mut fresh_type_var: impl FnMut() -> TypeVar,
 ) -> Result<OpenRecordParamVars, MetelError> {
+    let generics = SignatureGenerics::new(fun, enclosing_generics);
     let mut param_vars = HashMap::new();
     let mut bounds = HashMap::new();
     let mut record_kinds = HashMap::new();
@@ -1416,9 +1597,8 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             continue;
         };
         if let Some((fields, tail)) = open_record_row_tail(annotation) {
-            check_row_var(tail, &fun.generics)?;
-            let decomposed =
-                resolve_decomposed_fields(tail, fun.where_clause.as_ref(), &fun.generics)?;
+            check_row_var(tail, generics)?;
+            let decomposed = resolve_decomposed_fields(tail, fun.where_clause.as_ref(), generics)?;
             let tv = fresh_type_var();
             let mut row = RowConstraint {
                 fields: fields
@@ -1431,10 +1611,11 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
                     })
                     .collect(),
                 open: true,
+                anonymous: true,
             };
             // The tail's own row bound (`record R: { .price: i64, .. }`) names fields the parameter
             // `{ ..R }` has too, so reading or replacing one through the parameter is allowed (RFC-0191).
-            for declared in declared_row_bound_fields(tail, &fun.generics) {
+            for declared in declared_row_bound_fields(tail, generics) {
                 if !row.fields.iter().any(|f| f.label == declared.label) {
                     row.fields.push(declared);
                 }
@@ -1444,7 +1625,6 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             param_bounds.extend(field_wise_bounds(
                 tail,
                 &explicit,
-                &decomposed,
                 fun.where_clause.as_ref(),
                 &mut consumed_field_wise,
             )?);
@@ -1455,14 +1635,12 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             path, fields, tail, ..
         } = annotation
         {
-            check_row_var(tail, &fun.generics)?;
+            check_row_var(tail, generics)?;
             // A `where R = { label: T, .. }` equation on this tail names fields the
             // residual must also carry, exactly as for a record tail above: fold
             // them in so they are required at the call and count as kept by the
             // width-subtyping check.
-            let decomposed =
-                resolve_decomposed_fields(tail, fun.where_clause.as_ref(), &fun.generics)?;
-            let projection_decomposed = decomposed.clone();
+            let decomposed = resolve_decomposed_fields(tail, fun.where_clause.as_ref(), generics)?;
             let tv = fresh_type_var();
             let row = RowConstraint {
                 fields: fields
@@ -1481,12 +1659,12 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
                     )
                     .collect(),
                 open: true,
+                anonymous: false,
             };
             let brand = path.last().cloned().unwrap_or_default();
             let field_wise = field_wise_bounds(
                 tail,
                 fields,
-                &projection_decomposed,
                 fun.where_clause.as_ref(),
                 &mut consumed_field_wise,
             )?;
@@ -1497,7 +1675,7 @@ pub(in crate::pipeline::type_checking) fn collect_open_record_param_vars_with(
             param_vars.insert(i, tv);
         }
     }
-    check_field_wise_consumed(fun, &consumed_field_wise)?;
+    check_field_wise_consumed(fun, generics, &consumed_field_wise)?;
     Ok((
         param_vars,
         bounds,
@@ -1516,6 +1694,34 @@ pub(super) fn open_record_row_tail(
         TypeExpr::OpenRecord(fields, tail) => Some((fields, tail)),
         TypeExpr::Reference(inner) | TypeExpr::MutReference(inner) => open_record_row_tail(inner),
         _ => None,
+    }
+}
+
+/// A named tail binds the same row whether the parameter owns or borrows it.
+pub(super) fn open_record_param_remainders<'a>(
+    fun: &'a FunDecl,
+    param_vars: &'a HashMap<usize, TypeVar>,
+    generic_map: &'a HashMap<String, TypeVar>,
+) -> impl Iterator<Item = (TypeVar, (TypeVar, Vec<String>))> + 'a {
+    param_vars.iter().filter_map(|(&index, &source)| {
+        let (fields, tail) = open_record_row_tail(fun.params[index].type_ann.as_ref()?)?;
+        let &remainder = generic_map.get(tail.var.as_ref()?)?;
+        Some((
+            remainder,
+            (
+                source,
+                fields.iter().map(|(label, _)| label.clone()).collect(),
+            ),
+        ))
+    })
+}
+
+/// Only an owned parameter with explicit labels can forget fields at the call boundary.
+pub(super) fn open_record_param_narrows(ann: Option<&TypeExpr>) -> bool {
+    match ann {
+        Some(TypeExpr::OpenRecord(fields, _)) => !fields.is_empty(),
+        Some(TypeExpr::OpenRecordProjection { fields, .. }) => !fields.is_empty(),
+        _ => false,
     }
 }
 
@@ -1545,6 +1751,16 @@ pub(super) fn collect_fun_assoc_eq_constraints(
     fun: &FunDecl,
     generic_map: &HashMap<String, TypeVar>,
 ) -> HashMap<TypeVar, Vec<(String, String, InferType)>> {
+    collect_assoc_eq_constraints(&fun.generics, fun.where_clause.as_ref(), generic_map)
+}
+
+/// The associated-type equalities (`F: Step<Out = i64>`) that a declaration's generics and `where` clause
+/// write, by the constrained parameter: a function's, or an impl's (metel-core#2288).
+pub(super) fn collect_assoc_eq_constraints(
+    generics: &[crate::data::ast::GenericParam],
+    where_clause: Option<&crate::data::ast::WhereClause>,
+    generic_map: &HashMap<String, TypeVar>,
+) -> HashMap<TypeVar, Vec<(String, String, InferType)>> {
     let mut map: HashMap<TypeVar, Vec<(String, String, InferType)>> = HashMap::new();
     let mut collect_from_bounds = |tv: TypeVar, bounds: &[Bound]| {
         for b in bounds {
@@ -1564,12 +1780,12 @@ pub(super) fn collect_fun_assoc_eq_constraints(
             }
         }
     };
-    for gp in &fun.generics {
+    for gp in generics {
         if let Some(&tv) = generic_map.get(&gp.name) {
             collect_from_bounds(tv, &gp.bounds);
         }
     }
-    if let Some(wc) = &fun.where_clause {
+    if let Some(wc) = where_clause {
         for constraint in &wc.constraints {
             if let Some(&tv) = generic_map.get(constraint.name.as_str()) {
                 collect_from_bounds(tv, &constraint.bounds);
@@ -1657,6 +1873,133 @@ pub(super) fn infer_program(
     Ok(())
 }
 
+/// One aspect a bound proves, at the arguments it proves it.
+pub(in crate::pipeline::type_checking) struct ProvenAspect {
+    /// The module whose scope `name` is spelled in.
+    pub module: Vec<String>,
+    pub name: String,
+    pub arguments: Vec<InferType>,
+}
+
+/// The bound `name<arguments>` and every super-aspect it proves. An entry that names arguments writes
+/// them over its declaring aspect's parameters (`requires CallOnce<Args, Ret>`, RFC-0161), so they are
+/// known only where that aspect's are (metel-core#2136). `Self` in them is `self_ty`.
+pub(in crate::pipeline::type_checking) fn proven_aspects(
+    registry: &super::type_engine::TypeDefinitionRegistry,
+    module: &[String],
+    name: &str,
+    arguments: Vec<InferType>,
+    self_ty: &InferType,
+) -> Vec<ProvenAspect> {
+    let mut proven = vec![ProvenAspect {
+        module: module.to_vec(),
+        name: name.to_string(),
+        arguments,
+    }];
+    let mut next = 0;
+    while next < proven.len() {
+        let aspect = &proven[next];
+        next += 1;
+        let Some(entry) = registry.aspect_entry_in(&aspect.module, &aspect.name) else {
+            continue;
+        };
+        let declaring = entry.declaring_module.clone();
+        let mut found: Vec<(String, Vec<InferType>)> = entry
+            .supers
+            .iter()
+            .filter(|sup| !entry.super_arguments.iter().any(|(named, _)| named == *sup))
+            .map(|sup| (sup.clone(), Vec::new()))
+            .collect();
+        if !entry.super_arguments.is_empty() {
+            let env = SignatureEnv {
+                generic_vars: HashMap::new(),
+                alias_types: entry
+                    .generics
+                    .iter()
+                    .cloned()
+                    .zip(aspect.arguments.iter().cloned())
+                    .collect(),
+                self_ty: self_ty.clone(),
+            };
+            // Without the declaring aspect's arguments the entry's cannot be written out.
+            let known = aspect.arguments.len() == entry.generics.len();
+            found.extend(entry.super_arguments.iter().map(|(sup, written)| {
+                let arguments = written
+                    .iter()
+                    .filter(|_| known)
+                    .map(|argument| {
+                        let mut ty = signature_type_expr_to_infer(argument, &env);
+                        super::registry::resolve_declaring_nominals(&mut ty, registry, &declaring);
+                        ty
+                    })
+                    .collect();
+                (sup.clone(), arguments)
+            }));
+        }
+        for (name, arguments) in found {
+            if !proven
+                .iter()
+                .any(|seen| seen.name == name && seen.arguments == arguments)
+            {
+                proven.push(ProvenAspect {
+                    module: declaring.clone(),
+                    name,
+                    arguments,
+                });
+            }
+        }
+    }
+    proven
+}
+
+/// The argument list at which a parameter's bounds, super-aspects included, prove `aspect`: empty when
+/// they name none, `None` when they prove it at more than one.
+fn bound_aspect_arguments(
+    ctx: &InferContext,
+    parameter: TypeVar,
+    aspect: &str,
+) -> Option<Vec<InferType>> {
+    let mut found: Vec<Vec<InferType>> = Vec::new();
+    let bounds = ctx.bounds_for_type_var(parameter).unwrap_or_default();
+    for bound in bounds.iter().filter_map(GenericBound::aspect_name) {
+        let mut written = ctx.aspect_type_arguments_for(parameter, bound);
+        if written.is_empty() {
+            written.push(Vec::new());
+        }
+        for arguments in written {
+            for proven in proven_aspects(
+                ctx.registry(),
+                ctx.current_module_path(),
+                bound,
+                arguments,
+                &InferType::Var(parameter),
+            ) {
+                if proven.name == aspect
+                    && !proven.arguments.is_empty()
+                    && !found.contains(&proven.arguments)
+                {
+                    found.push(proven.arguments);
+                }
+            }
+        }
+    }
+    (found.len() < 2).then(|| found.pop().unwrap_or_default())
+}
+
+/// The shared reference that sibling values (branches, arms, elements) join at, when they are references
+/// of both kinds.
+fn join_siblings(
+    ctx: &mut InferContext,
+    types: &[InferType],
+) -> Result<Option<InferType>, MetelError> {
+    if types.len() < 2 {
+        return Ok(None);
+    }
+    let solved = ctx.solve()?;
+    let known: Vec<_> = types.iter().map(|ty| solved.apply(ty)).collect();
+    Ok(super::type_engine::shared_reference_join(&known))
+}
+
 struct SignatureEnv {
     generic_vars: HashMap<String, TypeVar>,
     alias_types: HashMap<String, InferType>,
@@ -1737,6 +2080,7 @@ fn signature_type_expr_to_infer(te: &TypeExpr, env: &SignatureEnv) -> InferType 
             };
             InferType::Dyn {
                 aspect: aspect.clone(),
+                aspect_id: None,
                 type_args: args.iter().map(go).collect(),
             }
         }
@@ -1818,6 +2162,82 @@ fn impl_signature_params(ib: &ImplBlock, next_type_var_id: &mut u32) -> Vec<Impl
         .collect()
 }
 
+/// What an `extend` header may give each parameter of its aspect: a row parameter takes a record,
+/// and only a row parameter takes a row binder's bare name.
+fn check_aspect_row_arguments(
+    ib: &ImplBlock,
+    aspect_name: &str,
+    ctx: &InferContext,
+) -> Result<(), MetelError> {
+    let Some(parameters) = ctx
+        .registry()
+        .aspect_row_parameters_in(ctx.current_module_path(), aspect_name)
+    else {
+        return Ok(());
+    };
+    let mut next_type_var_id = 0;
+    let impl_params = impl_signature_params(ib, &mut next_type_var_id);
+    let env = SignatureEnv {
+        generic_vars: impl_params
+            .iter()
+            .map(|param| (param.name.clone(), param.var))
+            .collect(),
+        alias_types: HashMap::new(),
+        self_ty: InferType::Concrete(Type::unit()),
+    };
+    for (position, ((parameter, is_row), argument)) in
+        parameters.iter().zip(&ib.aspect_type_args).enumerate()
+    {
+        let message = if *is_row {
+            if is_record_argument(ib, argument, &env) {
+                continue;
+            }
+            format!(
+                "`{aspect_name}`'s parameter `{parameter}` is a row; its argument must be a record, such as `.{{ .0: i64 }}`, or a row binder"
+            )
+        } else if ib.bare_row_args.contains(&position) {
+            format!(
+                "a row binder cannot stand for `{aspect_name}`'s type parameter `{parameter}`; write the record of its row, `.{{ .. }}`"
+            )
+        } else {
+            continue;
+        };
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0012,
+            message,
+            &ib.span,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether an aspect argument denotes a record: one written as such, a record-bounded or row
+/// parameter of the block, or a name for a record, tuple or `()`.
+fn is_record_argument(ib: &ImplBlock, argument: &TypeExpr, env: &SignatureEnv) -> bool {
+    match argument {
+        TypeExpr::Record(_)
+        | TypeExpr::OpenRecord(..)
+        | TypeExpr::RecordProjection { .. }
+        | TypeExpr::OpenRecordProjection { .. } => true,
+        TypeExpr::Named(name, args, _)
+            if args.is_empty()
+                && ib
+                    .generics
+                    .iter()
+                    .any(|g| g.name == *name && (g.is_record || g.is_row)) =>
+        {
+            true
+        }
+        _ => match signature_type_expr_to_infer(argument, env) {
+            InferType::Record(_) | InferType::RowExtend { .. } | InferType::Residual { .. } => true,
+            InferType::Concrete(ty) => {
+                ty == Type::unit() || matches!(ty, Type::Record(_) | Type::Residual { .. })
+            }
+            _ => false,
+        },
+    }
+}
+
 fn aspect_impl_method_signature_matches(
     method: &FunDecl,
     declared: &AspectMethod,
@@ -1871,7 +2291,7 @@ fn aspect_impl_method_signature_matches(
     // the right of `type Item = i64;`) never itself needs an alias-type lookup, so
     // this pass can run with an empty map.
     let alias_resolve_env = SignatureEnv {
-        generic_vars: actual_generic_vars.clone(),
+        generic_vars: impl_generic_vars,
         alias_types: HashMap::new(),
         self_ty: self_ty.clone(),
     };
@@ -1897,10 +2317,9 @@ fn aspect_impl_method_signature_matches(
     // `alias_types` to resolve, or `fun get(&self) -> Self::Item { ... }` gets
     // compared against `fun get(&self) -> Item;` using two different resolutions of
     // the same associated type and fails this check as a false mismatch.
-    let actual_env = SignatureEnv {
-        alias_types: alias_types.clone(),
-        ..alias_resolve_env
-    };
+    let mut actual_env = alias_resolve_env;
+    actual_env.alias_types.clone_from(&alias_types);
+    actual_env.generic_vars = actual_generic_vars;
     let declared_generic_vars: HashMap<String, TypeVar> = declared
         .generics
         .iter()
@@ -2077,6 +2496,7 @@ fn infer_block(
             ctx.register_local_aspect_impl(ib);
         }
     }
+    reject_duplicate_block_functions(&block.stmts)?;
     hoist_fun_decls(&block.stmts, ctx);
     let mut last_stmt_ty = InferType::unit();
     for stmt in &block.stmts {
@@ -2479,10 +2899,24 @@ fn infer_unaryop(
             ctx.add_constraint(ty, InferType::bool(), span.clone());
             Ok(InferType::bool())
         }
+        UnaryOp::Absent => Ok(InferType::bool()),
+        UnaryOp::Omitted => Ok(ctx.fresh_var()),
         UnaryOp::Ref => Ok(InferType::Reference(Box::new(ty))),
         UnaryOp::RefMut => {
             if let Expr::Ident(name, ident_span) = operand {
                 let _ = ctx.lookup_for_write(name, ident_span)?;
+            }
+            if let Expr::FieldAccess { object, field, .. } = operand
+                && let Expr::Ident(root, _) = object.as_ref()
+                && let Some(root_ty) = ctx.lookup_local_type(root)
+                && let Some(param) = read_only_param(ctx, &root_ty)
+            {
+                return Err(read_only_violation(
+                    &param,
+                    field,
+                    "borrow `&var` the",
+                    span,
+                ));
             }
             Ok(InferType::MutReference(Box::new(ty)))
         }
@@ -2535,6 +2969,12 @@ fn constrain_at_declared_boundary(
         ctx.add_expected_constraint(actual, declared.clone(), span);
         return declared;
     }
+    // A written `&T` is what the binding has, even when the value is a `&var T`: keeping the value's type
+    // would hand the exclusive reference on to a later use (metel-core#2326).
+    if super::type_engine::writes_shared_reference(&declared) {
+        ctx.add_expected_constraint(actual, declared.clone(), span);
+        return declared;
+    }
     // Note the `Var(_)` arm here is deliberately left inspecting the *raw* `declared`.
     // Substituting it was tried and fixed nothing: where `declared` is still a variable
     // — the closure's own return type while its body's tail is being constrained — the
@@ -2573,7 +3013,7 @@ fn constrain_at_declared_boundary(
         ctx.add_expected_constraint(actual, declared.clone(), span);
         return declared;
     }
-    // RFC-0166: a written function type `|T| -> U` is move-only. At a declared-type
+    // RFC-0166: a written function type `fun(T): U` is move-only. At a declared-type
     // boundary (`let` / `mut` / ascription / return) bind to the *written* type,
     // not the value's own — a function value the compiler proved copyable is
     // accepted into the slot by moving, and its copyability is neither carried by
@@ -2680,7 +3120,12 @@ fn infer_enum_variant_literal(
             )
         })?
         .clone();
-    let mut remap: HashMap<TypeVar, InferType> = HashMap::new();
+    reserve_past_declared(
+        ctx,
+        &enum_info.type_params,
+        variant.fields.iter().map(|field| &field.ty),
+    );
+    let mut remap = Substitution::new();
     // #266: tag each fresh var with the declared generic parameter it stands
     // in for (e.g. `E<T>`'s `T`), so a diagnostic mentioning this value's type
     // can show `T` instead of an anonymous placeholder. `struct_generic_names_for`
@@ -2698,7 +3143,7 @@ fn infer_enum_variant_literal(
         {
             ctx.tag_declared_var_name(fresh_tv, name.clone());
         }
-        remap.insert(tp, fresh);
+        remap.bind(tp, fresh);
     }
     for (fname, expr) in fields {
         let field = variant
@@ -2721,24 +3166,14 @@ fn infer_enum_variant_literal(
             span,
             "construct",
         )?;
-        let decl_ty = match &field.ty {
-            InferType::Var(v) => remap.get(v).cloned().unwrap_or_else(|| field.ty.clone()),
-            other => other.clone(),
-        };
+        let decl_ty = remap.apply(&field.ty);
         let expr_ty = infer_expr(expr, ctx, fun_generalizations)?;
-        if let (InferType::Var(_), InferType::RowView(source)) = (&expr_ty, &decl_ty) {
-            ctx.add_constraint(
-                source.as_ref().clone(),
-                InferType::RowView(Box::new(expr_ty.clone())),
-                span.clone(),
-            );
-        }
-        ctx.add_expected_constraint(expr_ty, decl_ty, span.clone());
+        constrain_constructor_field(ctx, expr_ty, decl_ty, span);
     }
     let type_args: Vec<InferType> = enum_info
         .type_params
         .iter()
-        .map(|tp| remap[tp].clone())
+        .map(|tp| remap.apply(&InferType::Var(*tp)))
         .collect();
     // metel-core#1137: same reasoning as `infer_struct_literal`'s matching fix
     // -- `enum_name` is written right here in this module's own source.
@@ -2908,15 +3343,8 @@ fn infer_struct_literal(
         )?;
         let decl_ty = apply_remap(&field.ty);
         let expr_ty = infer_expr(expr, ctx, fun_generalizations)?;
-        if let (InferType::Var(_), InferType::RowView(source)) = (&expr_ty, &decl_ty) {
-            ctx.add_constraint(
-                source.as_ref().clone(),
-                InferType::RowView(Box::new(expr_ty.clone())),
-                span.clone(),
-            );
-        }
         ctx.record_definition_value_boundary(expr.span().clone(), expr_ty.clone(), decl_ty.clone());
-        ctx.add_expected_constraint(expr_ty, decl_ty, span.clone());
+        constrain_constructor_field(ctx, expr_ty, decl_ty, span);
     }
     check_all_fields_present(&expected_fields, fields, &struct_name, span)?;
     let type_args: Vec<InferType> = type_params
@@ -2936,26 +3364,23 @@ fn infer_struct_literal(
     ))
 }
 
-fn contains_dyn_erasure(ty: &InferType) -> bool {
-    match ty {
-        InferType::Dyn { .. } => true,
-        InferType::RowView(inner)
-        | InferType::Reference(inner)
-        | InferType::MutReference(inner)
-        | InferType::Array(inner)
-        | InferType::SizedArray(inner, _) => contains_dyn_erasure(inner),
-        InferType::Named(_, items, _) => items.iter().any(contains_dyn_erasure),
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
-            fields.iter().any(|(_, ty)| contains_dyn_erasure(ty))
-        }
-        InferType::RowExtend { fields, tail } => {
-            fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)) || contains_dyn_erasure(tail)
-        }
-        InferType::Fun(params, ret, ..) => {
-            params.iter().any(contains_dyn_erasure) || contains_dyn_erasure(ret)
-        }
-        InferType::Var(_) | InferType::Concrete(_) | InferType::Never => false,
+fn constrain_constructor_field(
+    ctx: &mut InferContext,
+    actual: InferType,
+    declared: InferType,
+    span: &Span,
+) {
+    if let (InferType::Var(var), InferType::RowView(source)) = (&actual, &declared) {
+        // An open-row value parameter already denotes the anonymous row. A
+        // variable without that proof must keep an explicit extraction.
+        let row = if ctx.is_anonymous_row_var(*var) {
+            actual.clone()
+        } else {
+            InferType::RowView(Box::new(actual.clone()))
+        };
+        ctx.add_constraint(source.as_ref().clone(), row, span.clone());
     }
+    ctx.add_expected_constraint(actual, declared, span.clone());
 }
 
 /// Walk an lvalue chain to the root identifier for mutability checking.
@@ -3015,6 +3440,38 @@ fn infer_field_assign_type(
     field_assign_type_for(object, &obj_ty, field, is_through_mut_ptr, target_span, ctx)
 }
 
+/// RFC-0254 (row-bounds legality-11): the name of the declared type parameter `ty` is (through any
+/// references) when its bounds include a row bound. Its fields are read-only: a bound describes
+/// what the body may see, not what it owns. (A row binder's parameter is an anonymous record,
+/// whose representation is its row, so it is not one of these.)
+pub(super) fn read_only_param(ctx: &InferContext, ty: &InferType) -> Option<String> {
+    let InferType::Var(tv) = peel_all_references(&ctx.apply_cached_subst(ty)) else {
+        return None;
+    };
+    let name = ctx.declared_type_param_name(tv)?.to_string();
+    // `Self` in a structural `extend` is the impl's own target, whose representation it has.
+    if name == "Self" {
+        return None;
+    }
+    ctx.bounds_for_type_var(tv)?
+        .iter()
+        .any(|b| matches!(b, GenericBound::Row(_)))
+        .then_some(name)
+}
+
+/// The T0035 for a write, `&var` borrow or move through a read-only type parameter.
+pub(super) fn read_only_violation(param: &str, field: &str, what: &str, span: &Span) -> MetelError {
+    MetelError::type_error(
+        TypeErrorCode::T0035,
+        format!(
+            "cannot {what} field `{field}` through the type parameter `{param}`: its bounds grant \
+             reading, copying and shared borrows only; take an anonymous record through a row \
+             binder (`<..R>`, `.{{ .{field}: T, R }}`) to own or write its fields"
+        ),
+        span,
+    )
+}
+
 /// The type a write to `field` of a value of type `obj_ty` has (the write-access checks are the caller's). `field` is
 /// a label, an integer label's digits for `r.0 = v` on a record (RFC-0151).
 fn field_assign_type_for(
@@ -3025,6 +3482,9 @@ fn field_assign_type_for(
     target_span: &Span,
     ctx: &mut InferContext,
 ) -> Result<InferType, MetelError> {
+    if let Some(param) = read_only_param(ctx, obj_ty) {
+        return Err(read_only_violation(&param, field, "assign to", target_span));
+    }
     let peeled = peel_all_references(obj_ty);
     if let InferType::Record(fields) = &peeled {
         // A direct write can restore an anonymous record's removed label; the
@@ -3062,7 +3522,7 @@ fn field_assign_type_for(
     // residual's row, so it is resolved against the brand's full declared row.
     // `Expr::Assign` calls `note_reassigned_infer` right after this to widen the
     // binding's type back.
-    if let InferType::Residual { brand, fields } = &peeled {
+    if let InferType::Residual { brand, fields, .. } = &peeled {
         // metel-core#1465: through a reference there is no owning binding to
         // widen, so only the fields the residual still has are writable.
         if is_through_mut_ptr && !fields.iter().any(|(name, _)| name == field) {
@@ -3230,14 +3690,19 @@ fn infer_enum_variant_pattern(
             )
         })?
         .clone();
-    let mut remap: HashMap<TypeVar, InferType> = HashMap::new();
+    reserve_past_declared(
+        ctx,
+        &enum_info.type_params,
+        variant.fields.iter().map(|field| &field.ty),
+    );
+    let mut remap = Substitution::new();
     for &tp in &enum_info.type_params {
-        remap.insert(tp, ctx.fresh_var());
+        remap.bind(tp, ctx.fresh_var());
     }
     let type_args: Vec<InferType> = enum_info
         .type_params
         .iter()
-        .map(|tp| remap[tp].clone())
+        .map(|tp| remap.apply(&InferType::Var(*tp)))
         .collect();
     ctx.add_constraint(
         scrutinee_ty.clone(),
@@ -3269,11 +3734,7 @@ fn infer_enum_variant_pattern(
             pat_span,
             "pattern-match on",
         )?;
-        let field_ty = match &field.ty {
-            InferType::Var(v) => remap.get(v).cloned().unwrap_or_else(|| field.ty.clone()),
-            other => other.clone(),
-        };
-        ctx.bind_mono(field_name, field_ty, false);
+        ctx.bind_mono(field_name, remap.apply(&field.ty), false);
     }
     Ok(())
 }

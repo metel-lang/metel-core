@@ -1,0 +1,12 @@
+// Closures legality-35: a borrow of a field of an enclosing capture is a reference into its environment too.
+struct Point {
+    n: i64,
+}
+
+fun main() {
+    let p := Point(n = 1);
+    let f := [p] || -> i64 {
+        let g := [r = &p.n] || -> i64 { *r }; // ERROR[T0030]
+        g()
+    };
+}

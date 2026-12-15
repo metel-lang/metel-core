@@ -1,0 +1,14 @@
+// metel-core#2356: with a keyword argument the path is rejected before the arguments are bound, so the
+// error is T0003, not a keyword that seems to bind twice.
+aspect Shape { fun area(&self, scale: i64) -> i64; }
+struct Square { side: i64 }
+extend Square: Shape { fun area(&self, scale: i64) -> i64 { self.side * self.side * scale } }
+extend Square {
+    fun new(side: i64) -> Square { Square(side = side) }
+    fun side(&self) -> i64 { self.side }
+}
+
+fun main() {
+    let sq := Square::new(3);
+    assert(Square::area(&sq, scale = 2) == 18);
+}

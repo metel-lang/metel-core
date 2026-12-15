@@ -43,6 +43,12 @@ pub(super) struct ResolvedInferenceFacts {
     closure_param_types: HashMap<Span, Type>,
     /// Captured names each closure writes through a `&var self` call (metel-core#1676).
     closure_capture_writes: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// Closure literals that Pass 1 found to be `once` from their body (closures legality-8).
+    closure_inferred_once: std::collections::HashSet<Span>,
+    /// Closure literals that Pass 1 found to be `var` from their body (closures legality-25).
+    closure_inferred_var: std::collections::HashSet<Span>,
+    /// The capture that decided the capability of each closure literal, and whether it is `once`.
+    closure_capability_reasons: HashMap<Span, (String, bool)>,
     /// Solved definition types awaiting binder-local freezing. This table is a
     /// temporary join, not exposed to analyses or stored in the durable artifact.
     definition_expression_types: HashMap<Span, InferType>,
@@ -53,6 +59,7 @@ pub(super) struct ResolvedInferenceFacts {
     substitution: std::sync::Arc<Substitution>,
     definition_paths: HashMap<Span, super::type_engine::DefinitionPathFact>,
     definition_array_lengths: std::collections::HashSet<Span>,
+    definition_callable_calls: HashMap<Span, &'static str>,
     definition_nominal_fields: HashMap<Span, crate::identity::FieldId>,
     definition_method_facts: HashMap<Span, DefinitionMethodFact>,
     definition_capture_types: HashMap<Span, InferType>,
@@ -79,12 +86,16 @@ impl ResolvedInferenceFacts {
             closure_return_types: HashMap::new(),
             closure_param_types: HashMap::new(),
             closure_capture_writes: HashMap::new(),
+            closure_inferred_once: std::collections::HashSet::new(),
+            closure_inferred_var: std::collections::HashSet::new(),
+            closure_capability_reasons: HashMap::new(),
             definition_expression_types: HashMap::new(),
             definition_call_types: HashMap::new(),
             definition_call_origins: HashMap::new(),
             substitution: std::sync::Arc::new(Substitution::default()),
             definition_paths: HashMap::new(),
             definition_array_lengths: std::collections::HashSet::new(),
+            definition_callable_calls: HashMap::new(),
             definition_nominal_fields: HashMap::new(),
             definition_method_facts: HashMap::new(),
             definition_capture_types: HashMap::new(),
@@ -129,6 +140,9 @@ impl ResolvedInferenceFacts {
             closure_return_types,
             closure_param_types,
             closure_capture_writes: ctx.closure_capture_writes().clone(),
+            closure_inferred_once: ctx.closure_inferred_once().clone(),
+            closure_inferred_var: ctx.closure_inferred_var().clone(),
+            closure_capability_reasons: ctx.closure_capability_reasons().clone(),
             definition_nominal_fields: ctx.definition_nominal_fields().clone(),
             definition_method_facts: ctx
                 .definition_method_facts()
@@ -208,6 +222,7 @@ impl ResolvedInferenceFacts {
             substitution: std::sync::Arc::new(subst.clone()),
             definition_paths: Self::resolve_paths(ctx, subst),
             definition_array_lengths: ctx.definition_array_lengths().clone(),
+            definition_callable_calls: ctx.definition_callable_calls().clone(),
         })
     }
 
@@ -221,14 +236,17 @@ impl ResolvedInferenceFacts {
                 let resolve = |arguments: &AspectTypeArguments| {
                     arguments
                         .iter()
-                        .filter_map(|((variable, aspect), args)| {
+                        .filter_map(|((variable, aspect), lists)| {
                             let InferType::Var(variable) = subst.apply(&InferType::Var(*variable))
                             else {
                                 return None;
                             };
                             Some((
                                 (variable, aspect.clone()),
-                                args.iter().map(|arg| subst.apply(arg)).collect(),
+                                lists
+                                    .iter()
+                                    .map(|args| args.iter().map(|arg| subst.apply(arg)).collect())
+                                    .collect(),
                             ))
                         })
                         .collect()
@@ -291,6 +309,22 @@ impl ResolvedInferenceFacts {
         self.closure_capture_writes.get(span)
     }
 
+    pub(super) fn closure_is_inferred_var(&self, span: &Span) -> bool {
+        self.closure_inferred_var.contains(span)
+    }
+
+    pub(super) fn closure_is_inferred_once(&self, span: &Span) -> bool {
+        self.closure_inferred_once.contains(span)
+    }
+
+    /// The capture whose consumption made the closure literal at `span` `once`.
+    pub(super) fn closure_once_reason(&self, span: &Span) -> Option<&str> {
+        self.closure_capability_reasons
+            .get(span)
+            .filter(|(_, once)| *once)
+            .map(|(capture, _)| capture.as_str())
+    }
+
     pub(super) fn closure_param_type(&self, span: &Span) -> Option<&Type> {
         self.closure_param_types.get(span)
     }
@@ -320,6 +354,12 @@ impl ResolvedInferenceFacts {
         span: &Span,
     ) -> Option<&super::type_engine::DefinitionPathFact> {
         self.definition_paths.get(span)
+    }
+
+    /// The callable aspect method the call at `span` calls, if it is not a function call
+    /// (metel-core#2136).
+    pub(super) fn definition_callable_call(&self, span: &Span) -> Option<&'static str> {
+        self.definition_callable_calls.get(span).copied()
     }
 
     pub(super) fn definition_array_length(&self, span: &Span) -> bool {

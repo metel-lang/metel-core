@@ -1,0 +1,10 @@
+[options]
+error = ["P0001"]
+spec = ["spec.types.generics.row-extraction.legality-3", "spec.types.generics.row-binders.legality-1"]
+
+[expect]
+status = "parse_error"
+code = "P0001"
+contains = "declare it a row binder"
+line = 2
+col = 1

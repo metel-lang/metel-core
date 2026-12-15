@@ -1,9 +1,9 @@
 use super::{
     ConstructCtx, EnumInfo, GenericArgs, InferType, Literal, MatchExpr, MetelError, Pattern, Span,
     Substitution, Type, TypeErrorCode, TypedBlock, TypedDecl, TypedExpr, TypedMatchArm,
-    TypedMatchExpr, TypedPattern, TypedStmt, VariantInfo, check_type_does_not_satisfy_bound,
-    check_type_satisfies_bounds, construct_block, construct_expr, infer_type_to_type,
-    peel_type_references, type_to_infer, unify,
+    TypedMatchExpr, TypedPattern, TypedStmt, VariantInfo, check_type_aspect_arguments,
+    check_type_does_not_satisfy_bound, check_type_satisfies_bounds, construct_block,
+    construct_expr, infer_type_to_type, peel_type_references, type_to_infer,
 };
 use crate::identity::symbols::SymbolId;
 
@@ -20,12 +20,14 @@ pub(super) fn builtin_pattern_method_expr(
         && args.is_empty()
     {
         return Some(Ok(TypedExpr::MethodCall {
+            order: crate::data::typed_ast::CallOrder::CalleeFirst,
             receiver: Box::new(receiver),
             method: method.to_string(),
             args,
             ty: Type::I64,
             impl_site: None,
             dispatch: crate::data::typed_ast::MethodDispatch::Dynamic,
+            type_arguments: Vec::new(),
             span: span.clone(),
         }));
     }
@@ -195,6 +197,7 @@ pub(super) fn construct_match(
                 .iter()
                 .map(|a| block_result_type(&a.body))
                 .collect::<Vec<_>>(),
+            &m.span,
         )
     };
     Ok(TypedExpr::Match(TypedMatchExpr {
@@ -404,12 +407,54 @@ pub(super) fn fun_body_diverges(block: &TypedBlock) -> bool {
 /// if every branch diverges. A diverging branch imposes no constraint of its own
 /// (`! <: T` for all `T`), so it must never be picked over a concretely-typed
 /// sibling regardless of source order.
-pub(super) fn merge_branch_types(types: &[Type]) -> Type {
+///
+/// References of both kinds merge at the shared one (metel-core#2326).
+pub(super) fn merge_branch_types(types: &[Type], span: &Span) -> Type {
+    let infer: Vec<_> = types.iter().map(type_to_infer).collect();
+    if let Some(joined) = crate::pipeline::type_checking::type_engine::shared_reference_join(&infer)
+        && let Ok(joined) = infer_type_to_type(&joined, span)
+    {
+        return joined;
+    }
+    if let Some(joined) = join_callable_arms(types) {
+        return joined;
+    }
     types
         .iter()
         .find(|t| **t != Type::Never)
         .cloned()
         .unwrap_or(Type::Never)
+}
+
+/// The function type that sibling arms of function type join at (closures legality-32): the first arm's
+/// parameters and result, with the strongest call capability of the arms and `Copy` only if every arm is.
+/// The value of the conditional is whichever arm ran, so what a caller may do with it is what the
+/// weakest arm allows, whatever order the arms are written in.
+fn join_callable_arms(types: &[Type]) -> Option<Type> {
+    use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+    let mut arms = types.iter().filter(|t| **t != Type::Never);
+    let Type::Fun(params, ret, mut call, mut use_multiplicity, mut mutation) = arms.next()?.clone()
+    else {
+        return None;
+    };
+    for arm in arms {
+        let Type::Fun(other_params, _, other_call, other_use, other_mutation) = arm else {
+            return None;
+        };
+        if other_params.len() != params.len() {
+            return None;
+        }
+        if *other_call == CallMultiplicity::Once {
+            call = CallMultiplicity::Once;
+        }
+        if *other_use == UseMultiplicity::Move {
+            use_multiplicity = UseMultiplicity::Move;
+        }
+        if *other_mutation == CallMutation::Mutating {
+            mutation = CallMutation::Mutating;
+        }
+    }
+    Some(Type::Fun(params, ret, call, use_multiplicity, mutation))
 }
 
 /// Map `enum_info`'s type params to the scrutinee's concrete type args, the same
@@ -958,8 +1003,16 @@ fn bind_record_pattern_fields(
             .filter(|(name, _)| !labels.contains(name) && !ignored_fields.contains(name))
             .cloned()
             .collect();
-        let rest_ty =
-            Type::with_row_tail(remaining, scrutinee_ty.row_tail().cloned().map(Box::new));
+        // RFC-0243 (metel-core#2138): the rest of a struct, or of a residual of one, keeps the brand:
+        // a residual of its type.
+        let rest_ty = match scrutinee_ty {
+            Type::Named(brand, args, _) | Type::Residual { brand, args, .. } => Type::Residual {
+                brand: brand.clone(),
+                args: args.clone(),
+                fields: remaining,
+            },
+            _ => Type::with_row_tail(remaining, scrutinee_ty.row_tail().cloned().map(Box::new)),
+        };
         if mutable {
             ctx.bind_mut(rest_name, rest_span, rest_ty);
         } else {
@@ -975,7 +1028,9 @@ fn record_pattern_fields(
     ctx: &ConstructCtx,
 ) -> Result<Vec<(String, Type)>, MetelError> {
     match scrutinee_ty {
-        Type::Record(fields) | Type::OpenRecord { fields, .. } => Ok(fields.clone()),
+        Type::Record(fields) | Type::OpenRecord { fields, .. } | Type::Residual { fields, .. } => {
+            Ok(fields.clone())
+        }
         Type::SymbolicRow { .. } => Ok(Vec::new()),
         Type::Named(name, args, nominal_id) => {
             let id = nominal_id
@@ -1080,9 +1135,11 @@ pub(super) fn construct_enum_literal_ty(
         {
             let instantiated = init_subst.apply(&field_entry.ty);
             let actual = type_to_infer(typed_expr.ty());
-            if let Ok(s) = unify(
+            if let Ok(s) = crate::pipeline::type_checking::type_engine::unify_expected_found(
                 &local_subst.apply(&instantiated),
                 &local_subst.apply(&actual),
+                ctx.registry,
+                ctx.current_module,
             ) {
                 local_subst = local_subst.compose(&s);
             }
@@ -1166,6 +1223,28 @@ pub(super) fn construct_enum_literal_ty(
                 &generic_types_by_name,
             )?;
         }
+    }
+    // RFC-0228: the bounds' aspect arguments (`T: Conv<i64>`), as for a struct (metel-core#2315).
+    if let Some(arguments) =
+        enum_id.and_then(|id| ctx.registry.type_param_aspect_arguments_by_id(id))
+    {
+        let var_to_type: std::collections::HashMap<
+            crate::pipeline::type_checking::type_engine::TypeVar,
+            Type,
+        > = enum_info
+            .type_params
+            .iter()
+            .copied()
+            .zip(concrete_args.iter().cloned())
+            .collect();
+        check_type_aspect_arguments(
+            enum_name,
+            arguments,
+            &var_to_type,
+            span,
+            ctx.registry,
+            ctx.current_module,
+        )?;
     }
     // T0012 negative bounds: check each resolved type arg does NOT implement
     // the declared negative bounds (RFC-0072, issue #243).

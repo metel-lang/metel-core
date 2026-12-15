@@ -1,0 +1,10 @@
+// A local that holds a function is an ordinary capture; the function itself is not.
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun main() {
+    let a := inc;
+    let f := [a] |p: i64| { a(p) };
+    let g := |p: i64| { inc(p) };
+    assert(f(1) == 2);
+    assert(g(1) == 2);
+}

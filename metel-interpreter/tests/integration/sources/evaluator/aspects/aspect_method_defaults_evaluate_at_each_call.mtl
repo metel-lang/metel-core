@@ -1,0 +1,28 @@
+// RFC-0248 (metel-core#2352): an aspect method's default is evaluated at each call that leaves its
+// parameter unbound, after the written arguments, and never for a call that binds it.
+var ticks := 0;
+
+fun tick() -> i64 {
+    ticks = ticks + 1;
+    ticks
+}
+
+aspect Counter {
+    fun next(&self, base: i64, step: i64 := tick()) -> i64;
+}
+
+struct Plain {}
+
+extend Plain: Counter {
+    fun next(&self, base: i64, step: i64) -> i64 {
+        base + step
+    }
+}
+
+fun main() {
+    let p := Plain();
+    assert(p.next(100, ..) == 101);
+    assert(p.next(100, ..) == 102);
+    assert(p.next(100, 9) == 109);
+    assert(ticks == 2);
+}

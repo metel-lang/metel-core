@@ -868,3 +868,143 @@ right = "types"
 [[adjacent_subsystems]]
 left = "inference"
 right = "types"
+
+[[features]]
+id = "rfc-0243"
+name = "Row visibility follows field visibility; the named record kind is retired"
+introduced = "v0.17.0"
+stage = "Row visibility and named records"
+source = ["RFC-0243"]
+subsystems = ["records", "inference"]
+rules = ["spec.declarations.records.legality-1", "spec.types.generics.row-bounds.legality-4"]
+
+[[features]]
+id = "rfc-0253"
+name = "Generic targets in residual type projections"
+introduced = "v0.17.0"
+stage = "Row visibility and named records"
+source = ["RFC-0253"]
+subsystems = ["move"]
+rules = ["spec.ownership.narrowing.legality-6"]
+
+[[features]]
+id = "rfc-0254"
+name = "Universal row extraction; record parameters retired"
+introduced = "v0.17.0"
+stage = "Row visibility and named records"
+source = ["RFC-0254"]
+subsystems = ["inference"]
+rules = ["spec.types.generics.open-rows.legality-6", "spec.types.generics.row-bounds.legality-1", "spec.types.generics.row-bounds.legality-11", "spec.types.generics.row-extraction.legality-1", "spec.types.generics.row-extraction.legality-2", "spec.types.generics.row-extraction.legality-3"]
+
+[[features]]
+id = "rfc-0208"
+name = "Row binders <..R> (RFC-0208's shared slice)"
+introduced = "v0.17.0"
+stage = "Row visibility and named records"
+source = ["RFC-0208"]
+subsystems = ["inference"]
+rules = ["spec.types.generics.row-binders.legality-1", "spec.types.generics.row-binders.legality-2", "spec.types.generics.row-binders.legality-3", "spec.types.generics.row-binders.legality-4", "spec.types.generics.row-binders.legality-5", "spec.types.generics.row-binders.legality-6"]
+
+[[features]]
+id = "rfc-0232"
+name = "Written function types are objects over the callable aspects"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0161", "RFC-0232", "RFC-0240"]
+subsystems = ["closures", "functions", "aspects"]
+rules = ["spec.functions.callable-types.legality-1", "spec.functions.callable-types.legality-2", "spec.functions.callable-types.legality-3", "spec.functions.callable-types.legality-4", "spec.functions.callable-types.legality-5", "spec.functions.callable-types.legality-6", "spec.functions.callable-types.legality-7", "spec.functions.callable-types.legality-8", "spec.functions.callable-types.legality-9", "spec.functions.callable-types.legality-10", "spec.functions.callable-types.legality-11", "spec.functions.callable-types.legality-12", "spec.functions.callable-types.legality-13", "spec.functions.callable-types.legality-14"]
+
+[[features]]
+id = "rfc-0248"
+name = "Default parameter values"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0248"]
+subsystems = ["functions"]
+rules = ["spec.functions.default-parameter-values.dynamics-1", "spec.functions.default-parameter-values.legality-1", "spec.functions.default-parameter-values.legality-2", "spec.functions.default-parameter-values.legality-3", "spec.functions.default-parameter-values.legality-4", "spec.functions.default-parameter-values.legality-5"]
+
+[[features]]
+id = "rfc-0262"
+name = "Inferred closure capabilities and named capture initializers"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0262", "RFC-0273"]
+subsystems = ["closures"]
+rules = ["spec.functions.closures.dynamics-15", "spec.functions.closures.legality-29", "spec.functions.closures.legality-30", "spec.functions.closures.legality-31", "spec.functions.closures.legality-32", "spec.functions.closures.legality-33", "spec.functions.closures.legality-34", "spec.functions.closures.legality-35", "spec.functions.closures.legality-36"]
+
+[[features]]
+id = "rfc-0282"
+name = "Calls through Self and type parameters"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0282"]
+subsystems = ["aspects", "functions"]
+rules = ["spec.functions.self-and-type-parameter-calls.dynamics-1", "spec.functions.self-and-type-parameter-calls.legality-1", "spec.functions.self-and-type-parameter-calls.legality-2", "spec.functions.self-and-type-parameter-calls.legality-3", "spec.functions.self-and-type-parameter-calls.legality-4", "spec.functions.self-and-type-parameter-calls.legality-5", "spec.functions.self-and-type-parameter-calls.legality-6", "spec.functions.self-and-type-parameter-calls.legality-7", "spec.functions.self-and-type-parameter-calls.legality-8", "spec.declarations.aspects.aspect-bounds-on-function-type-parameters.legality-19", "spec.declarations.aspects.implementing-an-aspect.legality-15", "spec.declarations.aspects.implementing-an-aspect.legality-16", "spec.declarations.aspects.implementing-an-aspect.legality-17", "spec.declarations.aspects.implementing-an-aspect.legality-18"]
+
+[[features]]
+id = "rfc-0228"
+name = "Aspects with type arguments: instantiated identities"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["RFC-0228"]
+subsystems = ["aspects"]
+rules = ["spec.declarations.aspects.negative-impls.legality-7", "spec.declarations.aspects.super-aspects.legality-7", "spec.declarations.aspects.associated-types.legality-8"]
+
+[[features]]
+id = "rfc-0204"
+name = "The pipeline operator |>"
+introduced = "v0.17.0"
+stage = "Pipelines"
+source = ["RFC-0204"]
+subsystems = ["expressions", "functions"]
+rules = ["spec.expressions.pipelines.dynamics-1", "spec.expressions.pipelines.dynamics-2", "spec.expressions.pipelines.legality-1", "spec.expressions.pipelines.legality-2"]
+
+[[features]]
+id = "rfc-0258"
+name = "Function composition with >->"
+introduced = "v0.17.0"
+stage = "Pipelines"
+source = ["RFC-0258"]
+subsystems = ["expressions", "closures", "functions"]
+rules = ["spec.expressions.composition.dynamics-1", "spec.expressions.composition.dynamics-2", "spec.expressions.composition.legality-1", "spec.expressions.composition.legality-2", "spec.expressions.composition.legality-3", "spec.expressions.composition.legality-4", "spec.expressions.composition.legality-5", "spec.expressions.composition.legality-6"]
+
+# Shipped in v0.17.0 without a v0.17.0 stage. RFC-0284 (#2414) and RFC-0285 (#2418) belong to the stage
+# "Drop and partial moves", which moved to v0.18.0 on 2026-12-10, but both merged to develop before then and are in
+# the v0.17.0 changelog. Their stage names that milestone; the whole-release integration session is their gate.
+[[features]]
+id = "deinit"
+name = "Deinit: the destructor aspect renamed from Drop, taking self by value"
+introduced = "v0.17.0"
+stage = "Drop and partial moves"
+source = ["RFC-0284"]
+subsystems = ["ownership", "aspects"]
+rules = ["spec.ownership.drop.legality-1", "spec.ownership.drop.legality-3"]
+
+[[features]]
+id = "rfc-0285"
+name = "By-value receivers on aspect objects"
+introduced = "v0.17.0"
+stage = "Drop and partial moves"
+source = ["RFC-0285"]
+subsystems = ["aspects", "ownership"]
+rules = ["spec.declarations.aspects.dyn-aspect.legality-2", "spec.declarations.aspects.dyn-aspect.legality-7"]
+
+# Language-visible v0.17.0 changes outside an RFC: #2344 (Function types) and #2356 (release milestone, the
+# path-call rule that RFC-0282's calls through Self and type parameters build on).
+[[features]]
+id = "free-functions-not-overloaded"
+name = "Free functions are not overloaded"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["metel-core#2344"]
+subsystems = ["functions", "declarations"]
+rules = ["spec.declarations.variables.scoping-and-shadowing.legality-5"]
+
+[[features]]
+id = "type-path-names-associated-functions"
+name = "A type path names only an associated function"
+introduced = "v0.17.0"
+stage = "Function types"
+source = ["metel-core#2356"]
+subsystems = ["functions"]
+rules = ["spec.functions.associated-functions.legality-1"]

@@ -1,0 +1,7 @@
+// metel-core#2309: a bound in an extend block's where clause applies to every call of its methods.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct S {}
+extend S: Op<i64> { fun op(&self, args: i64) -> i64 { args + 1 } }
+struct W<F> { f: F }
+extend<F> W<F> where F: Op<String> { fun go(&self) -> i64 { self.f.op("a") } }
+fun main() { W(f = S()).go(); }

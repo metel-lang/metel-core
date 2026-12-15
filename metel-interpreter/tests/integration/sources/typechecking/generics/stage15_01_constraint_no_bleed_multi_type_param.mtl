@@ -12,7 +12,7 @@ fun sum(arr: [i64]) -> i64 {
 
 // fold_left has two independent type params.  The call site below instantiates
 // T=i64 and A=String — distinct types — which would fail if T and A collapse.
-fun fold_left<T, A>(arr: [T], init: A, f: |A, T| -> A) -> A {
+fun fold_left<T, A>(arr: [T], init: A, f: fun(A, T): A) -> A {
     init
 }
 

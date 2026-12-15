@@ -13,9 +13,16 @@ use crate::data::types::{CallMultiplicity, CallMutation, Type};
 use crate::identity::symbols::SymbolId;
 use crate::identity::{BindingId, FieldId, LocalId, VariantId};
 use crate::pipeline::name_resolution::name_resolver::ResolvedNames;
-use crate::pipeline::type_checking::type_engine::{
-    OverloadTable, TypeDefinitionRegistry, TypeScheme,
-};
+use crate::pipeline::type_checking::type_engine::{TypeDefinitionRegistry, TypeScheme};
+
+/// RFC-0282: one aspect implementation of a type, by the aspect's identity and its type arguments,
+/// each spelled as the runtime keys an implementation's (`i64`, `Pair<i64, boolean>`). `arguments`
+/// is empty for an aspect without type parameters, and when they are not known at the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AspectSelection {
+    pub aspect_id: SymbolId,
+    pub arguments: Vec<String>,
+}
 
 /// How a method call is dispatched, resolved by the elaboration pass.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +33,14 @@ pub enum MethodDispatch {
     Inherent,
     /// Dispatches through a named aspect. `aspect_id` is the stable identity of the aspect.
     Aspect { aspect_id: SymbolId },
+}
+
+/// Entry state for a captured binding in a generic closure reconstructed at call time.
+#[derive(Debug, Clone)]
+pub struct CaptureType {
+    pub local_id: Option<LocalId>,
+    pub ty: Type,
+    pub moved_fields: Vec<crate::ownership::place::Projection>,
 }
 
 // ── Program ───────────────────────────────────────────────────────────────────
@@ -43,11 +58,6 @@ pub struct TypedModule {
     /// `construct_block` for generic function bodies (`ClosureBody::Untyped`) without a separate
     /// untyped evaluator pipeline.
     pub scheme_ids: HashMap<crate::identity::BindingId, TypeScheme>,
-    /// The overload table visible in this module: its own overloaded functions plus
-    /// the ones it imports, including the standard prelude's (`assert`). Generic bodies
-    /// are reconstructed per call and call overloaded functions, so reconstruction
-    /// needs the defining module's table, not an empty one.
-    pub overloads: Rc<OverloadTable>,
 }
 
 /// The output of `check_graph` — one typed module per loaded module, in
@@ -163,18 +173,14 @@ pub struct TypedFunDecl {
     /// Lexical identity of a **nested** function's own binding (ADR-0054 /
     /// metel-core#1052). `Some` for a `fun` declared inside another body — the
     /// evaluator keys its deferred-build slot and its references by this id;
-    /// `None` for top-level functions (they use `def_id` / `symbol_id`) and
+    /// `None` for top-level functions (they use `def_id`) and
     /// for methods.
     pub local_id: Option<LocalId>,
-    /// `Some` only for overloaded free-function definitions (METEL-180): the
-    /// evaluator registers the definition under this id (names cannot
-    /// disambiguate overloads) and call sites dispatch via `Call::callee_id`.
-    pub symbol_id: Option<SymbolId>,
-    /// Stable identity of an ordinary (non-overloaded) top-level function (METEL-187 /
+    /// Stable identity of a top-level function (METEL-187 /
     /// ADR-0041). The evaluator registers the definition under this id in addition to
     /// its lexical-env binding, and direct call sites dispatch through it via
     /// `Call::callee_id`. `None` for methods, nested/local functions, and the
-    /// single-program path (no resolver). Mutually exclusive with `symbol_id`.
+    /// single-program path (no resolver).
     pub def_id: Option<SymbolId>,
     #[allow(dead_code)] // kept for future error messages
     pub span: Span,
@@ -239,7 +245,7 @@ pub struct TypedImplBlock {
     /// every instantiation" without needing registry access of its own.
     pub target_instantiation_args: Option<Vec<TypeExpr>>,
     /// RFC-0121 item 5: the row conditions of a row-conditional impl
-    /// (`extend<record R: !{ token }> Session<..R>`), one entry per target type-argument
+    /// (`extend<R: !{ token }> Session<..R>`), one entry per target type-argument
     /// position that carries a row bound. Empty for an ordinary impl. Lets the
     /// evaluator's runtime dispatch tell two disjoint conditional impls of the same
     /// target apart -- both are "blanket" (`target_instantiation_args: None`), so
@@ -268,6 +274,15 @@ pub struct RowGuard {
 
 /// Carried in `TypedDecl` for structural completeness; the evaluator produces no
 /// runtime representation for aspect declarations.
+/// A slot in the erased interface and the implementation selected at packing.
+#[derive(Debug, Clone)]
+pub struct ErasedMethod {
+    pub aspect_id: SymbolId,
+    pub name: String,
+    /// Absent for embedded implementations and structural impls represented by row guards.
+    pub impl_site: Option<Span>,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct TypedAspectDecl {
@@ -383,6 +398,46 @@ pub enum TypedPlace {
 
 /// Mirrors `ast::Expr` but every variant includes a `Type` field.
 /// This is the central type: after type inference, every expression is annotated with its type.
+/// Calls store arguments in parameter order. A pipeline evaluates its first
+/// argument before its callee and may evaluate keyword arguments out of slot order.
+#[derive(Debug, Clone)]
+pub enum CallOrder {
+    CalleeFirst,
+    /// Optional permutation from written argument order to parameter positions.
+    /// Both orders start with the pipeline input at index zero.
+    Pipeline(Option<Vec<usize>>),
+}
+
+impl CallOrder {
+    #[must_use]
+    pub fn from_input_first(input_first: bool) -> Self {
+        if input_first {
+            Self::Pipeline(None)
+        } else {
+            Self::CalleeFirst
+        }
+    }
+
+    #[must_use]
+    pub fn input_first(&self) -> bool {
+        matches!(self, Self::Pipeline(_))
+    }
+
+    pub fn remaining_indices(&self, len: usize) -> impl Iterator<Item = usize> + '_ {
+        let start = usize::from(self.input_first());
+        let order = match self {
+            Self::Pipeline(Some(order)) => &order[start..],
+            _ => &[],
+        };
+        let natural = if order.is_empty() {
+            start..len
+        } else {
+            len..len
+        };
+        order.iter().copied().chain(natural)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypedExpr {
     Literal(Literal, Type, Span),
@@ -407,6 +462,10 @@ pub enum TypedExpr {
         segments: Vec<String>,
         type_id: Option<SymbolId>,
         variant_id: Option<VariantId>,
+        /// RFC-0282: the aspect implementation for `type_id` that supplies the function this path
+        /// names, for `T::f` and a default body's `Self::f`. Such a path never reaches an inherent
+        /// function of the same name. `None` for a path written through a type's name.
+        aspect: Option<AspectSelection>,
         ty: Type,
         span: Span,
     },
@@ -444,17 +503,23 @@ pub enum TypedExpr {
     },
     Call {
         callee: Box<TypedExpr>,
+        order: CallOrder,
         args: Vec<TypedExpr>,
         ty: Type,
-        /// Resolved overload definition (METEL-180): when the callee is an
-        /// overloaded free function, construction stamps the selected
-        /// candidate's `SymbolId` here and the evaluator dispatches through its
-        /// symbol registry instead of evaluating `callee` by name.
+        /// The stable identity of the callee when it is a top-level function or `let`: the
+        /// evaluator dispatches through its symbol registry instead of evaluating `callee` by
+        /// name.
         callee_id: Option<SymbolId>,
+        /// The types a generic callee's evidence parameters stand for at this call, in the order of
+        /// `TypeScheme::evidence_positions`: type parameters with a function without a receiver in
+        /// their bounds that occur in no parameter and not in the result (RFC-0282 decision 1,
+        /// metel-core#2482). Handed to the rebuild of the callee's body; empty for most calls.
+        type_arguments: Vec<Type>,
         span: Span,
     },
     MethodCall {
         receiver: Box<TypedExpr>,
+        order: CallOrder,
         method: String,
         args: Vec<TypedExpr>,
         ty: Type,
@@ -465,6 +530,10 @@ pub enum TypedExpr {
         /// dispatch prefers the method declared there. `None` when there was no choice to
         /// record, in which case dispatch is by name and type arguments as before.
         impl_site: Option<Span>,
+        /// The types the call passes for the method's evidence parameters, in the order of
+        /// `TypeScheme::evidence_positions`, as for `Call::type_arguments` (RFC-0282 decision 1,
+        /// metel-core#2500). Empty for most calls.
+        type_arguments: Vec<Type>,
         span: Span,
     },
     FieldAccess {
@@ -510,8 +579,11 @@ pub enum TypedExpr {
         /// Lexical identity of the enclosing-scope binding each capture names
         /// (ADR-0054 / metel-core#1052), parallel to `captures`.
         capture_ids: Vec<Option<LocalId>>,
-        /// Owned source types at closure creation, before body restoration.
-        owned_capture_types: Vec<(String, Type)>,
+        /// Current types at closure creation, parallel to `captures`.
+        capture_entry_types: Vec<Option<Type>>,
+        /// RFC-0273: the typed initializer of each `[name = expression]` item, parallel to `captures`, `None` for
+        /// every other form. Evaluated in the enclosing scope, in order, when the closure is created.
+        capture_inits: Vec<Option<TypedExpr>>,
         call_multiplicity: CallMultiplicity,
         call_mutation: CallMutation,
         params: Vec<Param>,
@@ -534,12 +606,12 @@ pub enum TypedExpr {
         captures: Vec<CaptureSpec>,
         /// See `Closure::capture_ids`.
         capture_ids: Vec<Option<LocalId>>,
-        /// Source types for captured bindings at closure creation, used when a
-        /// polymorphic body is reconstructed at a call site, each with the lexical identity of
-        /// the enclosing binding it captures (the id the body's references resolve to).
-        capture_types: Vec<(String, Option<LocalId>, Type)>,
-        /// See `Closure::owned_capture_types`.
-        owned_capture_types: Vec<(String, Type)>,
+        /// Captured bindings' original types and current partial moves at creation.
+        capture_types: Vec<CaptureType>,
+        /// See `Closure::capture_entry_types`.
+        capture_entry_types: Vec<Option<Type>>,
+        /// See `Closure::capture_inits`.
+        capture_inits: Vec<Option<TypedExpr>>,
         call_multiplicity: CallMultiplicity,
         call_mutation: CallMutation,
         params: Vec<Param>,
@@ -595,16 +667,11 @@ pub enum TypedExpr {
         ty: Type,
         span: Span,
     },
-    /// RFC-0008 §6: implicit coercion of a concrete value to an aspect object
-    /// (`dyn Aspect`). `ty` is always `Type::Dyn { aspect, type_args }` — the
-    /// erasure target — and carries everything the evaluator needs to rebuild it
-    /// on the runtime `Value::DynAspect` (so erasure round-trips through
-    /// generic-body reconstruction, #286). `aspect_id` is `aspect`'s own
-    /// `SymbolId`, resolved once here rather than re-resolved by name at every
-    /// dispatch (mirrors `StructLiteral::type_id`).
+    /// Package a concrete value or borrow with its erased interface.
     DynCoerce {
         inner: Box<TypedExpr>,
         aspect_id: SymbolId,
+        methods: Vec<ErasedMethod>,
         ty: Type,
         span: Span,
     },

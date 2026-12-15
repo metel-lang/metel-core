@@ -1,0 +1,10 @@
+[options]
+error = ["T0012"]
+spec = ["spec.declarations.aspects.negative-impls.legality-7"]
+
+[expect]
+status = "typecheck_error"
+code = "T0012"
+contains = "`L` does not implement `Conv<String>`"
+line = 11
+col = 21

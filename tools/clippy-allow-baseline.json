@@ -66,7 +66,7 @@
     },
     "metel-frontend/src/pipeline/type_checking/type_engine/mod.rs": {
       "implicit_hasher": 3,
-      "too_many_lines": 4
+      "too_many_lines": 3
     },
     "metel-interpreter/src/evaluator/call.rs": {
       "too_many_arguments": 1

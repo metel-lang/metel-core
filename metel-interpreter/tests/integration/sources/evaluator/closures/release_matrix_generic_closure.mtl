@@ -1,4 +1,4 @@
-fun make_clone<T: Clone>(value: T) -> once || -> T {
+fun make_clone<T: Clone>(value: T) -> once fun(): T {
     let owned := value.clone();
     [owned] once || { owned.clone() }
 }

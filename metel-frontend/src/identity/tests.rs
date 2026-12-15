@@ -533,15 +533,36 @@ fn let_and_mut_rhs_do_not_see_their_own_bindings() {
 
 #[test]
 fn nested_closure_capture_uses_resolve_to_the_enclosing_binding() {
-    let a = Fixture::build(
-        "fun main() { var x := 1; let f := [x, &x, &var x, x.clone()] var |p| { x + p }; }",
-    );
+    let a =
+        Fixture::build("fun main() { var x := 1; let f := [x, &x, &var x] var |p| { x + p }; }");
     let x = a.binding_named("x");
     assert_eq!(
         a.map().references_to(x).count(),
-        5,
-        "four capture specifications and the closure-body use resolve to outer x"
+        4,
+        "three capture specifications and the closure-body use resolve to outer x"
     );
+}
+
+#[test]
+fn clone_capture_introduces_its_own_binding_and_reads_the_outer_one() {
+    // RFC-0273 section 3: `[x = x.clone()]` introduces its own `x` and reads the outer one.
+    let a = Fixture::build("fun main() { let x := 1; let f := [x = x.clone()] |p| { x + p }; }");
+    let x = a.bindings_named("x");
+    assert_eq!(
+        x.len(),
+        2,
+        "the outer `x` and the one the capture introduces"
+    );
+    let uses: Vec<usize> = x
+        .iter()
+        .map(|binding| a.map().references_to(*binding).count())
+        .collect();
+    assert_eq!(
+        uses.iter().sum::<usize>(),
+        2,
+        "the receiver reads one, the body the other"
+    );
+    assert!(uses.iter().all(|count| *count == 1), "{uses:?}");
 }
 
 #[test]
@@ -995,7 +1016,7 @@ fn a_name_that_is_not_a_generic_parameter_has_no_parameter_identity() {
 #[test]
 fn a_method_sees_its_impls_parameters_and_its_own() {
     let source =
-        "struct W<T> { v: T } extend<T> W<T> { fun map<U>(self, f: |T| -> U) -> U { f(self.v) } }";
+        "struct W<T> { v: T } extend<T> W<T> { fun map<U>(self, f: fun(T): U) -> U { f(self.v) } }";
     let program = crate::pipeline::parsing::parser::parse(source, "test.mtl").expect("parse");
     let fixture = Fixture::build(source);
     let crate::data::ast::Decl::Impl(impl_block) = &program.decls[1] else {

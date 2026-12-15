@@ -1,0 +1,5 @@
+// RFC-0243 x RFC-0208: `record` is not a declaration form; the diagnostic suggests a struct with public fields, and
+// a row binder `<..R>` for the record-kinded parameter.
+record Packet<record R> { id: i64, data: R }
+
+fun main() { }

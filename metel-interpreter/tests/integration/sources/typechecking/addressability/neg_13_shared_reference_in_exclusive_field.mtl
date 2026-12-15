@@ -1,0 +1,6 @@
+struct Holder { slot: &var i64 }
+
+fun main() {
+    var n := 0;
+    let h := Holder(slot = &n); // ERROR[T0001]
+}

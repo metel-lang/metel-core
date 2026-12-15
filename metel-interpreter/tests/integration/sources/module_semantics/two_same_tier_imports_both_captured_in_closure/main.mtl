@@ -1,6 +1,6 @@
 import left::left_val;         
 import right::right_val;         
-fun make_combiner() -> || -> i64 {         
+fun make_combiner() -> fun(): i64 {
     return || -> i64 { return left_val() + right_val(); };         
 }         
 fun main() {         

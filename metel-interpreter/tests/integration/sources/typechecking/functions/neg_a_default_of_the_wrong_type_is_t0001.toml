@@ -1,0 +1,7 @@
+[options]
+error = ["T0001"]
+spec = ["spec.functions.default-parameter-values.legality-1"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"

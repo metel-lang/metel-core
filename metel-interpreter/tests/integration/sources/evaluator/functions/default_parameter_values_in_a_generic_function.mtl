@@ -1,0 +1,10 @@
+// RFC-0248 (metel-core#2352): a generic function may declare defaults, and its body, defaults prologue
+// included, is move-checked like any other generic body.
+fun repeat<T: Display>(item: T, times: i64 := 2) -> String {
+    "${item}x${times}"
+}
+
+fun main() {
+    assert(repeat(5, ..) == "5x2");
+    assert(repeat("a", times = 3, ..) == "ax3");
+}

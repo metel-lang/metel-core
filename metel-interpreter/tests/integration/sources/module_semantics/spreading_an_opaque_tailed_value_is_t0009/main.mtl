@@ -1,0 +1,13 @@
+// RFC-0253 (open-rows legality-8): an opaque tail is never spread; `.{ ..h }` would move the private
+// `fd` into an anonymous record.
+import h::Handle;
+import h::open;
+
+fun s<..R>(h: Handle.{ .name, R }) -> i64 {
+    let x := .{ ..h };
+    1
+}
+
+fun main() {
+    s(open("abc".to_string()));
+}

@@ -1,0 +1,11 @@
+// metel-core#2159: a result widened to `once` is consumed by its call.
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun make() -> fun(i64): i64 { inc }
+
+fun main() {
+    let m: fun(): once fun(i64): i64 := make;
+    let f := m();
+    let a := f(1);
+    let b := f(1);
+}

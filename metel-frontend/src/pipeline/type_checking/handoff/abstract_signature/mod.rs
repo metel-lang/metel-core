@@ -166,8 +166,13 @@ fn signature_variables(ty: &InferType, scheme: &TypeScheme, ordered: &mut Vec<Ty
             }
             signature_variables(result, scheme, ordered);
         }
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
+        InferType::Record(fields) => {
             for (_, ty) in fields {
+                signature_variables(ty, scheme, ordered);
+            }
+        }
+        InferType::Residual { args, fields, .. } => {
+            for ty in args.iter().chain(fields.iter().map(|(_, ty)| ty)) {
                 signature_variables(ty, scheme, ordered);
             }
         }
@@ -266,11 +271,16 @@ impl SignatureFreezer<'_> {
                     }
                 }
             }
-            InferType::Residual { brand, fields } => AbstractType::Residual {
+            InferType::Residual { brand, fields, .. } => AbstractType::Residual {
                 brand: brand.clone(),
                 fields: self.fields(fields)?,
             },
-            InferType::Dyn { aspect, type_args } => AbstractType::Dyn {
+            InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } => AbstractType::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 arguments: self.items(type_args)?,
             },

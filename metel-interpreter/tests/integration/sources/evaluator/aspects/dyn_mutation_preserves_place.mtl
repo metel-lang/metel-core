@@ -1,0 +1,20 @@
+aspect Counter { fun inc(&var self); fun get(&self) -> i64; }
+struct C { n: i64 }
+extend C: Counter { fun inc(&var self) { self.n = self.n + 1; } fun get(&self) -> i64 { self.n } }
+struct Holder { item: dyn Counter }
+struct Plain { item: C }
+fun main() {
+    var h := Holder(item = C(n = 0));
+    h.item.inc();
+    assert(h.item.get() == 1);
+    var p := Plain(item = C(n = 0));
+    let c: &var dyn Counter := &var p.item; c.inc();
+    assert(p.item.n == 1);
+
+    var xs: [dyn Counter] := [C(n = 1), C(n = 3)];
+    xs[0].inc();
+    assert(xs[0].get() == 2);
+    let d: &var dyn Counter := &var xs[1];
+    d.inc();
+    assert(xs[1].get() == 4);
+}

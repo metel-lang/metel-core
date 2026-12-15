@@ -1,0 +1,4 @@
+aspect Inspect { fun inspect(&self) -> i64; }
+extend<..R> .{ .id: i64, R }: Inspect { fun inspect(&self) -> i64 { self.id } }
+fun inspect<T: .{ .id: i64, .. }>(x: &T) -> i64 { x.inspect() }
+fun main() {}

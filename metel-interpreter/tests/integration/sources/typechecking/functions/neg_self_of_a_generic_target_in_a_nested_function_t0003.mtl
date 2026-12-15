@@ -1,0 +1,11 @@
+// metel-core#2498: under a generic target `Self` names the block's type parameters, which a local function
+// cannot use yet; the diagnostic says so and points at a closure.
+aspect Keep {
+    fun id(self) -> Self {
+        fun local(x: Self) -> Self { x }
+        local(self)
+    }
+}
+struct W<T> { t: T }
+extend<T> W<T>: Keep {}
+fun main() { assert(W(t = 5).id().t == 5); }

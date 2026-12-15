@@ -1,0 +1,33 @@
+// metel-core#2482: `T` occurs in no parameter and not in the result, and its bound declares a function
+// without a receiver, so each call passes the type `T` stands for: from explicit type arguments, or a generic
+// caller's own type parameter, through any depth of generic callers.
+aspect Build { fun make(a: i64) -> Self; fun size() -> i64; }
+aspect Named requires Build { fun name(self) -> String; }
+struct X { n: i64 }
+struct Y { s: String }
+extend X: Build { fun make(a: i64) -> X { X(n = a) } fun size() -> i64 { 7 } }
+extend Y: Build { fun make(a: i64) -> Y { Y(s = "y") } fun size() -> i64 { 9 } }
+extend X: Named { fun name(self) -> String { "x" } }
+
+fun count<T: Build>() -> i64 { T::make(1); T::size() }
+// The evidence parameter beside an ordinary one: type arguments bind in declaration order.
+fun sized<T: Build, U>(u: U) -> U { T::size(); u }
+// A function the bound's required aspect declares.
+fun through<T: Named>() -> i64 { T::size() }
+// A generic caller passes its own type parameter on.
+fun twice<U: Build>() -> i64 { count::<U>() * 2 }
+fun both<A: Build, B: Build>() -> i64 { twice::<A>() + twice::<B>() }
+// A type parameter the call infers from an argument, passed on to a call that cannot infer it.
+fun via<T: Build>(t: T) -> i64 { count::<T>() }
+// A bounded parameter the body does not call through still needs nothing at the call.
+fun unused<T>() -> i64 { 5 }
+
+fun main() {
+    assert(count::<X>() == 7);
+    assert(count::<Y>() == 9);
+    assert(sized::<Y, String>("a") == "a");
+    assert(through::<X>() == 7);
+    assert(both::<X, Y>() == 32);
+    assert(via(Y(s = "v")) == 9);
+    assert(unused() == 5);
+}

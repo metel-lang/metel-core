@@ -1,0 +1,26 @@
+// metel-core#2472: `Packet<..Point>` is `Packet<..{ .x: i64, .y: i64 }>`: `..Point` as a row argument is
+// the public fields of the struct, in a let annotation, a parameter, a return type and a struct field,
+// for a struct declared later and for one with a private field (not part of the row).
+struct Point { pub x: i64, pub y: i64 }
+struct Secret { pub id: i64, hidden: i64 }
+struct Packet<..R> { pub data: .{ R } }
+struct Holder { pub inner: Packet<..Point> }
+
+fun make() -> Packet<..Point> { Packet(data = .{ .x = 1, .y = 2 }) }
+fun id_of(p: &Packet<..Secret>) -> i64 { p.data.id }
+fun later(p: Packet<..Later>) -> i64 { p.data.n }
+fun pass<..R>(p: Packet<R>) -> Packet<R> { p }
+struct Later { pub n: i64 }
+
+fun main() {
+    let p: Packet<..Point> := Packet(data = .{ .x = 1, .y = 2 });
+    assert(p.data.x == 1);
+    let h := Holder(inner = make());
+    assert(h.inner.data.y == 2);
+    let q: Packet<..Point> := pass(make());
+    assert(q.data.x == 1);
+    let s: Packet<..Secret> := Packet(data = .{ .id = 7 });
+    assert(id_of(&s) == 7);
+    assert(later(Packet(data = .{ .n = 3 })) == 3);
+    let e: Packet<..i32> := Packet(data = .{});
+}

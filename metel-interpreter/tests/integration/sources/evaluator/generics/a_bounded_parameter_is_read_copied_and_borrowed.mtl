@@ -1,0 +1,14 @@
+// RFC-0254 (row-bounds legality-11): through a bounded `T` a field is read, copied when `Copy`, and
+// borrowed shared.
+fun peek<T: .{ .name: String, .. }>(v: &T) -> &String { &v.name }
+
+fun total<T: .{ .a: i64, .b: i64, .. }>(v: T) -> i64 {
+    let a := v.a;
+    a + v.b
+}
+
+fun main() {
+    let r := .{ .name = "n".to_string(), .k = 1 };
+    assert(*peek(&r) == "n");
+    assert(total(.{ .a = 1, .b = 2, .c = 3 }) == 3);
+}

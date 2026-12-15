@@ -22,6 +22,12 @@ struct Environment<'a> {
     types: HashMap<BindingId, AbstractType>,
     names: HashMap<String, String>,
     borrowed_captures: HashSet<BindingId>,
+    /// See [`FlowState::mark_reusable_capture`].
+    reusable_captures: HashSet<BindingId>,
+    /// The by-value captures of a closure that is neither `var` nor `once`, which nothing may write.
+    reading_captures: HashSet<BindingId>,
+    /// The captures a closure holds by `[&x]`, which cannot authorize a write.
+    shared_captures: HashSet<BindingId>,
     borrowed_array_bindings: HashSet<BindingId>,
     /// The written names of the definition's type parameters, for messages.
     parameter_names: HashMap<AbstractParameterId, String>,
@@ -114,18 +120,19 @@ impl Checker<'_> {
     ) -> bool {
         let body = match &fun.abstract_body {
             Some(AbstractBodyPreparation::Typed(body)) => body,
-            Some(AbstractBodyPreparation::Pending { reason }) => {
+            other => {
+                let reason = match other {
+                    Some(AbstractBodyPreparation::Pending { reason }) => reason.clone(),
+                    // Type checking reports it as T0008 before move checking runs.
+                    Some(AbstractBodyPreparation::NonExhaustiveMatch { .. }) => {
+                        "a match misses a case (T0008)".to_string()
+                    }
+                    _ => "definition has no retained abstract body".to_string(),
+                };
                 return self.record_abstract_fallback(
                     fun,
                     super::AbstractBodyFallbackStage::Preparation,
-                    reason.clone(),
-                );
-            }
-            None => {
-                return self.record_abstract_fallback(
-                    fun,
-                    super::AbstractBodyFallbackStage::Preparation,
-                    "definition has no retained abstract body".to_string(),
+                    reason,
                 );
             }
         };
@@ -165,6 +172,9 @@ impl Checker<'_> {
                 .map(|(binding, name)| (binding_key(*binding), name.clone()))
                 .collect(),
             borrowed_captures: HashSet::new(),
+            reusable_captures: HashSet::new(),
+            reading_captures: HashSet::new(),
+            shared_captures: HashSet::new(),
             borrowed_array_bindings: HashSet::new(),
             parameter_names: signature
                 .parameters
@@ -440,6 +450,15 @@ impl Checker<'_> {
             false
         };
         if !copy || nominal_remainder {
+            if env.reusable_captures.contains(&abstract_place.binding) {
+                let diagnostic_place = source_place(expr).unwrap_or_else(|| place.clone());
+                self.report_illegal_move(
+                    &diagnostic_place,
+                    expr.span.clone(),
+                    abstract_type_bucket(&expr.ty),
+                    MoveViolationKind::ConsumedCaptureWithoutOnce,
+                );
+            }
             let reason = if copy {
                 None
             } else {
@@ -621,7 +640,7 @@ impl Checker<'_> {
         }
         let drop = self
             .registry
-            .resolve_type_id(&["std".to_string(), "core".to_string()], "Drop");
+            .resolve_type_id(&["std".to_string(), "core".to_string()], "Deinit");
         if self.abstract_is_copy(ty, env)? || facts.iter().any(|fact| fact.negative.iter().any(|bound| matches!(bound, AbstractBound::Aspect(aspect) if Some(aspect.identity) == drop))) {
             return Ok(());
         }
@@ -699,8 +718,13 @@ impl Checker<'_> {
                 self.consume_abstract_record(fields, spread.as_ref(), env, state)
             }
             AbstractExprKind::Borrow {
-                value, temporary, ..
+                value,
+                temporary,
+                mutable,
             } => {
+                if *mutable && !*temporary {
+                    self.check_abstract_capture_write(value, env, true);
+                }
                 if *temporary {
                     self.consume_abstract_expr(value, env, state, MoveCause::Other)
                 } else {
@@ -710,17 +734,30 @@ impl Checker<'_> {
             AbstractExprKind::Assign { .. } => self.observe_abstract_assignment(expr, env, state),
             AbstractExprKind::Call(call) => {
                 let AbstractType::Function {
-                    call: multiplicity, ..
+                    call: multiplicity,
+                    mutation,
+                    ..
                 } = &call.signature
                 else {
                     return Err("abstract call has no callable contract".to_string());
                 };
+                // Calling a `var` function writes the callable, which a `[&f]` capture cannot authorize; a
+                // by-value capture's permission is its closure's (legality-30).
+                if *mutation == crate::data::types::CallMutation::Mutating {
+                    self.check_abstract_capture_write(&call.callee, env, false);
+                }
+                if call.order.input_first() {
+                    self.consume_abstract_argument(&call.arguments[0], env, state)?;
+                    if state.diverged {
+                        return Ok(());
+                    }
+                }
                 if *multiplicity == CallMultiplicity::Once {
                     self.consume_abstract_receiver(&call.callee, env, state, MoveCause::Other)?;
                 } else {
                     self.observe_abstract_expr(&call.callee, env, state)?;
                 }
-                self.consume_abstract_arguments(&call.arguments, env, state)
+                self.consume_remaining_abstract_arguments(&call.arguments, &call.order, env, state)
             }
             AbstractExprKind::MethodCall(call) => {
                 self.observe_abstract_method_call(call, env, state)
@@ -746,6 +783,26 @@ impl Checker<'_> {
         else {
             return Err("abstract assignment lost its retained operation".to_string());
         };
+        {
+            let written = ownership_place(*target, projections);
+            let kind = if env.shared_captures.contains(target) {
+                Some(MoveViolationKind::WriteThroughSharedCapture)
+            } else if env.reading_captures.contains(target)
+                && crate::ownership::flow_state::writes_capture_memory(&written)
+            {
+                Some(MoveViolationKind::WriteToCaptureWithoutVar)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                self.report_illegal_move(
+                    &written,
+                    expr.span.clone(),
+                    abstract_type_bucket(&value.ty),
+                    kind,
+                );
+            }
+        }
         self.consume_abstract_expr(value, env, state, MoveCause::Other)?;
         if state.diverged {
             return Ok(());
@@ -770,6 +827,39 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// A write through `expr`: a `[&x]` capture refuses it, and so does a by-value capture of a closure that is
+    /// neither `var` nor `once` where `by_value_too` (legality-25).
+    fn check_abstract_capture_write(
+        &mut self,
+        expr: &AbstractExpr,
+        env: &Environment<'_>,
+        by_value_too: bool,
+    ) {
+        let Some(place) = expr.place() else {
+            return;
+        };
+        let kind = if env.shared_captures.contains(&place.binding) {
+            MoveViolationKind::WriteThroughSharedCapture
+        } else if by_value_too
+            && env.reading_captures.contains(&place.binding)
+            && crate::ownership::flow_state::writes_capture_memory(&ownership_place(
+                place.binding,
+                &place.projections,
+            ))
+        {
+            MoveViolationKind::WriteToCaptureWithoutVar
+        } else {
+            return;
+        };
+        let written = ownership_place(place.binding, &place.projections);
+        self.report_illegal_move(
+            &written,
+            expr.span.clone(),
+            abstract_type_bucket(&expr.ty),
+            kind,
+        );
+    }
+
     fn borrow_abstract_receiver(
         &mut self,
         receiver: &AbstractExpr,
@@ -789,12 +879,40 @@ impl Checker<'_> {
         env: &mut Environment<'_>,
         state: &mut FlowState,
     ) -> Result<(), String> {
+        if call.order.input_first() {
+            self.consume_abstract_argument(&call.arguments[0], env, state)?;
+            if state.diverged {
+                return Ok(());
+            }
+        }
+        if call.receiver_mode == AbstractReceiverMode::MutableReference {
+            self.check_abstract_capture_write(&call.receiver, env, true);
+        }
         if call.receiver_mode == AbstractReceiverMode::Value {
             self.consume_abstract_receiver(&call.receiver, env, state, MoveCause::ByValueReceiver)?;
         } else {
             self.borrow_abstract_receiver(&call.receiver, env, state)?;
         }
-        self.consume_abstract_arguments(&call.arguments, env, state)
+        if let crate::data::abstract_body::AbstractMethodOrigin::Aspect(aspect) = call.origin
+            && crate::identity::symbols::is_callable_aspect(aspect)
+            && let [argument] = call.arguments.as_slice()
+            && let AbstractExprKind::RecordLiteral {
+                fields,
+                spread: None,
+            } = &argument.value.kind
+        {
+            // RFC-0161 (metel-core#2136): the row of a callable aspect's method stands for the
+            // arguments of the call `e(args)`; an `&var` one is reborrowed, as for a parameter.
+            for (_, value) in fields {
+                if matches!(value.ty, AbstractType::MutReference(_)) {
+                    self.observe_abstract_expr(value, env, state)?;
+                } else {
+                    self.consume_abstract_expr(value, env, state, MoveCause::Other)?;
+                }
+            }
+            return Ok(());
+        }
+        self.consume_remaining_abstract_arguments(&call.arguments, &call.order, env, state)
     }
 
     fn observe_abstract_place_inputs(
@@ -857,20 +975,34 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn consume_abstract_arguments(
+    fn consume_remaining_abstract_arguments(
         &mut self,
         arguments: &[crate::data::abstract_body::AbstractArgument],
+        order: &crate::data::typed_ast::CallOrder,
         env: &mut Environment<'_>,
         state: &mut FlowState,
     ) -> Result<(), String> {
-        for argument in arguments {
-            if argument.mode == AbstractPassingMode::MutableReference {
-                self.observe_abstract_expr(&argument.value, env, state)?;
-            } else {
-                self.consume_abstract_expr(&argument.value, env, state, MoveCause::Other)?;
+        for index in order.remaining_indices(arguments.len()) {
+            if order.input_first() && state.diverged {
+                break;
             }
+            self.consume_abstract_argument(&arguments[index], env, state)?;
         }
         Ok(())
+    }
+
+    fn consume_abstract_argument(
+        &mut self,
+        argument: &crate::data::abstract_body::AbstractArgument,
+        env: &mut Environment<'_>,
+        state: &mut FlowState,
+    ) -> Result<(), String> {
+        if argument.mode == AbstractPassingMode::MutableReference {
+            self.check_abstract_capture_write(&argument.value, env, true);
+            self.observe_abstract_expr(&argument.value, env, state)
+        } else {
+            self.consume_abstract_expr(&argument.value, env, state, MoveCause::Other)
+        }
     }
 
     fn consume_abstract_receiver(
@@ -898,14 +1030,20 @@ impl Checker<'_> {
         state: &mut FlowState,
     ) -> Result<(), String> {
         let mut inner = env.clone();
+        inner.reusable_captures.clear();
+        inner.reading_captures.clear();
+        inner.shared_captures.clear();
         let mut closure_state = FlowState::default();
         closure_state.push_scope();
         for capture in &closure.captures {
             if capture.mode == AbstractCaptureMode::ImplicitCopy
                 && !self.abstract_is_copy(&capture.ty, env)?
             {
-                return Err(
-                    "implicit closure capture lacks a definition-time Copy proof".to_string(),
+                self.report_illegal_move(
+                    &Place::new(capture.name.clone()),
+                    capture.span.clone(),
+                    abstract_type_bucket(&capture.ty),
+                    MoveViolationKind::ImplicitCaptureNotCopy,
                 );
             }
             let owned = matches!(
@@ -921,7 +1059,10 @@ impl Checker<'_> {
             };
             env.names
                 .insert(binding_key(capture.binding), capture.name.clone());
-            if capture.mode == AbstractCaptureMode::Owned {
+            if let Some(init) = &capture.init {
+                // RFC-0273: the initializer is ordinary enclosing code, taken at its own position in the list.
+                self.consume_abstract_expr(init, env, state, MoveCause::Other)?;
+            } else if capture.mode == AbstractCaptureMode::Owned {
                 self.consume_abstract_expr(&value, env, state, MoveCause::Other)?;
             } else {
                 self.observe_abstract_expr(&value, env, state)?;
@@ -934,6 +1075,27 @@ impl Checker<'_> {
                 },
                 &mut closure_state,
             );
+            let by_value = matches!(
+                capture.mode,
+                AbstractCaptureMode::Owned | AbstractCaptureMode::Clone
+            );
+            if by_value && closure.call != CallMultiplicity::Once && !closure.used_once {
+                inner.reusable_captures.insert(capture.binding);
+            }
+            if matches!(
+                capture.mode,
+                AbstractCaptureMode::Owned
+                    | AbstractCaptureMode::Clone
+                    | AbstractCaptureMode::ImplicitCopy
+            ) && closure.call != CallMultiplicity::Once
+                && !closure.used_once
+                && closure.mutation != crate::data::types::CallMutation::Mutating
+            {
+                inner.reading_captures.insert(capture.binding);
+            }
+            if capture.mode == AbstractCaptureMode::SharedReference {
+                inner.shared_captures.insert(capture.binding);
+            }
             if owned {
                 inner.borrowed_captures.remove(&capture.binding);
                 inner.borrowed_array_bindings.remove(&capture.binding);
@@ -1074,7 +1236,12 @@ impl Checker<'_> {
         env: &mut Environment<'_>,
         state: &mut FlowState,
     ) -> Result<(), String> {
-        if !self.abstract_is_copy(&expr.ty, env)? {
+        // A non-`Copy` field moves out of an owned temporary, whose other fields end with it (metel-core#1771). Moving
+        // through a reference or out of a `Deinit` value is illegal; a temporary has no place to name in that
+        // diagnostic yet, so such a body stays unanalysed rather than accepted.
+        if !self.abstract_is_copy(&expr.ty, env)?
+            && self.abstract_illegal_move(expr, env)?.is_some()
+        {
             return Err("temporary projection ownership contract is not yet retained".to_string());
         }
         let mut root = expr;
@@ -1157,7 +1324,22 @@ impl Checker<'_> {
         if dereferenced_type(&object.ty).is_some() {
             return Ok(Some(MoveViolationKind::MoveOutOfReference));
         }
-        if self.abstract_has_aspect(&object.ty, env, "Drop")? {
+        // RFC-0254 (row-bounds legality-11): a bound describes what the body sees, not what it
+        // owns; nothing is moved out of a declared, row-bounded type parameter.
+        if let AbstractType::Parameter(id) = &object.ty
+            && env.equal_parameter_facts(*id)?.iter().any(|facts| {
+                facts.record_kind
+                    && !facts.row_kind
+                    && !facts.open_row_parameter
+                    && facts
+                        .positive
+                        .iter()
+                        .any(|bound| matches!(bound, AbstractBound::Row { .. }))
+            })
+        {
+            return Ok(Some(MoveViolationKind::MoveOutOfBoundedParameter));
+        }
+        if self.abstract_has_aspect(&object.ty, env, "Deinit")? {
             return Ok(Some(MoveViolationKind::PartialMoveOfDropType));
         }
         self.abstract_illegal_move(object, env)
@@ -1190,8 +1372,15 @@ impl Checker<'_> {
                 }
                 return Ok(());
             }
-            AbstractMatchPattern::Record(pattern) => {
-                return self.check_abstract_record_pattern(pattern, scrutinee, env, state);
+            AbstractMatchPattern::Record(record) => {
+                // The match already consumed a scrutinee with no place (a tuple built in place, a call's
+                // result): the arm binds from that value and must not evaluate it again (metel-core#2090).
+                if scrutinee.place().is_none() {
+                    self.abstract_record_destructor_absence(&scrutinee.ty, env)?;
+                    Self::bind_pattern_bindings(pattern, env, state);
+                    return Ok(());
+                }
+                return self.check_abstract_record_pattern(record, scrutinee, env, state);
             }
             AbstractMatchPattern::Variant { bindings, .. } => {
                 bindings.iter().map(|(_, binding)| binding).collect()
@@ -1319,26 +1508,9 @@ impl Checker<'_> {
             }
             _ => match self.abstract_has_aspect(ty, env, self.registry.implicit_aspect_name()) {
                 Ok(copy) => Ok(copy),
-                Err(reason)
-                    if reason.starts_with(UNDECIDED_NOMINAL) && self.is_nominal_record(ty) =>
-                {
-                    // The standard record `Copy` implementation is conditional
-                    // on its row. Without a proof a generic body may still
-                    // consume the record, so model this operation as a move.
-                    Ok(false)
-                }
                 Err(reason) => Err(reason),
             },
         }
-    }
-
-    fn is_nominal_record(&self, ty: &AbstractType) -> bool {
-        matches!(
-            ty,
-            AbstractType::Named { identity, .. }
-                if identity.get().and_then(|id| self.registry.visible_type_kind_by_id(id))
-                    == Some(crate::pipeline::type_checking::type_engine::VisibleTypeKind::Record)
-        )
     }
 
     fn abstract_items_copy<'a>(
@@ -1597,7 +1769,7 @@ impl Checker<'_> {
                         }
                         crate::data::abstract_body::AbstractNominalAspect::Conditional => None,
                     },
-                    "Drop" => match fact.drop {
+                    "Deinit" => match fact.drop {
                         crate::data::abstract_body::AbstractNominalAspect::Proven(value) => {
                             Some(value)
                         }
@@ -1606,13 +1778,19 @@ impl Checker<'_> {
                     _ => None,
                 })
                 .ok_or_else(|| undecided(UNDECIDED_NOMINAL, &describe(ty))),
-            // A residual exists only after a partial move, and partially moving a `Drop`
-            // type is itself rejected, so a residual never carries `Drop`. Drop dispatch
+            // A residual exists only after a partial move, and partially moving a `Deinit`
+            // type is itself rejected, so a residual never carries `Deinit`. Drop dispatch
             // against a narrowed residual is specified as not implemented.
-            AbstractType::Residual { .. } if name == "Drop" => Ok(false),
-            AbstractType::Residual { .. } | AbstractType::Dyn { .. } => {
-                Err(undecided(UNDECIDED_RESIDUAL, &describe(ty)))
-            }
+            AbstractType::Residual { .. } if name == "Deinit" => Ok(false),
+            // An aspect object is never `Copy` (RFC-0008); a callable object over a written row reaches this
+            // check as its function type. Other bounds are answered as for the erased interface (metel-core#2370).
+            AbstractType::Dyn { .. } if name == self.registry.implicit_aspect_name() => Ok(false),
+            AbstractType::Dyn {
+                aspect, aspect_id, ..
+            } => Ok(self
+                .registry
+                .erased_aspect_supports_bound(env.module, aspect, *aspect_id, name)),
+            AbstractType::Residual { .. } => Err(undecided(UNDECIDED_RESIDUAL, &describe(ty))),
             _ => Ok(false),
         }
     }

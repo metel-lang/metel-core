@@ -1,10 +1,10 @@
 // Returns a closure that closes over a counter, incrementing on each call.
-fun make_counter(start: i64) -> var || -> i64 {
+fun make_counter(start: i64) -> var fun(): i64 {
     var n := start;
     var || -> i64 { n += 1; n }
 }
 // Closure that captures two variables from different outer scopes.
-fun make_between(lo: i64, hi: i64) -> |i64| -> boolean {
+fun make_between(lo: i64, hi: i64) -> fun(i64): boolean {
     |x: i64| -> boolean { (x >= lo) && (x <= hi) }
 }
 

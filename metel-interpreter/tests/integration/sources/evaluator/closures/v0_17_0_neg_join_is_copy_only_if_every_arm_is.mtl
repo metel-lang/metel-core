@@ -1,0 +1,9 @@
+// RFC-0262: two arms with the same capability that differ in `Copy` join as not `Copy`, so the call consumes the value.
+fun main() {
+    let t := "bb".to_string();
+    let a := once || { 1 };
+    let b := [t] once || { let u := t; u.len() };
+    let f := if (false) { a } else { b };
+    assert(f() == 2);
+    assert(f() == 2);
+}

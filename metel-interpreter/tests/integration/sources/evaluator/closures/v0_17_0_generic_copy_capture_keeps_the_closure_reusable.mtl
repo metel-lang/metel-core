@@ -1,0 +1,10 @@
+// metel-core#2394 (legality-8): a capture of a generic type that is `Copy` is not consumed by returning
+// it, so the literal stays reusable and fills a reusable slot.
+fun run<T: Copy>(x: T) -> fun(): T {
+    [x] || { x }
+}
+fun main() {
+    let f := run(7);
+    assert(f() == 7);
+    assert(f() == 7);
+}

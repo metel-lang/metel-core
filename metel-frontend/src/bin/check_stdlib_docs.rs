@@ -98,8 +98,8 @@ fn render_type(t: &TypeExpr) -> String {
         TypeExpr::Reference(inner) => format!("&{}", render_type(inner)),
         TypeExpr::MutReference(inner) => format!("&var {}", render_type(inner)),
         // The doc's own convention for a function-type parameter uses
-        // ordinary parens (`(T) -> U`), not the real `|T| -> U` written-type
-        // syntax (RFC-0154) -- e.g. `.map(f)`'s documented signature is
+        // ordinary parens (`(T) -> U`), not the real `fun(T): U` written-type
+        // syntax (RFC-0240) -- e.g. `.map(f)`'s documented signature is
         // `<U>((T) -> U) -> Option<U>`. Matched here, not the literal
         // source spelling, since that's what a correct row actually reads.
         TypeExpr::Fun {
@@ -392,9 +392,8 @@ fn check_surface(runtime_md: &str, surface: &Surface, problems: &mut Vec<String>
     }
 
     for row in &doc_rows {
-        // A name can be overloaded (`assert`'s one- and two-argument
-        // forms) -- accept the row if it matches *any* candidate with that
-        // name, not just the first found.
+        // Accept the row if it matches *any* candidate with that name, not just
+        // the first found.
         let candidates: Vec<&RealFn> = surface.real.iter().filter(|f| f.name == row.name).collect();
         if candidates.is_empty() {
             continue; // already reported above

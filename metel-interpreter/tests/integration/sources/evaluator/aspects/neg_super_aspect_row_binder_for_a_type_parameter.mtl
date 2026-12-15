@@ -1,0 +1,4 @@
+// metel-core#2136: a row binder cannot be passed to a type parameter.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect B<..R> requires Op<R> {}
+fun main() {}

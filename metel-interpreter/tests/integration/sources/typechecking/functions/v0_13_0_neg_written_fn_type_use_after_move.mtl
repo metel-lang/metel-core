@@ -9,7 +9,7 @@
 fun add_one(x: i64) -> i64 { x + 1 }
 
 fun main() {
-    let f: |i64| -> i64 := add_one;
+    let f: fun(i64): i64 := add_one;
     let a := f;          // moves `f`
     let b := f;          // moved-value error -- `f` is move-only under RFC-0166
     println(a(1) + b(2));

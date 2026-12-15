@@ -1,0 +1,13 @@
+// RFC-0253 (open-rows legality-8): outside `Handle`'s module, `R` in `Handle.{ .name, R }` binds the
+// private `fd` and is opaque, but it is still inferred and passed on in another residual anchored on
+// `Handle`.
+import h::Handle;
+import h::open;
+
+fun is_abc<..R>(h: Handle.{ .name, R }) -> boolean { h.name == "abc" }
+
+fun fwd<..R>(h: Handle.{ .name, R }) -> boolean { is_abc(h) }
+
+fun main() {
+    assert(fwd(open("abc".to_string())));
+}

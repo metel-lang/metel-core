@@ -1,0 +1,13 @@
+struct P {
+    name: String,
+    n: i64,
+}
+
+fun take(s: String) -> i64 { s.len() }
+
+// RFC-0262: a move out of a capture held by reference is an error, and `once` does not authorize it.
+fun main() {
+    let p := P(name = "a".to_string(), n = 1);
+    let c := [&p] once || { take(p.name) };
+    assert(c() == 1);
+}

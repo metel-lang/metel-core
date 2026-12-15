@@ -1,0 +1,10 @@
+// metel-core#2317: the same holds for an aspect with super-aspect entries.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+struct T {}
+extend T: Op<String> { fun op(&self, a: String) -> i64 { 1 } }
+struct U {}
+extend U: Op<i64> { fun op(&self, a: i64) -> i64 { 2 } }
+aspect Sub<A> requires Op<A> {}
+extend T: Sub<String> {}
+fun f<X: Sub<i64> + Sub<String>>(x: &X) {}
+fun main() { f(&T()); }

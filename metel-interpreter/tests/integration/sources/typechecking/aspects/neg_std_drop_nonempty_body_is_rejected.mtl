@@ -1,11 +1,11 @@
-// Until destructors are invoked, a `std::core::Drop` impl may only declare an
+// Until destructors are invoked, a `std::core::Deinit` impl may only declare an
 // empty `drop` body: cleanup code here would silently never run.
 struct Guard {
     v: i64,
 }
 
-extend Guard: Drop {
-    fun drop(&var self) {
+extend Guard: Deinit {
+    fun deinit(self) {
         let _unused := self.v;
     }
 }

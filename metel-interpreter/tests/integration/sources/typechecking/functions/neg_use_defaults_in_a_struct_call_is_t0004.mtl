@@ -1,0 +1,8 @@
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fun main() {
+    let _ := Point(x = 1, ..);
+}

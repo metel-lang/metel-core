@@ -15,12 +15,15 @@
 
 use std::collections::HashMap;
 
+mod bodies;
+mod composition;
 mod flows;
 use flows::{Aspects, Kind, Scope, Table};
 
 use crate::data::ast::{
     AspectProperty, Block, Bound, BoundHead, ClauseEntry, Decl, DeriveMark, FunDecl, GenericParam,
-    ImplBlock, NameSpan, NativeBinding, Param, Polarity, ReceiverKind, Span, TypeExpr, Visibility,
+    ImplBlock, NameSpan, NativeBinding, Param, Polarity, ReceiverKind, RowTail, Span, TypeExpr,
+    Visibility,
 };
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::{Namespace, SymbolId};
@@ -46,7 +49,51 @@ pub fn resolve_and_expand(
 ) -> Result<std::rc::Rc<ResolvedNames>, MetelError> {
     let names = crate::pipeline::name_resolution::name_resolver::resolve(graph)?;
     expand(graph, &names)?;
+    lower_chains(graph, &names)?;
     Ok(names)
+}
+
+/// Lower every `>->` chain (RFC-0258). A chain whose first operand's parameter count does not show in its
+/// declaration is counted from the operand's inferred type, which needs the program checked: each round checks it
+/// with the chains still unlowered, and lowers those whose count it found, until none is left or a round finds none
+/// (metel-core#2401).
+fn lower_chains(
+    graph: &mut ModuleGraph,
+    names: &std::rc::Rc<ResolvedNames>,
+) -> Result<(), MetelError> {
+    let mut known: HashMap<Span, usize> = HashMap::new();
+    loop {
+        let pending = composition::lower(graph, names, &known)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let probe = crate::pipeline::type_checking::chain_arity::probe(graph, names);
+        let before = known.len();
+        for span in &pending {
+            if let Some(Ok(count)) = probe.operands.get(span) {
+                known.insert(span.clone(), *count);
+            }
+        }
+        if known.len() == before {
+            let span = &pending[0];
+            return Err(match (probe.operands.get(span), probe.error) {
+                (Some(Err(ty)), _) => MetelError::type_error(
+                    TypeErrorCode::T0002,
+                    format!("the first operand of `>->` has type `{ty}`, which is not a function"),
+                    span,
+                ),
+                // The check stopped before the chain, so the error it stopped at is the one to fix first.
+                (_, Some(error)) => error,
+                _ => MetelError::type_error(
+                    TypeErrorCode::T0002,
+                    "the type of the first operand of `>->` is not known where the chain is checked, so its \
+                     parameter count is not either. Write a function type on it (`f: fun(i64): i64`), or \
+                     ascribe the operand, as in `(f: fun(i64, i64): i64) >-> g`",
+                    span,
+                ),
+            });
+        }
+    }
 }
 
 /// Write the impls of every struct, enum and record declaration's clauses, in place.
@@ -110,13 +157,7 @@ pub fn expand(graph: &mut ModuleGraph, names: &ResolvedNames) -> Result<(), Mete
     };
     for module in &mut graph.modules {
         let path = module.module_path.clone();
-        expand_decls(
-            &mut module.program.decls,
-            &path,
-            &ctx,
-            &[&module_flows],
-            true,
-        )?;
+        expand_decls(&mut module.program.decls, &path, &ctx, &[&module_flows])?;
     }
     Ok(())
 }
@@ -129,35 +170,17 @@ struct Ctx<'a> {
     flow_aspects: Aspects,
 }
 
-/// Expand a declaration list, and the declaration lists of the function bodies inside it.
-///
-/// `outer` holds the flow tables of the enclosing scopes, the module's first; a function body adds a table
-/// of its own local type declarations (`top` is the module's own list, which the module table covers).
+/// Expand one declaration scope. Enclosing tables precede the current scope's table.
 fn expand_decls(
     decls: &mut Vec<Decl>,
     module: &[String],
     ctx: &Ctx<'_>,
-    outer: &[&Table],
-    top: bool,
+    tables: &[&Table],
 ) -> Result<(), MetelError> {
-    let local;
-    let mut tables: Vec<&Table> = outer.to_vec();
-    if !top {
-        local = flows::local_table(decls, module, outer, ctx.names, &ctx.flow_aspects);
-        tables.push(&local);
-    }
-    let scope = Scope::new(&tables);
+    let scope = Scope::new(tables);
     let mut out: Vec<Decl> = Vec::with_capacity(decls.len());
     for mut decl in std::mem::take(decls) {
-        match &mut decl {
-            Decl::Fun(fun) => expand_decls(&mut fun.body.stmts, module, ctx, &tables, false)?,
-            Decl::Impl(block) => {
-                for method in &mut block.methods {
-                    expand_decls(&mut method.body.stmts, module, ctx, &tables, false)?;
-                }
-            }
-            _ => {}
-        }
+        bodies::expand_nested_bodies(&mut decl, module, ctx, tables)?;
         let impls = match &mut decl {
             Decl::Struct(sd) => {
                 let fields: Vec<TypeExpr> = sd.fields.iter().map(|f| f.type_ann.clone()).collect();
@@ -200,62 +223,7 @@ fn expand_decls(
         out.push(decl);
         out.extend(impls.into_iter().map(Decl::Impl));
     }
-    check_no_negative_copy(&out, module, ctx)?;
     *decls = out;
-    Ok(())
-}
-
-/// RFC-0224 rule 8: a type that derives `Copy` is `Copy` exactly by its flow, so a negative grant of `Copy`
-/// for it (`extend<T: Marker> Token<T>: !Copy;`) is an error at the grant. (A `Drop` impl is rejected by
-/// the `Copy: !Drop` exclusion, `T0015`.)
-fn check_no_negative_copy(
-    decls: &[Decl],
-    module: &[String],
-    ctx: &Ctx<'_>,
-) -> Result<(), MetelError> {
-    let Some(implicit) = ctx
-        .aspects
-        .iter()
-        .find(|(_, a)| a.implicit)
-        .map(|(id, _)| *id)
-    else {
-        return Ok(());
-    };
-    let is_copy = |block: &ImplBlock| {
-        block.aspect_name.as_deref().is_some_and(|name| {
-            super::coherence::resolve_id(ctx.names, module, name) == Some(implicit)
-        })
-    };
-    let target_name = |block: &ImplBlock| match &block.target_type {
-        TypeExpr::Named(name, ..) => Some(name.clone()),
-        _ => None,
-    };
-    let derived: std::collections::HashSet<String> = decls
-        .iter()
-        .filter_map(|d| match d {
-            Decl::Impl(b) if b.from_clause && b.polarity == Polarity::Positive && is_copy(b) => {
-                target_name(b)
-            }
-            _ => None,
-        })
-        .collect();
-    for decl in decls {
-        if let Decl::Impl(block) = decl
-            && !block.from_clause
-            && block.polarity == Polarity::Negative
-            && is_copy(block)
-            && let Some(name) = target_name(block)
-            && derived.contains(&name)
-        {
-            return Err(MetelError::type_error(
-                TypeErrorCode::T0015,
-                format!(
-                    "`{name}` derives `Copy`, so it is `Copy` exactly by its flow: a negative grant `extend {name}: !Copy` is an error (RFC-0224 rule 8)"
-                ),
-                &block.span,
-            ));
-        }
-    }
     Ok(())
 }
 
@@ -441,7 +409,17 @@ fn clause_impls(
     let args: Vec<TypeExpr> = decl
         .generics
         .iter()
-        .map(|g| TypeExpr::Named(g.name.clone(), Vec::new(), NameSpan(decl.span.clone())))
+        .map(|g| {
+            if g.is_row {
+                TypeExpr::RowArg(RowTail {
+                    var: Some(g.name.clone()),
+                    span: decl.span.clone(),
+                    bare: g.row_binder,
+                })
+            } else {
+                TypeExpr::Named(g.name.clone(), Vec::new(), NameSpan(decl.span.clone()))
+            }
+        })
         .collect();
     let target = TypeExpr::Named(decl.name.to_string(), args, NameSpan(decl.span.clone()));
     let entries = clause_entries(clauses);
@@ -486,6 +464,7 @@ fn clause_impls(
             ),
             aspect_name: Some(entry.name.clone()),
             aspect_type_args: Vec::new(),
+            bare_row_args: Vec::new(),
             target_type: target.clone(),
             where_clause: None,
             assoc_type_defs: Vec::new(),
@@ -762,6 +741,7 @@ fn derived_methods(
             receiver: Some(ReceiverKind::Ref),
             name: "self".into(),
             type_ann: None,
+            default: None,
             span: span.clone(),
         }],
         return_type: Some(return_type),

@@ -1,5 +1,5 @@
-// metel-core#1560: `let`, `var` and `fun` share the value namespace. Two `fun`s of one name are an
-// overload set (their duplicates are T0011), so only a `fun` beside a binding is reported here.
+// metel-core#1560: `let`, `var` and `fun` share the value namespace, so a `fun` beside a binding of
+// its name is a duplicate declaration.
 let x := 1;
 fun x() -> i64 { 2 }
 

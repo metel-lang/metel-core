@@ -1,0 +1,9 @@
+// RFC-0262 (legality-20): a `Copy` closure that is `once` is called on a copy, so it fills a reusable slot, but one
+// that is `var` does not: calling it twice would write the same environment twice.
+fun call_twice(f: fun(): i64) -> i64 { f() + f() }
+
+fun main() {
+    var n := 3;
+    let g := [n] var || { n += 1; n };
+    assert(call_twice(g) == 9);
+}

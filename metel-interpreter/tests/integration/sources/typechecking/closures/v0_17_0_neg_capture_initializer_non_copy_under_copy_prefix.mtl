@@ -1,0 +1,5 @@
+// RFC-0273 legality-34 and RFC-0219: `copy` asserts every capture is `Copy`, an initializer's included.
+fun main() {
+    let s := "x".to_string();
+    let f := [t = s.clone()] copy || { t.len() }; // ERROR[T0001]
+}

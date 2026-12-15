@@ -1,0 +1,47 @@
+// RFC-0248 (metel-core#2352): an aspect function without a receiver takes its defaults from the aspect
+// declaration too; each implementation receives the completed argument list. A default may read an
+// earlier parameter, and a generic implementing type is no different.
+aspect Shape {
+    fun make(side: i64 := 4, scale: i64 := side * 10) -> Self;
+}
+
+struct Square {
+    s: i64,
+}
+
+extend Square: Shape {
+    fun make(side: i64, scale: i64) -> Square {
+        Square(s = side + scale)
+    }
+}
+
+struct Pair {
+    s: i64,
+}
+
+extend Pair: Shape {
+    fun make(side: i64, scale: i64) -> Pair {
+        Pair(s = side * 1000 + scale)
+    }
+}
+
+struct Holder<T> {
+    s: i64,
+    items: [T],
+}
+
+extend<T> Holder<T>: Shape {
+    fun make(side: i64, scale: i64) -> Holder<T> {
+        Holder(s = side - scale, items = [])
+    }
+}
+
+fun main() {
+    assert(Square::make(..).s == 44);
+    assert(Square::make(1, ..).s == 11);
+    assert(Square::make(scale = 2, ..).s == 6);
+    assert(Square::make(1, 2).s == 3);
+    assert(Pair::make(..).s == 4040);
+    let h: Holder<i64> := Holder::make(..);
+    assert(h.s == -36);
+}

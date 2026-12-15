@@ -97,6 +97,26 @@ unify(fun(?t0) -> ?t0, fun(Int) -> Int) → ok, bind ?t0 = Int
 unify(?t0, Array(?t0))                 → error, occurs check
 ```
 
+`unify` is directional where one type is usable as another: the type found is on the left and the type
+expected on the right. `&var T` unifies with an expected `&T`, never the reverse, and below an `&var` or a
+function type the two reference types do not substitute at all. Construction instantiates a scheme with the
+expected type on the left, so that its variables are bound from the value, and goes through
+`unify_expected_found` there. One relaxation
+runs the other way: where a constraint's direction is known, a function taking `&T` is accepted for a
+parameter written `&var T` (`accept_shared_parameters`). It is not part of `unify` itself, whose callers
+do not all keep the order.
+Type arguments of a nominal type are likewise not weakened by `unify`: the same two paths rewrite an
+argument's `&var` to `&` only where `type_argument_is_covariant` finds that every field of the definition
+holds that parameter by value, and widen a function type argument's qualifiers (`copy`, many, reading) under the
+same condition (metel-core#2339). Siblings (branches, arms, array elements) that mix the two kinds are joined at
+`&T` first (`shared_reference_join`), and an annotation that writes `&T` is what the binding has.
+A callable object over a row parameter (`dyn CallMut<Args, Ret>`) stays an aspect object. `unify` meets a
+function type against it by binding `Args` to the function's parameters and `Ret` to its result, and accepts a
+function that is at least as strong, or exactly as strong behind `&var`. The function value is not packed: a
+callable aspect's method is called on it directly. A value of a nominal type erased to an aspect object whose
+arguments are still unknown takes them from the type's one unconditional impl of that aspect
+(`dyn_arguments_from_impl`, metel-core#2364).
+
 ### Substitution and Constraints
 
 A **substitution** is a map from type variables to types (`?t0 → Int`, `?t1 → String`). Applying a substitution replaces all variables in a type with their bindings.
@@ -196,19 +216,36 @@ InferContext {
 
 **`current_type_params` invariant:** set to the enclosing generic function's `name → TypeVar` map for the duration of `infer_fun_decl` / `infer_impl_method` body inference, and restored to the caller's map afterward via `swap_type_params`. Empty at top level and inside non-generic functions. All type annotations inside a function body (`let`, `var`, `for`-init, closure params) must resolve through `ann_to_infer(ann, ctx)` rather than the bare `type_expr_to_infer(ann)` so that param names resolve to their TypeVars instead of `Type::Named`.
 
+Method inference builds the receiver and resolves impl facts in the enclosing
+generic scope before adding method parameters. If a method shadows an enclosing
+binder, any retained type annotations in the impl's row bounds keep a distinct
+internal name for the enclosing binder. This also keeps those bounds attached
+to the correct variable in the retained body signature.
+
 **Row decomposition facts:** function and impl-method body scopes install typed
 `where` equations and open-parameter decompositions, together with their negative
 row bounds. A named open-parameter tail is recorded as a remainder derivation
-from the parameter's value type, so it remains available at calls even when the
-body only destructures it. Intermediate rows are quantified with the scheme;
-construction backfills chains independently of quantifier order. Following a
-decomposition must retain its final opaque tail;
-presence-only bounds do not enumerate that tail. Unification treats `{ ..R }`
-as `R` before variable binding, avoiding a false occurs check on this identity.
+from the parameter's underlying record type, including through a reference, so
+it remains available at calls even when the body only destructures it. Method
+scheme registration and body inference resolve tail names using the method's
+generic scope and its enclosing `extend` block. The scheme quantifies intermediate
+rows, and construction backfills chains independently of quantifier order.
+Following a decomposition retains its final opaque tail. Presence-only bounds
+leave that tail opaque. The solver tracks row binders
+and anonymous open-row parameters by type-variable identity. At a value boundary
+it can equate a known anonymous record with its own extracted row without
+binding the variable to itself through a projection. An ordinary parameter with
+a structural bound can still be nominal, so its extracted row stays distinct.
 Every source of a shared row tail remains a separate derivation, so two
 parameters cannot silently infer incompatible rows for the same `R`. Scheme
 instantiation reserves IDs beyond the scheme's own variables before allocating
 its fresh copies; imported registry IDs must not overlap the renaming range.
+
+A bare row binder in a nominal type argument lowers to its own type variable.
+A written `..T` keeps a deferred row projection until the source type is known.
+Constructor inference can recover a row argument from a symbolic row value or
+from the tail of a decomposition. Unification carries the anonymous-row proof
+into compound fields so an empty extension can retain the original row binder.
 
 `poly_env` takes precedence over `mono_env` in `ctx.lookup()`. Poly entries are automatically instantiated with fresh type variables on each lookup (let-polymorphism).
 
@@ -452,9 +489,11 @@ Definition retention is independent of caller polymorphism: a declared generic
 used only inside the method body still retains its binder and bounds.
 Record-target aspect methods are inferred at definition time through a separate
 definition-local `Self` parameter; this does not replace their call-site schemes
-or runtime dispatch. The receiver's nominal identity is distinct from its field
-row, even for a pure-tail target. Field-wise `Copy` evidence is not a nominal
-`Copy` grant, and a method-owned parameter may shadow an impl row name.
+or runtime dispatch. `Self` in a record-target impl is an anonymous record.
+Method selection for symbolic anonymous records checks the fixed fields and tail
+bounds together. A structural bound on an ordinary type parameter grants field
+access and leaves method selection to the parameter's aspect bounds. A
+method-owned parameter may shadow an impl row name.
 Shadowed impl names are alpha-renamed only in definition-local enclosing facts;
 the source method and runtime/call schemes are not rewritten. Selected structural
 call contracts retain the candidate's declaring aspect identity and receiver
@@ -590,13 +629,25 @@ substitution — recovering, from field values alone, what the value's own type
 tag never recorded. See ADR-0043 for the full reasoning and the rejected
 alternative (tagging `Value` itself).
 
+### Pipeline calls
+
+The parser inserts the pipeline input at argument zero and marks the call for
+input-first evaluation. Type inference and construction use ordinary call and
+constructor binding. For a method stage, they check the input before selecting
+the receiver so a move or read in the input sees the right place state.
+Construction keeps the typed input available when the binder later reaches its
+parameter slot. Typed and retained generic calls preserve the evaluation order
+separately from parameter order so both move checking and evaluation can visit
+a keyword stage in written order.
+
 ### Closure Body Expected Type
 
-Owned capture source types are recorded before entering the closure body, using
-the current narrowed type rather than its original declaration. Both typed and
-let-polymorphic closure nodes carry these entry facts. Ownership analysis consumes
-explicit owned captures from that snapshot, not from body reads after possible
-restoration, and also checks unused or shadowed captures. See
+Capture entry types describe the current narrowed values before the closure body
+runs. Move checking uses that snapshot and the capture mode to distinguish a
+move from a clone or borrow, including for unused captures. For restoration, the
+body keeps the owned binding's original type and starts with its captured partial
+moves. A polymorphic closure retains both facts for construction at call time.
+Changes to the body's flow state stay in the closure. See
 [ADR-0062](../../docs/architecture/decisions/adr-0062-owned-capture-entry-types.md).
 
 `Expr::Closure` construction passes `return_type.as_ref().map(|_| &ret_ty)` as the `expected_tail_ty` for `construct_block`. This is necessary so that enum variant literals with unmentioned type params (e.g. `Result::Ok { value }` in a `fun() -> Result<T,E>`) can resolve the unbound type argument from the annotation hint rather than failing with T0002. Closures without an explicit return annotation pass `None`.
@@ -895,6 +946,75 @@ Explicit forwarding checks the caller's positive and negative grants, including
 the existing `Copy`/`Drop` exclusion; it does not attach callee requirements to
 the caller's binder. This retained abstract contract does not replace runtime
 reconstruction, whose remaining unsupported forms can still report `I0010`.
+
+## `once` closures under the move check
+
+The move check holds every closure that is not `once` to legality-8: nothing may be moved out of a by-value or cloned
+capture, whatever expression moves it. It records the captures in the flow state, where a local of the same name
+shadows them. In a retained abstract body a closure keeps its written qualifier, so the boundary that widens it into a
+`once` function, or a field declared as one, marks it as used once.
+
+## Captured functions that are called
+
+Calling a captured `once` function consumes it and calling a captured `var` function mutates it (legality-8,
+legality-25). Syntax cannot tell either from an ordinary call, so both passes judge it from the callee's type:
+inference records the capture for the definition-time checks, and construction records it again from final types,
+because a generic body is reconstructed at a call without inference facts. A function reached through a reference is
+not counted.
+
+A `once` call needs the function itself. Both passes reject it when the callee is a reference, or when the closure
+holds the callee's root only by reference. A `once` field or element reached through a reference is a move out of that
+reference, which the move check rejects, as it does for any other value.
+
+## What a closure takes from its captures
+
+Legality-8 asks for `once` when a closure takes a non-`Copy` capture, or part of one. Both passes find this from two
+sources. A scan of the body reports names, field chains, nested by-value capture lists and `match` patterns; each pass
+judges `Copy` by the type of the part taken. Which method takes its receiver is known only once the call is resolved,
+so by-value receivers are recorded from resolved calls. The scan lists the positions it knows: a new form that moves a
+value must be added to it.
+
+## Aspect arguments and aspect row binders
+
+`AspectTypeArguments` keeps one argument list for each bound that names an aspect on a parameter, in the order
+written, so `X: Conv<i64> + Conv<String>` holds both; sources are combined with `merge_aspect_arguments`, never
+`extend`.
+
+Implementations of one aspect are told apart by their arguments. `impl_aspect_arguments` in `registry.rs` converts
+each argument of an `extend` header in full; the satisfaction table and the competing-method table both use it, and
+dropping an argument there makes two implementations look like one. A bound is compared against the recorded
+lists, then with `aspect_instance_supply`, which matches a declared header exactly and follows the aspect arguments
+its own conditions name; `erased_impl_site` uses the same match. The comparison runs at calls: of functions and of
+methods, whose schemes carry their block's and their own bounds' arguments. An `extend` parameter that only a
+bound mentions is not determined by a call and is left undecided.
+
+An aspect's row binder is lowered away while its declaration is parsed: in the aspect's method signatures and
+default bodies `.{ Args }` becomes the bare parameter `Args`, so substitution treats it like any other aspect
+argument. Other spellings of that row are rejected. In an `extend` header the bare binder `A` becomes `.{ A }`, and
+`ImplBlock::bare_row_args` records the position so that `check_aspect_row_arguments` can refuse it for a type
+parameter. That check also requires every argument of a row parameter to be a record. Bounds are not checked for
+this at their declaration; no implementation can satisfy one that names a non-record.
+
+A super-aspect entry may name arguments (`requires CallOnce<Args, Ret>`). `coherence/supers.rs` demands the
+implementation at those arguments from each `extend` of the declaring aspect, comparing canonical headers one way and
+ignoring their conditions, as the check without arguments does. Inside a generic body `proven_aspects` writes the
+entries out from a bound's own arguments; method calls through a bound, the witnesses construction follows and the
+interface of a `dyn` object all read it.
+
+Whether a type has an aspect at all is decided from the conditional entries, which hold aspect names only, so
+`condition_arguments_refuse` first rejects a type whose every matching conditional impl names condition arguments
+the bounded type does not implement. A condition on a type or at arguments the header's target does not fix is left
+to the instantiation that fixes them.
+
+The callable aspects (`CallOnce`, `CallMut`, `Call`) are declarations in `stdlib/core.mtl` with builtin
+identities. A written function type has no impl of them: `type_engine/callable.rs` answers both whether it has one
+(`infer_type_satisfies_aspect`) and at which arguments (`instance_supply`) from its qualifiers, parameters and
+result. Their methods are called through a bound; inference does not yet resolve them on a written function type directly (metel-core#2333), and
+construction accepts them there only so that a generic body can be rebuilt at run time. A blanket impl conditional on
+a callable aspect does not apply to a function type.
+
+An aspect argument that a call leaves undetermined is fixed by the only instance the bounded type has, jointly over
+the call's bounds (`check_aspect_arguments`); against generic or conditional impls it stays undecided.
 
 ## Known Limitations
 

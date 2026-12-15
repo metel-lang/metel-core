@@ -1,0 +1,7 @@
+// metel-core#2472: the row of an imported struct is its public fields: a private `z` is not part of it.
+import lib::Point;
+struct Packet<..R> { pub data: .{ R } }
+fun main() {
+    let p: Packet<..Point> := Packet(data = .{ .x = 1, .y = 2 });
+    assert(p.data.y == 2);
+}

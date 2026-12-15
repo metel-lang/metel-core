@@ -1,0 +1,6 @@
+// RFC-0228 section 1.2: the orphan rule looks at the aspect and the target; a local type as the
+// aspect's argument does not make `extend i64: Conv<MyType>` local to this module.
+import lib::Conv;
+struct MyType { n: i64 }
+extend i64: Conv<MyType> { fun conv(&self) -> MyType { MyType(n = 1) } }
+fun main() {}

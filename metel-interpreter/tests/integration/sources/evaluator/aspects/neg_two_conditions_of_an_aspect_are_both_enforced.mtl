@@ -1,0 +1,10 @@
+// metel-core#2317: a conditional implementation needs every argument list its conditions name.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+struct T {}
+extend T: Op<String> { fun op(&self, a: String) -> i64 { 1 } }
+struct U {}
+extend U: Op<i64> { fun op(&self, a: i64) -> i64 { 2 } }
+struct K<X> { x: X }
+extend<X> K<X>: Op<boolean> where X: Op<i64> + Op<String> { fun op(&self, a: boolean) -> i64 { 3 } }
+fun f<R: Op<boolean>>(r: &R) {}
+fun main() { f(&K(x = U())); }

@@ -1,0 +1,10 @@
+fun take(s: String) -> i64 { 1 }
+fun id(n: i64) -> i64 { n }
+
+fun main() {
+    let s := "a".to_string();
+    let first := [s] |n: i64| { take(s) + n };
+    let g := id >-> first;
+    assert(g(1) == 2);
+    assert(g(1) == 2);
+}

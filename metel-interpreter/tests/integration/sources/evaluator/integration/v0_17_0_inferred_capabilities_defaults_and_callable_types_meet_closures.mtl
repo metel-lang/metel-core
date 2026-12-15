@@ -1,0 +1,98 @@
+// v0.17.0 Function types stage gate: inferred closure capabilities and capture initializers (RFC-0262), default
+// parameter values (RFC-0248), written function types as callable objects (RFC-0232) and calls through type
+// parameters (RFC-0282), together with the closure and function features they meet.
+
+aspect Make {
+    fun make(base: i64, step: i64 := 1) -> Self;
+}
+copy struct Counter { n: i64 }
+extend Counter: Make {
+    fun make(base: i64, step: i64) -> Counter { Counter(n = base + step) }
+}
+
+// A default reads an earlier parameter; a keyword argument and `..` bind the rest.
+fun scale(x: i64, factor: i64 := 2, offset: i64 := factor * 10) -> i64 { x * factor + offset }
+
+// `T` is in no parameter: the call passes it (its result is the only use).
+fun fresh<T: Make>() -> T { T::make(5, ..) }
+fun fresh_by_keyword<T: Make>() -> T { T::make(step = 3, base = 1) }
+
+// Callable slots of each strength, and a nested callable parameter.
+fun call_reusable(f: fun(i64): i64) -> i64 { f(1) + f(2) }
+fun call_var(f: var fun(): i64) -> i64 {
+    var g := f;
+    g();
+    g()
+}
+fun call_once(f: once fun(): String) -> String { f() }
+fun twice_through(k: fun(fun(i64): i64): i64) -> i64 { k(|x: i64| { x + 1 }) }
+fun positive(x: i64) -> Option<i64> { if (x > 0) { Some(value = x) } else { None } }
+fun maybe_double(x: i64) -> Option<i64> {
+    let doubled := [x] || -> Option<i64> {
+        let n := positive(x)?;
+        Some(value = n * 2)
+    };
+    doubled()
+}
+fun apply<T, U>(f: fun(T): U, x: T) -> U { f(x) }
+
+fun main() {
+    // Defaults: `..`, a keyword argument, and a function with defaults as a full-arity value.
+    assert(scale(3, ..) == 26);
+    assert(scale(3, factor = 1, ..) == 13);
+    assert(scale(3, 4, 5) == 17);
+    let full: fun(i64, i64, i64): i64 := scale;
+    assert(full(1, 1, 1) == 2);
+    assert(call_reusable(|x: i64| { scale(x, offset = 0, ..) }) == 6);
+
+    // `T::make` through a bound, with the aspect's default and with keyword arguments.
+    let c: Counter := fresh();
+    assert(c.n == 6);
+    let k: Counter := fresh_by_keyword();
+    assert(k.n == 4);
+
+    // Inferred capabilities: a reading closure is reusable; one that writes a by-value capture is `var`, which it
+    // must write; one that moves its capture out is inferred `once`. Each fits a slot that asks for less.
+    let base := 10;
+    let reads := [base] |x: i64| { x + base };
+    assert(call_reusable(reads) == 23);
+    assert(reads(0) == 10);
+    var total := 0;
+    let bump := [total] var || { total += 1; total };
+    assert(call_var(bump) == 2);
+    assert(total == 0);
+    let name := "metel";
+    let give := [name] || { name };
+    assert(call_once(give) == "metel");
+
+    // A capture initializer runs once, when the literal is evaluated, in the order written.
+    let counted := [n = scale(1, ..), m = n0()] || { n + m };
+    assert(counted() == 22 + 7);
+    assert(counted() == 29);
+
+    // A conditional of closures has the strongest arm's capability; a `copy` closure may be duplicated.
+    let flag := true;
+    let pick := if (flag) { |x: i64| { x * 2 } } else { |x: i64| { x * 3 } };
+    assert(pick(4) == 8);
+    let doubled: copy fun(i64): i64 := [base] |x: i64| { x + base };
+    let again := doubled;
+    assert(doubled(1) + again(1) == 22);
+
+    // A captured callable is called through the least demanding aspect its type provides.
+    let inner: fun(i64): i64 := |x: i64| { x + 100 };
+    let outer := [inner] |x: i64| { inner(x) + 1 };
+    assert(outer(1) == 102);
+
+    // Nested callable types, `?` inside a closure, a named function as a value, and an explicit type argument.
+    assert(twice_through(|f: fun(i64): i64| { f(1) + f(2) }) == 5);
+    assert(maybe_double(4).unwrap_or(0) == 8);
+    assert(maybe_double(-1).is_none());
+    let named := scale;
+    assert(apply::<i64, i64>(|x: i64| { named(x, 1, 0) }, 9) == 9);
+
+    // A local function sees no locals; it is called with defaults like any named function.
+    fun local(x: i64, y: i64 := 1) -> i64 { x - y }
+    assert(local(5, ..) == 4);
+}
+
+fun n0() -> i64 { 7 }

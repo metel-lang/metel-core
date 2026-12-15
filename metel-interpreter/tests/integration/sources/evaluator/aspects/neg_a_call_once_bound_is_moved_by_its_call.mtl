@@ -1,0 +1,9 @@
+// metel-core#2136: through `CallOnce`, `e(args)` moves `e`, so it cannot be called twice.
+struct Token { n: i64 }
+extend Token: CallOnce<(), i64> { fun call_once(self, args: ()) -> i64 { self.n } }
+
+fun both<F: CallOnce<(), i64>>(f: F) -> i64 { f() + f() }
+
+fun main() {
+    let n := both(Token(n = 1));
+}

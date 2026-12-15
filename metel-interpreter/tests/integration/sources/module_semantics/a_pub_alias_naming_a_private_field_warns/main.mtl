@@ -1,0 +1,8 @@
+// RFC-0253 (visibility legality-5): `tok`'s `pub type Offset` names the private `Token.offset`, so no
+// other module can name it and its `pub` is inert: a warning, as for a public field on a private
+// struct.
+import tok::Kind;
+
+fun k(v: Kind) -> i64 { v.kind }
+
+fun main() {}

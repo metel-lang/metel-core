@@ -1,14 +1,14 @@
-record User { name: String }
+struct User { pub name: String }
 aspect Describe { fun describe(&self) -> String; }
 extend User: Describe {
     fun describe(&self) -> String { self.name.clone() }
 }
 
 type View := dyn Describe;
-type Callback := once || -> String;
+type Callback := once fun(): String;
 
 fun main() {
-    let user := User { name = "captured" };
+    let user := User(name = "captured");
     let view: View := user;
     let callback: Callback := [view] once || { view.describe() };
     assert(callback() == "captured");

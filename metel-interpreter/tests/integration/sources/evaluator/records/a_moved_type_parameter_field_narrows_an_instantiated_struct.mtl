@@ -1,0 +1,17 @@
+// metel-core#2470: moving a field whose declared type is a type parameter out of an instantiated generic struct
+// narrows it, as for a non-generic struct: `w` becomes `W<String>.{ .n }` after `w.value` moves out.
+struct W<T> { pub n: i64, pub value: T }
+struct P { pub n: i64, pub value: String }
+
+fun take_p(w: P.{ .n }) -> i64 { w.n }
+fun take_w(w: W<String>.{ .n }) -> i64 { w.n }
+
+fun main() {
+    let p := P(n = 2, value = "v".to_string());
+    let pv := p.value;
+    assert(take_p(p) == 2 && pv == "v");
+
+    let w := W(n = 2, value = "v".to_string());
+    let v := w.value;
+    assert(take_w(w) == 2 && v == "v");
+}

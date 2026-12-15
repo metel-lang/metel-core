@@ -1,0 +1,4 @@
+fun main() {
+    let g := |x: i64 := 1| { x };
+    let _ := g(2);
+}

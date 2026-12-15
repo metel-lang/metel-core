@@ -1,0 +1,7 @@
+// metel-core#2159: a callable in a tuple widens as one held by value does, and only that way.
+fun main() {
+    var n := 0;
+    let k: once var fun(): () := [&var n] once var || { n += 1; };
+    let t: (once var fun(): (), i64) := (k, 1);
+    let u: (fun(): (), i64) := t;
+}

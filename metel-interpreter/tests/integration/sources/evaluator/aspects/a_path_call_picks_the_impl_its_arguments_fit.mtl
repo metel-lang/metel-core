@@ -1,0 +1,23 @@
+// RFC-0228 (metel-core#2485): `X::make(..)`, where `X` implements `Make` for several argument lists, runs
+// the implementation whose parameters the arguments fit, whatever order the impls are declared in.
+aspect Make<A> { fun make(a: A) -> Self; }
+struct X { n: i64 }
+extend X: Make<i64> { fun make(a: i64) -> X { X(n = a) } }
+extend X: Make<boolean> { fun make(a: boolean) -> X { X(n = 7) } }
+extend X: Make<String> { fun make(a: String) -> X { X(n = 9) } }
+
+fun main() {
+    let a: i64 := 3;
+    assert(X::make(a).n == 3);
+    assert(X::make(true).n == 7);
+    assert(X::make("s").n == 9);
+    assert(X::make(5).n == 5);          // an integer literal fits only `Make<i64>`
+    assert(X::make(a = false).n == 7);  // keyword arguments too
+
+    // The standard conversions, one impl of `From` per source type.
+    let wide: i64 := 70;
+    let narrow: u32 := u32::from(wide);
+    assert(narrow == 70);
+    let code: u32 := u32::from('a');
+    assert(Char::from(code) == 'a');
+}

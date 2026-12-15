@@ -1,0 +1,10 @@
+// RFC-0282: in a default body, `Self::f` names a function the aspect or an aspect it requires
+// declares; `nope` is declared by neither.
+aspect A {
+    fun make() -> Self;
+    fun again() -> Self { Self::nope() }
+}
+struct X { n: i64 }
+extend X: A { fun make() -> X { X(n = 1) } }
+
+fun main() {}

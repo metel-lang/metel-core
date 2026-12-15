@@ -2,6 +2,6 @@ copy struct Handle {
     fd: u64,
 }
 
-extend Handle: Drop {
-    fun drop(&var self) {}
+extend Handle: Deinit {
+    fun deinit(self) {}
 }

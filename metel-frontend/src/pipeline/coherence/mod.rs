@@ -11,14 +11,20 @@
 //! impl-scoped type variables during overlap detection. §3.1 (negation
 //! disjointness) and §3.2 (unconditional vs. conditional conflict) are
 //! handled via `provably_disjoint` checks on `scoped_type_param_bounds`.
+//!
+//! Also checked here, because it is a rule about which `extend` block may build a type: privileged
+//! representation construction (`T0048`, RFC-0100 section 3) -- see [`construction`].
 
 mod clauses;
+mod construction;
 mod properties;
 mod supers;
 
 use std::collections::HashMap;
 
-use crate::data::ast::{Decl, ImplBlock, Polarity, Span, TypeExpr, WhereClause};
+use crate::data::ast::{
+    Block, Decl, GenericParam, ImplBlock, Polarity, Span, TypeExpr, WhereClause,
+};
 use crate::data::error::{MetelError, TypeErrorCode};
 use crate::identity::symbols::{Namespace, SymbolId};
 use crate::pipeline::name_resolution::name_resolver::{GlobTier, ResolvedNames};
@@ -127,8 +133,32 @@ enum CanonicalType {
 }
 
 fn canonicalize(names: &ResolvedNames, current_module: &[String], ty: &TypeExpr) -> CanonicalType {
-    let go = |t: &TypeExpr| canonicalize(names, current_module, t);
+    canonicalize_in(names, current_module, &HashMap::new(), ty)
+}
+
+/// `canonicalize` where the names in `scope` already stand for something: the parameters of an `extend`
+/// block, or the arguments a super-aspect entry's declaring aspect was given.
+fn canonicalize_in(
+    names: &ResolvedNames,
+    current_module: &[String],
+    scope: &HashMap<&str, CanonicalType>,
+    ty: &TypeExpr,
+) -> CanonicalType {
+    let go = |t: &TypeExpr| canonicalize_in(names, current_module, scope, t);
     match ty {
+        TypeExpr::Named(name, args, _) if args.is_empty() && scope.contains_key(name.as_str()) => {
+            scope[name.as_str()].clone()
+        }
+        // A row binder's bare name as an argument is the row itself.
+        TypeExpr::OpenRecord(fields, tail)
+            if fields.is_empty()
+                && tail
+                    .var
+                    .as_deref()
+                    .is_some_and(|var| scope.contains_key(var)) =>
+        {
+            scope[tail.var.as_deref().unwrap_or_default()].clone()
+        }
         TypeExpr::Named(name, args, _) => {
             let cargs: Vec<_> = args.iter().map(go).collect();
             match resolve_id(names, current_module, name) {
@@ -168,7 +198,7 @@ fn canonicalize(names: &ResolvedNames, current_module: &[String], ty: &TypeExpr)
         // `Session<..R>` stays opaque for the same reason as the others
         // here. Unlike `OpenRecord`/`OpenRecordProjection`, it's reachable
         // in *any* type-argument position, including an impl target's or
-        // bound's own (`impl<record R> Foo<..R>: Aspect`, parsed before
+        // bound's own (`impl<R> Foo<..R>: Aspect`, parsed before
         // `projections::check` gets a chance to reject it) -- opaque
         // rather than panicking on ordinary (if not-yet-implemented) input.
         TypeExpr::ImplAspect { .. }
@@ -193,6 +223,146 @@ fn canonicalize(names: &ResolvedNames, current_module: &[String], ty: &TypeExpr)
                 "OpenRecordProjection cannot appear as an impl target type or bound argument"
             )
         }
+    }
+}
+
+/// Whether `required` is an instance of `pattern`, whose `TypeParam`s stand for any type, the same one
+/// at each occurrence. A parameter in `required` is only itself.
+fn canonical_instance(
+    pattern: &CanonicalType,
+    required: &CanonicalType,
+    bound: &mut HashMap<usize, CanonicalType>,
+) -> bool {
+    use CanonicalType as C;
+    let mut all = |patterns: &[CanonicalType], required: &[CanonicalType]| {
+        patterns.len() == required.len()
+            && patterns
+                .iter()
+                .zip(required)
+                .all(|(pattern, required)| canonical_instance(pattern, required, bound))
+    };
+    match (pattern, required) {
+        (C::TypeParam(index), _) => {
+            bound.entry(*index).or_insert_with(|| required.clone()) == required
+        }
+        (C::Resolved(a, xs), C::Resolved(b, ys)) => a == b && all(xs, ys),
+        (C::Unresolved(a, xs), C::Unresolved(b, ys)) => a == b && all(xs, ys),
+        (C::Record(xs), C::Record(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|((a, x), (b, y))| a == b && canonical_instance(x, y, bound))
+        }
+        (C::OpenRecord(open), C::Record(fields) | C::OpenRecord(fields)) => {
+            open.iter().all(|(label, x)| {
+                fields
+                    .iter()
+                    .any(|(other, y)| label == other && canonical_instance(x, y, bound))
+            })
+        }
+        (C::Array(x), C::Array(y))
+        | (C::Reference(x), C::Reference(y))
+        | (C::MutReference(x), C::MutReference(y)) => canonical_instance(x, y, bound),
+        (C::SizedArray(x, m), C::SizedArray(y, n)) => m == n && canonical_instance(x, y, bound),
+        (C::Fun(xs, x, once, var), C::Fun(ys, y, other_once, other_var)) => {
+            once == other_once
+                && var == other_var
+                && all(xs, ys)
+                && match (x, y) {
+                    (Some(x), Some(y)) => canonical_instance(x, y, bound),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// RFC-0228 section 1.1: whether one instantiation of both impls' parameters gives them the same
+/// aspect arguments and the same target. Each impl's parameters stand for one type each across its
+/// arguments and target, so `extend<T> W<T>: Conv<T>` and `extend W<i64>: Conv<String>` do not unify.
+fn identities_unify(names: &ResolvedNames, a: &CollectedImpl<'_>, b: &CollectedImpl<'_>) -> bool {
+    const B_PARAMS: usize = 1 << 20;
+    let identity = |imp: &CollectedImpl<'_>, offset: usize| {
+        let scope: HashMap<&str, CanonicalType> = imp
+            .generics
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.name.as_str(), CanonicalType::TypeParam(offset + i)))
+            .collect();
+        let mut all: Vec<CanonicalType> = imp
+            .arguments
+            .iter()
+            .map(|arg| canonicalize_in(names, imp.module, &scope, arg))
+            .collect();
+        all.push(canonicalize_in(names, imp.module, &scope, &imp.target));
+        all
+    };
+    let (xs, ys) = (identity(a, 0), identity(b, B_PARAMS));
+    let mut bound = HashMap::new();
+    xs.len() == ys.len()
+        && xs
+            .iter()
+            .zip(&ys)
+            .all(|(x, y)| canonical_unify(x, y, &mut bound))
+}
+
+/// Unify two canonical types whose `TypeParam`s are variables (one binding per index). Shapes this
+/// check does not model (open records, `impl` types) are taken to unify, as `canonical_types_compatible`
+/// takes them.
+fn canonical_unify(
+    x: &CanonicalType,
+    y: &CanonicalType,
+    bound: &mut HashMap<usize, CanonicalType>,
+) -> bool {
+    use CanonicalType as C;
+    let resolve = |t: &CanonicalType, bound: &HashMap<usize, CanonicalType>| {
+        let mut t = t.clone();
+        while let C::TypeParam(i) = t {
+            match bound.get(&i) {
+                Some(next) => t = next.clone(),
+                None => break,
+            }
+        }
+        t
+    };
+    let (x, y) = (resolve(x, bound), resolve(y, bound));
+    let all =
+        |xs: &[CanonicalType], ys: &[CanonicalType], bound: &mut HashMap<usize, CanonicalType>| {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| canonical_unify(x, y, bound))
+        };
+    match (&x, &y) {
+        (C::TypeParam(i), C::TypeParam(j)) if i == j => true,
+        (C::TypeParam(i), other) | (other, C::TypeParam(i)) => {
+            bound.insert(*i, other.clone());
+            true
+        }
+        (C::Resolved(a, xs), C::Resolved(b, ys)) => a == b && all(xs, ys, bound),
+        (C::Unresolved(a, xs), C::Unresolved(b, ys)) => a == b && all(xs, ys, bound),
+        (C::Record(xs), C::Record(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|((a, x), (b, y))| a == b && canonical_unify(x, y, bound))
+        }
+        (C::Array(x), C::Array(y))
+        | (C::Reference(x), C::Reference(y))
+        | (C::MutReference(x), C::MutReference(y)) => canonical_unify(x, y, bound),
+        (C::SizedArray(x, m), C::SizedArray(y, n)) => m == n && canonical_unify(x, y, bound),
+        (C::Fun(xs, x, once, var), C::Fun(ys, y, other_once, other_var)) => {
+            once == other_once
+                && var == other_var
+                && all(xs, ys, bound)
+                && match (x, y) {
+                    (Some(x), Some(y)) => canonical_unify(x, y, bound),
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
+        (C::OpenRecord(_) | C::Opaque, _) | (_, C::OpenRecord(_) | C::Opaque) => true,
+        _ => false,
     }
 }
 
@@ -343,7 +513,7 @@ fn scoped_type_param_bounds(ib: &ImplBlock) -> (Vec<Vec<GenericBound>>, Vec<Vec<
                 .collect();
             (1, map)
         }
-        // `extend<record R: { .. }> { ..R }: Aspect`: the whole receiver row is position 0,
+        // `extend<R: { .. }> { ..R }: Aspect`: the whole receiver row is position 0,
         // so the tail variable's row bound attaches there.
         TypeExpr::OpenRecord(_, tail) => {
             let map = tail
@@ -387,6 +557,7 @@ fn scoped_type_param_bounds(ib: &ImplBlock) -> (Vec<Vec<GenericBound>>, Vec<Vec<
                 })
                 .collect(),
             open: false,
+            anonymous: false,
         }));
     }
 
@@ -603,11 +774,18 @@ fn outermost_id(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetLocality {
+    BlockLocal,
+    ModuleLocal,
+    External,
+}
+
 struct CollectedImpl<'a> {
     module: &'a [String],
     aspect_name: &'a str,
     aspect_id: Option<SymbolId>,
-    target_local: bool,
+    target_locality: TargetLocality,
     /// The aspect's own type arguments (e.g. `i64` in `impl From<i64> for f64`)
     /// plus the target type, canonicalized. `From<i64> for f64` and
     /// `From<u8> for f64` both target `f64` but are different impls of the
@@ -622,6 +800,10 @@ struct CollectedImpl<'a> {
     /// Method names this impl provides -- for the cross-aspect ambiguous-
     /// method check below (issue #272).
     method_names: Vec<&'a str>,
+    /// The block's parameters, aspect arguments and target as written.
+    generics: &'a [GenericParam],
+    arguments: &'a [TypeExpr],
+    target: TypeExpr,
     /// The target type's head name, for diagnostics — `Foo` for both
     /// `Foo` and `Foo<T>`. Empty for a structural target, which has no head
     /// to name.
@@ -933,12 +1115,15 @@ fn check_inherent_method_duplicates(
                     module: &module.module_path,
                     aspect_name: "",
                     aspect_id: None,
-                    target_local: true,
+                    target_locality: TargetLocality::ModuleLocal,
                     canonical_key: (vec![], canonical_target),
                     scoped_bounds: scoped_type_param_bounds(ib),
                     polarity: ib.polarity,
                     span: &ib.span,
                     method_names: vec![],
+                    generics: &ib.generics,
+                    arguments: &[],
+                    target: ib.target_type.clone(),
                     target_head: String::new(),
                     is_structural_or_generic: false,
                     from_clause: false,
@@ -997,15 +1182,13 @@ fn duplicate_method_error(name: &str, span: &Span, first: &Span, where_: &str) -
 /// is the type of that name declared in the innermost block that encloses the impl and declares one, so an impl in
 /// a nested block finds a type of an enclosing block, and an inner `L` shadows an outer one (metel-core#1997).
 fn collect_block_local_impls<'a>(
-    body: &'a crate::data::ast::Block,
+    blocks: &[&'a Block],
     module_path: &'a [String],
     names: &ResolvedNames,
     declaring: &HashMap<SymbolId, Vec<String>>,
     impls: &mut Vec<CollectedImpl<'a>>,
 ) {
-    let mut blocks: Vec<&'a crate::data::ast::Block> = Vec::new();
-    crate::data::decl_walk::for_each_block(body, &mut |block| blocks.push(block));
-    let declared = |block: &'a crate::data::ast::Block, name: &str| -> Option<&'a Span> {
+    let declared = |block: &'a Block, name: &str| -> Option<&'a Span> {
         block.stmts.iter().find_map(|statement| match statement {
             Decl::Struct(declaration) if declaration.name == name => Some(&declaration.span),
             Decl::Enum(declaration) if declaration.name == name => Some(&declaration.span),
@@ -1015,7 +1198,7 @@ fn collect_block_local_impls<'a>(
     let encloses = |outer: &Span, inner: &Span| {
         outer.filename == inner.filename && outer.start <= inner.start && inner.end <= outer.end
     };
-    for block in &blocks {
+    for block in blocks {
         for statement in &block.stmts {
             let Decl::Impl(ib) = statement else { continue };
             let mut local_types: HashMap<String, String> = HashMap::new();
@@ -1070,12 +1253,17 @@ fn collect_impl<'a>(
     };
     let impl_generic_names: Vec<String> = ib.generics.iter().map(|g| g.name.clone()).collect();
     // A type declared in the module (a block-local one included) is local to it.
-    let target_local = local_target.is_some()
-        || is_local(
-            declaring,
-            outermost_id(names, module_path, &impl_generic_names, &ib.target_type),
-            module_path,
-        );
+    let target_locality = if local_target.is_some() {
+        TargetLocality::BlockLocal
+    } else if is_local(
+        declaring,
+        outermost_id(names, module_path, &impl_generic_names, &ib.target_type),
+        module_path,
+    ) {
+        TargetLocality::ModuleLocal
+    } else {
+        TargetLocality::External
+    };
     let canonical_args = ib
         .aspect_type_args
         .iter()
@@ -1098,12 +1286,15 @@ fn collect_impl<'a>(
         module: module_path,
         aspect_name,
         aspect_id,
-        target_local,
+        target_locality,
         canonical_key: (canonical_args, canonical_target),
         scoped_bounds,
         polarity: ib.polarity,
         span: &ib.span,
         method_names: ib.methods.iter().map(|m| m.name.as_str()).collect(),
+        generics: &ib.generics,
+        arguments: &ib.aspect_type_args,
+        target: shape.target_type.clone(),
         target_head,
         is_structural_or_generic,
         from_clause: ib.from_clause,
@@ -1120,44 +1311,31 @@ fn collect_impl<'a>(
 #[allow(clippy::too_many_lines)]
 // arch-implements: ["arch.coherence.requirement-1"]
 pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
+    construction::check(graph)?;
     let names = &graph.names;
     let declaring = declaring_modules(names);
 
     let mut impls: Vec<CollectedImpl> = Vec::new();
+    let mut local_blocks = Vec::new();
     let no_local_types = HashMap::new();
     for module in graph.modules() {
         let module_path = module.module_path.as_slice();
         for decl in &module.program.decls {
-            match decl {
-                Decl::Impl(ib) => {
-                    impls.extend(collect_impl(
-                        ib,
-                        module_path,
-                        names,
-                        &declaring,
-                        &no_local_types,
-                    ));
-                    for method in &ib.methods {
-                        collect_block_local_impls(
-                            &method.body,
-                            module_path,
-                            names,
-                            &declaring,
-                            &mut impls,
-                        );
-                    }
-                }
-                Decl::Fun(function) => {
-                    collect_block_local_impls(
-                        &function.body,
-                        module_path,
-                        names,
-                        &declaring,
-                        &mut impls,
-                    );
-                }
-                _ => {}
+            if let Decl::Impl(ib) = decl {
+                impls.extend(collect_impl(
+                    ib,
+                    module_path,
+                    names,
+                    &declaring,
+                    &no_local_types,
+                ));
             }
+            let mut blocks = Vec::new();
+            crate::data::decl_walk::for_each_block_in_declaration(decl, &mut |block| {
+                blocks.push(block);
+            });
+            collect_block_local_impls(&blocks, module_path, names, &declaring, &mut impls);
+            local_blocks.extend(blocks.into_iter().map(|block| (module_path, block)));
         }
     }
 
@@ -1166,10 +1344,10 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
     // typechecker will report on its own (T0003), and layering a coherence
     // error on top of it would only obscure the real problem.
     for imp in &impls {
-        if imp.aspect_name == "Drop" && matches!(imp.canonical_key.1, CanonicalType::Record(_)) {
+        if imp.aspect_name == "Deinit" && matches!(imp.canonical_key.1, CanonicalType::Record(_)) {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0001,
-                "anonymous records cannot implement `Drop`; teardown logic requires a nominal type",
+                "anonymous records cannot implement `Deinit`; teardown logic requires a nominal type",
                 imp.span,
             ));
         }
@@ -1177,7 +1355,7 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
             continue;
         };
         let aspect_local = is_local(&declaring, Some(aspect_id), imp.module);
-        if !aspect_local && !imp.target_local {
+        if !aspect_local && imp.target_locality == TargetLocality::External {
             return Err(MetelError::type_error(
                 TypeErrorCode::T0014,
                 format!(
@@ -1190,9 +1368,9 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
     }
 
     // Super-aspects (RFC-0213): the declared lists, then the impls against them.
-    clauses::check(graph)?;
+    clauses::check(graph, &local_blocks)?;
     properties::check(graph, &impls)?;
-    supers::SuperTable::build(graph)?.check_impls(&impls)?;
+    supers::SuperTable::build(graph)?.check_impls(&graph.names, &impls)?;
 
     // Overlap detection (T0015): two impls of the same resolved aspect
     // conflict when some concrete instantiation could satisfy both. Checked
@@ -1216,9 +1394,10 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
             for j in (i + 1)..group.len() {
                 let a = group[i];
                 let b = group[j];
-                // Different aspect type-args (e.g. `From<i64>` vs `From<u8>`)
-                // never overlap regardless of target shape.
-                if a.canonical_key.0 != b.canonical_key.0 {
+                // Different aspect type-args (e.g. `From<i64>` vs `From<u8>`) overlap only
+                // when one instantiation gives both impls the same arguments and target
+                // (RFC-0228 section 1.1: `extend<T> L: Conv<T>` covers `L: Conv<i64>`).
+                if a.canonical_key.0 != b.canonical_key.0 && !identities_unify(names, a, b) {
                     continue;
                 }
                 if !canonical_types_compatible(&a.canonical_key.1, &b.canonical_key.1) {
@@ -1258,7 +1437,7 @@ pub fn check(graph: &NormalizedModuleGraph) -> Result<(), MetelError> {
 
     check_inherent_method_duplicates(graph, &impls)?;
 
-    // RFC-0071 §4 (no type is both `Copy` and `Drop`) is the exclusion `aspect Copy: !Drop` declares in
+    // RFC-0071 §4 (no type is both `Copy` and `Deinit`) is the exclusion `aspect Copy: !Drop` declares in
     // `std::core`; `supers::SuperTable::check_impls` enforces it, with the same overlap test
     // (`impls_actually_overlap`) as the other conflicts (RFC-0213 section 3, metel-core#1804).
 

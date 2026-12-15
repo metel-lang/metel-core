@@ -1,0 +1,11 @@
+// RFC-0206 section 2 rule 3, narrowed by RFC-0224: a copy(T) struct instantiated with an open row has no stored flow
+// that decides it, since the row's other fields are unknown. Reusing it in a generic body is a diagnostic, never a
+// guess.
+struct W<T> derives Clone(T), Copy(T) { value: T }
+
+fun reuse<..R>(w: W<.{ .a: i64, R }>) { // ERROR[T0047]
+    let first := w;
+    let again := w;
+}
+
+fun main() {}

@@ -31,19 +31,22 @@ struct Args {
     #[arg(long)]
     debug_ast: bool,
 
-    /// Reject use-after-move (RFC-0071, issue #291)
+    /// Do not reject use-after-move (RFC-0071)
     ///
-    /// Off by default: the checker is complete but the existing corpus is
-    /// written in a style affine ownership rejects, and that migration is
-    /// tracked separately. Opt in to run it against your own code.
-    #[arg(long)]
+    /// Move checking is on by default (metel-core#267). This turns it off,
+    /// for code written before it was.
+    #[arg(long, conflicts_with = "move_check")]
+    no_move_check: bool,
+
+    /// Accepted for compatibility: move checking is already on by default.
+    #[arg(long, hide = true)]
     move_check: bool,
 }
 
 fn main() {
     let args = Args::parse();
 
-    if let Err(e) = run(&args.file, args.debug_ast, args.move_check) {
+    if let Err(e) = run(&args.file, args.debug_ast, !args.no_move_check) {
         eprintln!("{}", e);
         process::exit(1);
     }

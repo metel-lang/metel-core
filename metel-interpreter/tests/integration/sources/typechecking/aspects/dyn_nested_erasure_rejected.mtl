@@ -1,0 +1,4 @@
+aspect Shape { fun area(&self) -> i64; }
+struct Rock {}
+fun eat(x: (dyn Shape, i64)) { println(x.0.area()); }
+fun main() { eat((Rock(), 1)); }

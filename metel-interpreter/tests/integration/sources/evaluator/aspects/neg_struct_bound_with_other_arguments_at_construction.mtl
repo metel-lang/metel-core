@@ -1,0 +1,6 @@
+// metel-core#2315: `S` implements `Op<i64>`, and `H` needs `Op<String>`.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+struct S {}
+extend S: Op<i64> { fun op(&self, a: i64) -> i64 { a + 1 } }
+struct H<F: Op<String>> { f: F }
+fun main() { let h := H(f = S()); }

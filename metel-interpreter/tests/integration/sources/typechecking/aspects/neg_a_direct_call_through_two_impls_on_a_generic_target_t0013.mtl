@@ -1,0 +1,10 @@
+// metel-core#2488: `W<i64>` has `Conv<i64>` (from a generic impl) and `Conv<String>`; a call written
+// on the value names no arguments to choose between them.
+aspect Conv<T> { fun conv(&self) -> i64; }
+struct W<T> { t: T }
+extend<T> W<T>: Conv<i64> { fun conv(&self) -> i64 { 2 } }
+extend W<i64>: Conv<String> { fun conv(&self) -> i64 { 1 } }
+fun main() {
+    let w := W(t = 1);
+    w.conv();
+}

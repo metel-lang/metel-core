@@ -1,0 +1,9 @@
+// RFC-0262: joining reusable arms gives a reusable value, so it can be called again.
+fun main() {
+    let s := "a".to_string();
+    let p := [s] || { s.len() };
+    let q := || { 7 };
+    let f := if (true) { q } else { p };
+    assert(f() == 7);
+    assert(f() == 7);
+}

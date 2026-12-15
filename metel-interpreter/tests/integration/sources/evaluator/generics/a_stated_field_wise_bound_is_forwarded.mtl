@@ -1,0 +1,8 @@
+// RFC-0254 (row-extraction legality-2): a generic caller's `..U` is symbolic; a field-wise bound over it
+// is forwarded when the caller states it.
+fun log_fields<T>(x: T) -> i64 where ..T: Display { 1 }
+fun forwards<U>(x: U) -> i64 where ..U: Display { log_fields(x) }
+fun main() {
+    assert(forwards(.{ .n = 1 }) == 1);
+    assert(forwards(7) == 1);
+}

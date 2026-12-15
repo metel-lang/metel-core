@@ -1,5 +1,5 @@
 aspect Source { type Item; fun take(self) -> Item; }
-record Holder<T> { value: T }
+struct Holder<T> { pub value: T }
 extend<T> Holder<T>: Source {
     type Item := T;
     fun take(self) -> T { self.value }
@@ -9,5 +9,5 @@ fun empty_from<S: Source<Item = .{ .token: String }>>(source: S) -> .{} {
     rest
 }
 fun main() {
-    let empty: .{} := empty_from(Holder { value = .{ .token = "owned" } });
+    let empty: .{} := empty_from(Holder(value = .{ .token = "owned" }));
 }

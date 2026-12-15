@@ -1,0 +1,10 @@
+// RFC-0262 (legality-8): the literal is `once` without being written so, and the second call uses a moved value.
+// metel-core#2300: a pattern binding takes the matched value.
+fun take(s: String) {}
+
+fun main() {
+    let s := "a".to_string();
+    let h := [s] || { match (s) { x => take(x) } };
+    h();
+    h();
+}

@@ -1,0 +1,7 @@
+fun write(x: &var i64) { *x = 5; }
+
+fun main() {
+    var n := 0;
+    let m := 0;
+    write(if (true) { &var n } else { &m }); // ERROR[T0001]
+}

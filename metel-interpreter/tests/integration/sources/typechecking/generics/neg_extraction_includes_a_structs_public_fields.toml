@@ -1,0 +1,8 @@
+[options]
+error = ["T0012"]
+spec = ["spec.types.generics.row-extraction.legality-1"]
+
+[expect]
+status = "typecheck_error"
+code = "T0012"
+contains = "field `inner` of type `Opaque` does not implement `Display`"

@@ -1,0 +1,16 @@
+// spec.functions.associated-functions.legality-1: a function without a receiver is called, or taken as a
+// value, through its type; a method is called on a value.
+aspect Shape { fun area(&self, scale: i64) -> i64; }
+struct Square { side: i64 }
+extend Square: Shape { fun area(&self, scale: i64) -> i64 { self.side * self.side * scale } }
+extend Square {
+    fun new(side: i64) -> Square { Square(side = side) }
+    fun side(&self) -> i64 { self.side }
+}
+
+fun main() {
+    let sq := Square::new(3);
+    let make := Square::new;
+    assert(make(2).side() == 2);
+    assert(sq.area(2) == 18);
+}

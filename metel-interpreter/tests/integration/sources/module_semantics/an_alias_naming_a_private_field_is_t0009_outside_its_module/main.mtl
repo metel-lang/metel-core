@@ -1,0 +1,10 @@
+// RFC-0253 (visibility legality-3): naming an alias writes its expansion. `Offset` expands to a
+// residual naming the private `offset`, so using it outside `tok` is T0009; `Kind` names only a public
+// field and is unrestricted.
+import tok::Kind;
+import tok::Offset;
+
+fun k(v: Kind) -> i64 { v.kind }
+fun o(v: Offset) -> i64 { 0 }
+
+fun main() {}

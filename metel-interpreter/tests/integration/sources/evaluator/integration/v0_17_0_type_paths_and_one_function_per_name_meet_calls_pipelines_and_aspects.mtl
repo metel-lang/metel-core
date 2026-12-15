@@ -1,0 +1,73 @@
+// v0.17.0 integration: a type path names only an associated function (metel-core#2356) and free functions
+// are not overloaded (metel-core#2344) x default and keyword arguments, Self:: calls, turbofish, pipelines,
+// composition with ?, written function types, closures, local functions, an aspect with type arguments, a
+// derived Clone, and a by-value dyn object of a Deinit type. One free function per name: the per-type
+// behaviour lives in an aspect behind one generic function, and a free function, a local function and a
+// method may share a name because they are not two functions of one block. A local function in another
+// block shadows a module-level one of the same name.
+
+aspect Measure { fun size(&self) -> i64; }
+aspect Convert<T> { fun convert(self) -> T; }
+aspect Describe { fun describe(self) -> String; }
+
+struct Meter derives Clone { pub n: i64 }
+extend Meter {
+    fun new(n: i64, scale: i64 := 1) -> Meter { Meter(n = n * scale) }
+    fun of<T: Measure>(t: T) -> Meter { Meter(n = t.size()) }
+    fun parse(n: i64) -> Option<Meter> { if (n > 0) { Some(value = Meter(n = n)) } else { None } }
+    fun twice(n: i64) -> Meter { Self::new(n, scale = 2) }
+    fun double(self) -> Meter { Meter(n = self.n * 2) }
+}
+extend Meter: Measure { fun size(&self) -> i64 { self.n } }
+extend Meter: Convert<i64> { fun convert(self) -> i64 { self.n } }
+extend Meter: Convert<String> { fun convert(self) -> String { "m" } }
+extend Meter: Describe { fun describe(self) -> String { "meter" } }
+
+struct Handle { n: i64 }
+extend Handle: Deinit { fun deinit(self) { } }
+extend Handle: Describe { fun describe(self) -> String { "handle" } }
+
+fun new(n: i64) -> i64 { n }
+fun pad(text: String, width: i64 := 8) -> i64 { width }
+fun shadowed() -> i64 {
+    fun pad(text: String) -> i64 { 1 }
+    pad("x")
+}
+fun describe<T: Describe>(value: T) -> String { value.describe() }
+fun describe_object(value: dyn Describe) -> String { value.describe() }
+fun to_i64<T: Convert<i64>>(value: T) -> i64 { value.convert() }
+fun to_text<T: Convert<String>>(value: T) -> String { value.convert() }
+fun apply(f: fun(i64): Meter, n: i64) -> i64 { f(n).n }
+fun total(a: i64, b: i64) -> Option<i64> {
+    let x := Meter::parse(a)?;
+    let y := b |> Meter::parse()?;
+    Some(value = x.n + y.n)
+}
+
+fun main() {
+    fun double(n: i64) -> i64 { n * 2 }
+    assert(double(3) == 6);
+    assert(Meter(n = 3).double().n == 6);
+    assert(new(4) == 4);
+    assert(pad("x", ..) == 8);
+    assert(shadowed() == 1);
+    assert(Meter::new(4, ..).n == 4);
+    assert(Meter::new(4, scale = 3).n == 12);
+    assert((4 |> Meter::new(..)).n == 4);
+    assert(Meter::twice(5).n == 10);
+    assert(Meter::of::<Meter>(Meter(n = 7)).n == 7);
+    let parse: fun(i64): Option<Meter> := Meter::parse;
+    assert(parse(2).unwrap_or(Meter(n = 0)).n == 2);
+    let chain := Meter::parse? >-> |m: Meter| { Some(value = m.n + 1) };
+    assert(chain(3).unwrap_or(0) == 4);
+    assert(chain(-3).unwrap_or(0) == 0);
+    assert(apply(|n: i64| { Meter::new(n, scale = 10) }, 2) == 20);
+    assert(total(1, 2).unwrap_or(0) == 3);
+    assert(total(1, -2).unwrap_or(0) == 0);
+    assert(to_i64(Meter(n = 9)) == 9);
+    assert(to_text(Meter(n = 1)) == "m");
+    assert(describe(Meter(n = 1)) == "meter");
+    assert(describe(Handle(n = 1)) == "handle");
+    assert(describe_object(Handle(n = 2)) == "handle");
+    println("ok");
+}

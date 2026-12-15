@@ -1,0 +1,70 @@
+// metel-core#2159: a callable type nested in another widens by variance: a result in the direction of the
+// outer conversion, a parameter in the reverse one, and a parameter of a parameter in the outer direction
+// again. Only the qualifiers change, so the value is called as it is. Each named function is bound to a
+// slot after its other uses (metel-core#2365).
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun use_once(f: once fun(i64): i64) -> i64 { f(1) }
+
+fun use_many(f: fun(i64): i64) -> i64 { f(1) + f(1) }
+
+fun use_once_again(f: once fun(i64): i64) -> i64 { f(1) }
+
+// A user callable whose methods are told apart by their results.
+struct Adder { n: i64 }
+
+extend Adder: CallOnce<.{ .0: i64 }, i64> {
+    fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 + 1000 }
+}
+
+extend Adder: CallMut<.{ .0: i64 }, i64> {
+    fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 + 100 }
+}
+
+extend Adder: Call<.{ .0: i64 }, i64> {
+    fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+fun make() -> fun(i64): i64 { inc }
+
+fun make_copy() -> copy fun(i64): i64 { inc }
+
+fun make_object() -> fun(i64): i64 { Adder(n = 5) }
+
+fun takes_many(k: fun(fun(i64): i64): i64) -> i64 { k(inc) }
+
+fun wrap() -> fun(fun(i64): i64): i64 { use_once }
+
+fun apply<T, U>(f: fun(T): U, x: T) -> U { f(x) }
+
+struct Table { h: fun(fun(i64): i64): i64 }
+
+fun main() {
+    // At a call, a return, a field, an array element, a closure literal and a generic call.
+    assert(takes_many(use_once) == 2);
+    assert(wrap()(inc) == 2);
+    let table := Table(h = use_once);
+    assert((table.h)(inc) == 2);
+    let hs: [fun(fun(i64): i64): i64] := [use_once, use_many];
+    assert(hs[0](inc) == 2);
+    assert(hs[1](inc) == 4);
+    assert(takes_many(|f: once fun(i64): i64| -> i64 { f(5) }) == 6);
+    assert(apply(use_once, inc) == 2);
+    // Results: many to once, `copy` dropped.
+    let once_result: fun(): once fun(i64): i64 := make;
+    assert(once_result()(1) == 2);
+    let plain_result: fun(): fun(i64): i64 := make_copy;
+    assert(plain_result()(1) == 2);
+    // A widened object is called through the weaker aspect.
+    let object_result: fun(): once fun(i64): i64 := make_object;
+    assert(object_result()(1) == 1006);
+    // Parameters: a function that takes a weaker callable stands where a stronger one is passed.
+    let h: fun(fun(i64): i64): i64 := use_once;
+    assert(h(inc) == 2);
+    assert(h(Adder(n = 5)) == 1006);
+    let copy_param: fun(copy fun(i64): i64): i64 := use_many;
+    assert(copy_param(inc) == 4);
+    // A parameter of a parameter runs in the outer direction again.
+    let deep: fun(fun(once fun(i64): i64): i64): i64 := takes_many;
+    assert(deep(use_once_again) == 2);
+}

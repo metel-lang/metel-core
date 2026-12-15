@@ -1,0 +1,5 @@
+// RFC-0282: two bounds on one aspect with different arguments both declare `make`.
+aspect Make<A> { fun make(a: A) -> Self; }
+fun both<T: Make<i64> + Make<boolean>>(w: T) -> T { T::make(1) }
+
+fun main() {}

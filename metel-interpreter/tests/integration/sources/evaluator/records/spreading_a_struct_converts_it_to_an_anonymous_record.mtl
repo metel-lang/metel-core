@@ -1,0 +1,22 @@
+// RFC-0254 (open-rows legality-6, -7): a struct value spread reaches every field field access
+// reaches here (all of them, in the declaring module). An owned spread moves them all and forgets
+// the brand: the explicit conversion to an anonymous record. A borrowed spread copies the reached
+// fields, each `Copy` once replacements are taken out, and leaves the source in place.
+struct Ledger { total: i64, owner: String }
+
+fun take_row<..R>(v: .{ .total: i64, R }) -> i64 { v.total }
+
+fun main() {
+    let ledger := Ledger(total = 3, owner = "a".to_string());
+    let next := .{ ..ledger, .owner = "b".to_string() };
+    assert(next.total == 3);
+    assert(next.owner == "b");
+
+    let l2 := Ledger(total = 4, owner = "c".to_string());
+    assert(take_row(.{ ..l2 }) == 4);
+
+    let l3 := Ledger(total = 5, owner = "d".to_string());
+    let copy := .{ ..&l3, .owner = "e".to_string() };
+    assert(copy.total == 5);
+    assert(l3.owner == "d");
+}

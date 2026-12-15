@@ -22,8 +22,7 @@ pub enum NativeKey {
     StdCoreDbg,
     /// `std::core::assert` — panic if the condition is false.
     StdCoreAssert,
-    /// `std::core::assert(boolean, String)` — the message-carrying assert
-    /// overload; panics with the message if the condition is false.
+    /// `std::core::assert_msg` — panic with the message if the condition is false.
     StdCoreAssertMsg,
     /// `std::core::clock` — milliseconds since the Unix epoch.
     StdCoreClock,

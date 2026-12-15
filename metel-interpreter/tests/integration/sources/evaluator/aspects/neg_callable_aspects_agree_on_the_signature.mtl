@@ -1,0 +1,5 @@
+// metel-core#2136: the required aspect is needed at the same arguments and result.
+struct S {}
+extend S: CallOnce<.{ .0: i64 }, String> { fun call_once(self, args: .{ .0: i64 }) -> String { "a" } }
+extend S: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { 1 } }
+fun main() {}

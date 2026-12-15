@@ -1,0 +1,13 @@
+// RFC-0254 (row-extraction legality-1): a primitive's row is empty, so a field-wise bound holds
+// vacuously; a reference's row is its referent's, through every layer; an anonymous record's is its
+// fields.
+fun log_fields<T>(x: T) -> i64 where ..T: Display { 1 }
+
+fun main() {
+    assert(log_fields(5) == 1);
+    assert(log_fields(true) == 1);
+    assert(log_fields(.{ .n = 3, .s = "s".to_string() }) == 1);
+    let r := .{ .n = 3 };
+    assert(log_fields(&r) == 1);
+    assert(log_fields(&&r) == 1);
+}

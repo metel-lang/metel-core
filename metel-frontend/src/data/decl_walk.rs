@@ -15,7 +15,36 @@ pub fn for_each_declaration<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Dec
 /// Call `visit` on every block written inside `block`, `block` itself first and outer blocks before the
 /// blocks inside them: a function's body, a branch, a loop body, a closure body, a match arm.
 pub fn for_each_block<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Block)) {
-    in_block(block, &mut Blocks(visit));
+    in_block(
+        block,
+        &mut Blocks {
+            visit,
+            members: false,
+        },
+    );
+}
+
+/// Visit all blocks under a declaration, including method bodies and aspect defaults.
+pub fn for_each_block_in_declaration<'a>(decl: &'a Decl, visit: &mut impl FnMut(&'a Block)) {
+    in_declaration(
+        decl,
+        &mut Blocks {
+            visit,
+            members: true,
+        },
+    );
+}
+
+/// Call `visit` on every expression written inside `block`, outer before inner -- through nested
+/// blocks, closures and nested functions, but not into the methods of an `extend` block declared
+/// inside it, which are not part of the enclosing body.
+pub fn for_each_expression<'a>(block: &'a Block, visit: &mut impl FnMut(&'a Expr)) {
+    in_block(block, &mut Expressions(visit));
+}
+
+/// As [`for_each_expression`], for `expr` and the expressions inside it.
+pub fn for_each_expression_in_expr<'a>(expr: &'a Expr, visit: &mut impl FnMut(&'a Expr)) {
+    in_expr(expr, &mut Expressions(visit));
 }
 
 /// As [`for_each_declaration`], for the declarations inside an expression.
@@ -24,8 +53,20 @@ pub fn for_each_declaration_in_expr<'a>(expr: &'a Expr, visit: &mut impl FnMut(&
 }
 
 trait Visitor<'a> {
+    fn include_members(&self) -> bool {
+        false
+    }
     fn declaration(&mut self, _declaration: &'a Decl) {}
     fn block(&mut self, _block: &'a Block) {}
+    fn expression(&mut self, _expression: &'a Expr) {}
+}
+
+struct Expressions<'f, F>(&'f mut F);
+
+impl<'a, F: FnMut(&'a Expr)> Visitor<'a> for Expressions<'_, F> {
+    fn expression(&mut self, expression: &'a Expr) {
+        (self.0)(expression);
+    }
 }
 
 struct Declarations<'f, F>(&'f mut F);
@@ -36,11 +77,18 @@ impl<'a, F: FnMut(&'a Decl)> Visitor<'a> for Declarations<'_, F> {
     }
 }
 
-struct Blocks<'f, F>(&'f mut F);
+struct Blocks<'f, F> {
+    visit: &'f mut F,
+    members: bool,
+}
 
 impl<'a, F: FnMut(&'a Block)> Visitor<'a> for Blocks<'_, F> {
+    fn include_members(&self) -> bool {
+        self.members
+    }
+
     fn block(&mut self, block: &'a Block) {
-        (self.0)(block);
+        (self.visit)(block);
     }
 }
 
@@ -62,6 +110,20 @@ fn in_declaration<'a>(declaration: &'a Decl, found: &mut impl Visitor<'a>) {
         Decl::Mut(binding) => in_expr(&binding.value, found),
         Decl::LetPattern(binding) => in_expr(&binding.value, found),
         Decl::Stmt(statement) => in_statement(statement, found),
+        Decl::Impl(implementation) if found.include_members() => {
+            for method in &implementation.methods {
+                in_block(&method.body, found);
+            }
+        }
+        Decl::Aspect(aspect) if found.include_members() => {
+            for body in aspect
+                .methods
+                .iter()
+                .filter_map(|m| m.default_body.as_ref())
+            {
+                in_block(body, found);
+            }
+        }
         // A type, an `extend` block or an aspect inside a body is itself visited above; its members
         // are not statements of the enclosing body.
         Decl::Struct(_) | Decl::Enum(_) | Decl::Impl(_) | Decl::Aspect(_) | Decl::TypeAlias(_) => {}
@@ -100,8 +162,10 @@ fn in_statement<'a>(statement: &'a Stmt, found: &mut impl Visitor<'a>) {
 // Exhaustive on purpose: an expression form added later that holds a block must be handled here, or
 // a nested function inside it would silently go unanalysed.
 fn in_expr<'a>(expression: &'a Expr, found: &mut impl Visitor<'a>) {
+    found.expression(expression);
     match expression {
         Expr::Literal(..)
+        | Expr::UseDefaults(..)
         | Expr::Ident(..)
         | Expr::Path(..)
         | Expr::ResolvedPath { .. }
@@ -128,6 +192,7 @@ fn in_expr<'a>(expression: &'a Expr, found: &mut impl Visitor<'a>) {
         Expr::RepeatArray(value, _, _)
         | Expr::UnaryOp(_, value, _)
         | Expr::NamedArg { value, .. }
+        | Expr::ParamAbsent { operand: value, .. }
         | Expr::Cast { expr: value, .. }
         | Expr::Ascribe { expr: value, .. }
         | Expr::PropagateError { expr: value, .. }

@@ -1,0 +1,9 @@
+// metel-core#2531: a negative impl removes only the identity it names (negative-impls legality-7), so `!Conv<String>`
+// does not conflict with a super-aspect entry that requires `Conv<i64>` (super-aspects legality-7).
+aspect Conv<T> { fun conv(&self) -> T; }
+aspect Shape requires Conv<i64> {}
+struct S { n: i64 }
+extend S: Conv<i64> { fun conv(&self) -> i64 { self.n } }
+extend S: !Conv<String>;
+extend S: Shape {}
+fun main() { assert(S(n = 1).conv() == 1); }

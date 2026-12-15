@@ -1,0 +1,13 @@
+// Closures legality-35: a call that takes a reference into an enclosing environment and returns a reference may return that
+// same reference, so its result is held to the same rule.
+fun same(r: &i64) -> &i64 {
+    r
+}
+
+fun main() {
+    let x := 1;
+    let f := [x] || -> i64 {
+        let g := [r = same(&x)] || -> i64 { *r }; // ERROR[T0030]
+        g()
+    };
+}

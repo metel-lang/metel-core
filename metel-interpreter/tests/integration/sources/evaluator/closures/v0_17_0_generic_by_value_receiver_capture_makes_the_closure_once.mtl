@@ -1,0 +1,9 @@
+// metel-core#2300, #2394: a bounded method that takes its receiver consumes the capture, so the literal is
+// `once` without writing it.
+aspect Eat { fun eat(self); }
+
+fun hold<T: Eat>(value: T) {
+    let h := [value] || { value.eat(); };
+}
+
+fun main() {}

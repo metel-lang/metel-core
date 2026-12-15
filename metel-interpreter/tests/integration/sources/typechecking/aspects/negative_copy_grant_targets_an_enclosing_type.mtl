@@ -1,0 +1,6 @@
+fun main() {
+    struct Item<T> derives Clone(..), Copy(..) { n: i64 }
+    if (true) {
+        extend Item<String>: !Copy;
+    }
+}

@@ -1,0 +1,12 @@
+// RFC-0258 section 1 (metel-core#2401): the chain's parameters are those of the first operand's function type. A parameter
+// written `f: fun(i64): i64` shows its count where the chain is lowered.
+fun double(x: i64) -> i64 { x * 2 }
+
+fun apply(f: fun(i64): i64) -> i64 {
+    let g := f >-> double;
+    return g(3);
+}
+
+fun main() {
+    assert(apply(|n: i64| -> i64 { n + 1 }) == 8);
+}

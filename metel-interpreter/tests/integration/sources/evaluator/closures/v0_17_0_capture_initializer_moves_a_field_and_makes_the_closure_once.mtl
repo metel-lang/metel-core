@@ -1,0 +1,13 @@
+// RFC-0273 legality-34: the initializer is ordinary enclosing code, so `b.s` is a partial move of `b`, and the capture
+// owns the field.
+struct Boxed {
+    s: String,
+    n: i64,
+}
+
+fun main() {
+    let b := Boxed(s = "hi".to_string(), n = 3);
+    let f := [s = b.s] once || { s };
+    assert(b.n == 3);
+    assert(f() == "hi");
+}

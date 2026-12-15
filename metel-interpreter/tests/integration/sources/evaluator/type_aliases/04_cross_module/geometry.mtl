@@ -2,4 +2,4 @@
 // type` is importable like any other item; the alias itself is erased, so this
 // module contributes no runtime declarations.
 pub type Vec2 := (f64, f64);
-pub type Transform := |Vec2| -> Vec2;
+pub type Transform := fun(Vec2): Vec2;

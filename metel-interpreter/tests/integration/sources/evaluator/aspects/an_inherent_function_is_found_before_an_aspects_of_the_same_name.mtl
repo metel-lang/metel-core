@@ -1,0 +1,55 @@
+// metel-core#2478 / #2479: when a type has an inherent function and an aspect function of the same
+// name, a type path and a dot call both find the inherent one, whatever the declaration order. The
+// aspect's function is reached through a bound or an aspect object. The two signatures differ, so
+// each call is checked against the function it runs.
+aspect Build {
+    fun make(a: i64) -> Self;
+}
+
+aspect Probe {
+    fun get(&self) -> boolean;
+}
+
+// The aspect implementations come first here, the inherent block second.
+struct Late { n: i64 }
+extend Late: Build {
+    fun make(a: i64) -> Late { Late(n = a) }
+}
+extend Late: Probe {
+    fun get(&self) -> boolean { true }
+}
+extend Late {
+    fun make(flag: boolean) -> Late { if (flag) { return Late(n = 100); } Late(n = 200) }
+    fun get(&self) -> i64 { self.n }
+}
+
+// The inherent block comes first here.
+struct Early { n: i64 }
+extend Early {
+    fun make(flag: boolean) -> Early { if (flag) { return Early(n = 100); } Early(n = 200) }
+    fun get(&self) -> i64 { self.n }
+}
+extend Early: Build {
+    fun make(a: i64) -> Early { Early(n = a) }
+}
+extend Early: Probe {
+    fun get(&self) -> boolean { false }
+}
+
+fun probe<T: Probe>(value: &T) -> boolean { value.get() }
+
+fun main() {
+    let late := Late::make(true);
+    assert(late.n == 100);
+    let n: i64 := late.get();
+    assert(n == 100);
+    assert(probe(&late));
+    let erased: &dyn Probe := &late;
+    assert(erased.get());
+
+    let early := Early::make(false);
+    assert(early.n == 200);
+    let m: i64 := early.get();
+    assert(m == 200);
+    assert(!probe(&early));
+}

@@ -1,17 +1,19 @@
-record Pair { left: String, right: String }
-type PairAlias := Pair;
-type Restore := once var || -> PairAlias;
-
+// Narrowing x row dispatch x capture. A row-based impl is chosen from an anonymous record's current
+// row, so a partial move changes it and restoring the field changes it back, also inside a
+// capturing closure. A struct matches no row-based impl (RFC-0243, metel-core#2138), so the value
+// here is an anonymous record under a type alias. The closure captures the empty row,
+// then widens its own binding while the outer row stays empty (metel-core#2244).
+type Pair := .{ .left: String, .right: String };
+type Restore := once var fun(): Pair;
 aspect State { fun state(&self) -> i64; }
-extend<record R: .{ .right: String, .. }> .{ ..R }: State {
+extend<..R: .{ .right: String, .. }> .{ R }: State {
     fun state(&self) -> i64 { 1 }
 }
-extend<record R: !{ .right }> .{ ..R }: State {
+extend<..R: !{ .right }> .{ R }: State {
     fun state(&self) -> i64 { 0 }
 }
-
 fun main() {
-    var pair: PairAlias := Pair { left = "left", right = "right" };
+    var pair: Pair := .{ .left = "left", .right = "right" };
     assert(pair.state() == 1);
     let left := pair.left;
     let partial := pair.clone();
@@ -19,14 +21,19 @@ fun main() {
     assert(pair.state() == 1);
     let right := pair.right;
     assert(pair.state() == 0);
-    let empty: Pair.{} := pair.clone();
+    let empty: .{} := pair.clone();
     assert(empty.state() == 0);
-    let restore: Restore := [pair] once var || -> PairAlias {
+    let restore: Restore := [pair] once var || -> Pair {
+        assert(pair.state() == 0);
         pair.left = "restored";
+        assert(pair.state() == 0);
         pair.right = "again";
         assert(pair.state() == 1);
         pair
     };
+    assert(pair.state() == 0);
+    let current := || -> .{} { pair };
+    assert(current().state() == 0);
     match (restore()) {
         .{ .left, ..rest } => {
             assert(left == "restored");
@@ -34,4 +41,5 @@ fun main() {
             assert(rest.state() == 1);
         },
     }
+    assert(pair.state() == 0);
 }

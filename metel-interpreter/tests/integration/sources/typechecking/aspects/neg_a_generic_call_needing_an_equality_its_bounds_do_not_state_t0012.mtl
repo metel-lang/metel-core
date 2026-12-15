@@ -1,0 +1,7 @@
+aspect Step { type Out; fun s(&self) -> Out; }
+fun need<F: Step<Out = i64>>(f: &F) -> i64 { f.s() + 1 }
+// `G: Step` says nothing about `G::Out`, so `use` cannot pass `G` where `need` requires `Out = i64`.
+fun use<G: Step>(g: &G) -> i64 { need(g) }
+struct Show {}
+extend Show: Step { type Out := String; fun s(&self) -> String { "1" } }
+fun main() { let r := use(&Show()); }

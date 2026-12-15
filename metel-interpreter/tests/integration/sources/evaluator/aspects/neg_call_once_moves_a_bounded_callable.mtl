@@ -1,0 +1,3 @@
+// metel-core#2136: `call_once` consumes a callable known only by its bound.
+fun twice<F: CallOnce<(), i64>>(f: F) { let a: i64 := f.call_once(()); let b: i64 := f.call_once(()); }
+fun main() {}

@@ -4,27 +4,27 @@
 // equation the method's result row is derived from the receiver's. The
 // derived and reverse-extension bodies are executed, including an empty tail.
 
-record Session<record R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 
-extend<record R> Session<..R> {
+extend<..R> Session<R> {
     fun ident(self) -> i64 { self.id }
 }
 
 // The impl names its row generic `Q`, not the struct's own `R`.
-extend<record Q> Session<..Q> {
+extend<..Q> Session<Q> {
     fun doubled(self) -> i64 { self.id * 2 }
 }
 
-extend<record R, record Rest> Session<..R> where R = .{ .token: String, ..Rest } {
-    fun authenticate(self) -> Session<..Rest> {
+extend<..R, ..Rest> Session<R> where R = .{ .token: String, Rest } {
+    fun authenticate(self) -> Session<Rest> {
         let .{ .id, .data } := self;
         let .{ .token: _, ..rest } := data;
         Session { id = id, data = rest }
     }
 }
 
-extend<record R: !{.token}> Session<..R> {
-    fun with_token(self, token: String) -> Session<.{ .token: String, ..R }> {
+extend<..R: !{.token}> Session<R> {
+    fun with_token(self, token: String) -> Session<.{ .token: String, R }> {
         let .{ .id, .data } := self;
         Session { id = id, data = .{ .token = token, ..data } }
     }
@@ -33,27 +33,30 @@ extend<record R: !{.token}> Session<..R> {
 fun main() {
     // Each `self` method consumes its receiver, so each call gets a fresh session.
     let s: Session<.{ .token: String, .extra: i64 }> :=
-        Session { id = 7, data = .{ .token = "t", .extra = 2 } };
+        Session(id = 7, data = .{ .token = "t", .extra = 2 });
     assert(s.ident() == 7);
     let s2: Session<.{ .token: String, .extra: i64 }> :=
-        Session { id = 7, data = .{ .token = "t", .extra = 2 } };
+        Session(id = 7, data = .{ .token = "t", .extra = 2 });
     assert(s2.doubled() == 14);
     let s3: Session<.{ .token: String, .extra: i64 }> :=
-        Session { id = 7, data = .{ .token = "t", .extra = 2 } };
+        Session(id = 7, data = .{ .token = "t", .extra = 2 });
 
-    let bare: Session<.{ .extra: i64 }> := Session { id = 3, data = .{ .extra = 1 } };
+    let bare: Session<.{ .extra: i64 }> := Session(id = 3, data = .{ .extra = 1 });
     assert(bare.ident() == 3);
 
     let r := s3.authenticate();
     assert(r.data.extra == 2);
     assert(r.id == 7);
-    let annotated: Session<.{ .extra: i64 }> := bare.with_token("new").authenticate();
+    // A struct is not `Copy` unless declared so (RFC-0243, metel-core#2138): `ident` consumed
+    // `bare`, so a fresh session takes the next call.
+    let bare2: Session<.{ .extra: i64 }> := Session(id = 3, data = .{ .extra = 1 });
+    let annotated: Session<.{ .extra: i64 }> := bare2.with_token("new").authenticate();
     assert(annotated.id == 3);
     assert(annotated.data.extra == 1);
-    let empty: Session<.{}> := Session { id = 9, data = .{} };
+    let empty: Session<.{}> := Session(id = 9, data = .{});
     let empty_again: Session<.{}> := empty.with_token("empty").authenticate();
     assert(empty_again.id == 9);
-    let owned := Session { id = 11, data = .{ .name = "Ada" } };
+    let owned := Session(id = 11, data = .{ .name = "Ada" });
     assert(owned.with_token("owned").authenticate().data.name == "Ada");
     println("ok");
 }

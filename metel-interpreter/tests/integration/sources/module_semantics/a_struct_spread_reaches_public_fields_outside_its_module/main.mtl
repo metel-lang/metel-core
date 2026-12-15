@@ -1,0 +1,11 @@
+// RFC-0254 (open-rows legality-6): outside `Session`'s module a spread reaches its public fields only,
+// as field access does; a borrowed spread copies them and leaves the private `user` with the source.
+import model::Session;
+import model::open;
+
+fun main() {
+    let session := open("u".to_string());
+    let s3 := .{ ..&session, .id = 2 };
+    assert(s3.token == 7);
+    assert(s3.id == 2);
+}

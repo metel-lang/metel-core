@@ -1,0 +1,11 @@
+// RFC-0262 (legality-31): with `var` written the reborrow is permitted, is not a move, and the closure can be called again.
+fun inc(p: &var i64) { *p += 1; }
+
+fun main() {
+    var n := 0;
+    let q := &var n;
+    let f := [q] var || { inc(q); };
+    f();
+    f();
+    assert(n == 2);
+}

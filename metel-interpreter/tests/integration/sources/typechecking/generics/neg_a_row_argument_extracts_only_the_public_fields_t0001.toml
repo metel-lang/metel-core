@@ -1,0 +1,10 @@
+[options]
+error = ["T0001"]
+spec = ["spec.types.generics.row-extraction.legality-1"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "cannot unify"
+line = 6
+col = 5

@@ -1,0 +1,11 @@
+// RFC-0262: a `match` joins its arms the same way as an `if`, in either order.
+fun main() {
+    let b := true;
+    let s := "a".to_string();
+    let t := "bb".to_string();
+    let a := [s] || { s.len() };
+    let c := [t] once || { let u := t; u.len() };
+    let f := match (b) { true => c, false => a };
+    assert(f() == 2);
+    assert(f() == 2);
+}

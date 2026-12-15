@@ -1,0 +1,5 @@
+// metel-core#2136: two bounds that prove one aspect at different arguments leave a call nothing to choose by.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect Sub<A> requires Op<A> {}
+fun f<T: Sub<i64> + Sub<String>>(t: &T) -> i64 { t.op(1) }
+fun main() {}

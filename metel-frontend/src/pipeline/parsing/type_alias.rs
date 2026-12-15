@@ -45,6 +45,95 @@ struct RawAlias {
     is_pub: bool,
 }
 
+thread_local! {
+    /// RFC-0253 (visibility legality-5): per module, the warnings for its `pub` aliases whose
+    /// expansion names one of its private fields. Filled by [`expand`], read once by the type
+    /// checker through [`take_inert_pub_alias_warnings`].
+    static INERT_PUB_ALIASES: std::cell::RefCell<HashMap<ModKey, Vec<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// The legality-5 warnings recorded for `module` by the last [`expand`].
+#[must_use]
+pub fn take_inert_pub_alias_warnings(module: &[String]) -> Vec<String> {
+    INERT_PUB_ALIASES.with(|w| w.borrow_mut().remove(module).unwrap_or_default())
+}
+
+/// A `pub` alias whose expansion names a private field of a struct in its own module can be
+/// named by no other module (visibility legality-3), so its `pub` has no effect.
+fn record_inert_pub_alias_warnings(
+    graph: &ModuleGraph,
+    raw: &HashMap<ModKey, HashMap<String, RawAlias>>,
+    resolved: &HashMap<AliasKey, Alias>,
+) {
+    let mut warnings: HashMap<ModKey, Vec<String>> = HashMap::new();
+    for module in &graph.modules {
+        let Some(per) = raw.get(&module.module_path) else {
+            continue;
+        };
+        let private: HashMap<&str, HashSet<&str>> = module
+            .program
+            .decls
+            .iter()
+            .filter_map(|decl| match decl {
+                Decl::Struct(sd) => Some((
+                    sd.name.as_str(),
+                    sd.fields
+                        .iter()
+                        .filter(|f| f.visibility != crate::data::ast::Visibility::Public)
+                        .map(|f| f.name.as_str())
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let mut names: Vec<&String> = per.keys().collect();
+        names.sort();
+        for name in names {
+            if !per[name].is_pub {
+                continue;
+            }
+            let Some(alias) = resolved.get(&(module.module_path.clone(), name.clone())) else {
+                continue;
+            };
+            let mut exposed = vec![];
+            private_fields_named(&alias.target, &private, &mut exposed);
+            if let Some((ty, field)) = exposed.first() {
+                warnings
+                    .entry(module.module_path.clone())
+                    .or_default()
+                    .push(format!(
+                        "type alias `{name}` is marked public, but its expansion names the private \
+                     field `{ty}.{field}`; no other module can name it, so the annotation is inert"
+                    ));
+            }
+        }
+    }
+    INERT_PUB_ALIASES.with(|w| *w.borrow_mut() = warnings);
+}
+
+/// Every `(struct, field)` a residual in `te` names that `private` lists.
+fn private_fields_named(
+    te: &TypeExpr,
+    private: &HashMap<&str, HashSet<&str>>,
+    out: &mut Vec<(String, String)>,
+) {
+    if let TypeExpr::RecordProjection { path, fields, .. }
+    | TypeExpr::OpenRecordProjection { path, fields, .. } = te
+        && let Some(hidden) = path.last().and_then(|ty| private.get(ty.as_str()))
+    {
+        for field in fields {
+            if hidden.contains(field.as_str()) {
+                out.push((path.join("::"), field.clone()));
+            }
+        }
+    }
+    let mut copy = te.clone();
+    for child in children_mut(&mut copy) {
+        private_fields_named(child, private, out);
+    }
+}
+
 /// A type alias whose target is fully expanded — no remaining alias references.
 #[derive(Clone)]
 struct Alias {
@@ -128,6 +217,7 @@ pub fn expand(graph: &mut ModuleGraph) -> Result<(), MetelError> {
             }
         }
     }
+    record_inert_pub_alias_warnings(graph, &raw, &resolved);
 
     // 4. Rewrite every type expression in every module, drop the alias decls,
     //    and drop the now-dangling `import` / `export` leaves that named an
@@ -143,6 +233,8 @@ pub fn expand(graph: &mut ModuleGraph) -> Result<(), MetelError> {
             local_type_names: &local_type_names,
             synthetic_imports: Vec::new(),
             synthetic_type_names: HashMap::new(),
+            self_target: None,
+            self_aspect: None,
         };
         ex.walk_program(&mut m.program)?;
         prune_erased_alias_paths(
@@ -506,6 +598,11 @@ fn expand_refs(
     for child in children_mut(te) {
         expand_refs(child, home, local, raw, import_scopes, chain, memo)?;
     }
+    if let Some(mut base) = projection_base(te) {
+        expand_refs(&mut base, home, local, raw, import_scopes, chain, memo)?;
+        set_projection_base(te, base);
+        return Ok(());
+    }
     let TypeExpr::Named(name, args, _) = te else {
         return Ok(());
     };
@@ -530,13 +627,16 @@ fn expand_refs(
 /// traversal alias expansion does with the names as one block-local frame of
 /// parameterless aliases. For code lifted out of the scope that gave those names meaning
 /// (an aspect's inherited default method copied into an impl: its type parameters and
-/// associated types stand for the impl's arguments and definitions).
+/// associated types stand for the impl's arguments and definitions). `self_target`, the impl's
+/// target, is what the copy's `Self` paths name (RFC-0282): `[Self, "..as A", f]` becomes the
+/// target's implementation of `f`.
 ///
 /// # Errors
 /// Propagates an error the traversal raises; none is expected for parameterless frames.
 pub(crate) fn substitute_type_names_in_block(
     block: &mut Block,
     names: &HashMap<&str, &TypeExpr>,
+    self_target: Option<&str>,
 ) -> Result<(), MetelError> {
     let span = Span {
         start: 0,
@@ -572,6 +672,8 @@ pub(crate) fn substitute_type_names_in_block(
         local_type_names: &local_type_names,
         synthetic_imports: Vec::new(),
         synthetic_type_names: HashMap::new(),
+        self_target: self_target.map(|target| target.split("::").map(str::to_string).collect()),
+        self_aspect: None,
     };
     ex.walk_block(block)
 }
@@ -588,6 +690,12 @@ struct Expander<'a> {
     local_type_names: &'a HashMap<ModKey, HashSet<String>>,
     synthetic_imports: Vec<ImportDecl>,
     synthetic_type_names: HashMap<(ModKey, String), String>,
+    /// The written type of the innermost `extend` block whose methods are being walked: what `Self`
+    /// names at the head of a brace literal or as a constructor callee (RFC-0100 section 3).
+    self_target: Option<Vec<String>>,
+    /// The aspect whose default bodies are being walked: a `Self::f` there names the
+    /// implementation's own `f` (RFC-0282), so it becomes `[Self, "..as A", f]`.
+    self_aspect: Option<String>,
 }
 
 impl Expander<'_> {
@@ -630,6 +738,16 @@ impl Expander<'_> {
         for child in children_mut(te) {
             self.qualify_alias_local_types(child, home, type_names, span);
         }
+        // RFC-0253: a residual's base is resolved in the alias's defining module too.
+        if let TypeExpr::RecordProjection { path, .. } | TypeExpr::OpenRecordProjection { path, .. } =
+            te
+            && let [type_name] = path.as_slice()
+            && type_names.contains(type_name)
+        {
+            let local_name = self.import_alias_for_type(home, &type_name.clone(), span);
+            *path = local_name.split("::").map(str::to_string).collect();
+            return;
+        }
         let TypeExpr::Named(name, _, _) = te else {
             return;
         };
@@ -671,6 +789,11 @@ impl Expander<'_> {
         for child in children_mut(te) {
             self.subst_type(child)?;
         }
+        if let Some(mut base) = projection_base(te) {
+            self.subst_type(&mut base)?;
+            set_projection_base(te, base);
+            return Ok(());
+        }
         // `Self::Name` where the frame binds `Name` (only `substitute_type_names_in_block`
         // does: an associated type of an aspect, lifted into an impl)
         if let TypeExpr::Projection {
@@ -682,7 +805,7 @@ impl Expander<'_> {
             *te = alias.target;
             return Ok(());
         }
-        let TypeExpr::Named(name, args, _) = te else {
+        let TypeExpr::Named(name, args, use_span) = te else {
             return Ok(());
         };
         let Some(alias) = self.resolve_named(name)? else {
@@ -690,10 +813,14 @@ impl Expander<'_> {
         };
         check_arity(name, alias.params.len(), args.len(), &alias.span)?;
         let mut target = alias.target.clone();
-        if alias.home != self.current
-            && let Some(type_names) = self.local_type_names.get(&alias.home).cloned()
-        {
-            self.qualify_alias_local_types(&mut target, &alias.home, &type_names, &alias.span);
+        if alias.home != self.current {
+            if let Some(type_names) = self.local_type_names.get(&alias.home).cloned() {
+                self.qualify_alias_local_types(&mut target, &alias.home, &type_names, &alias.span);
+            }
+            // A projection the alias writes is checked where the alias is used, so an error about
+            // it (a private field, T0009) points at the use, not at the other module's alias
+            // (metel-core#2239). The arguments substituted below keep their own spans.
+            place_projections_at(&mut target, &use_span.0);
         }
         let subst = zip_params(alias.params.iter().map(String::as_str), args);
         *te = subst_params(&target, &subst);
@@ -705,6 +832,28 @@ impl Expander<'_> {
     /// type. A parameterised alias, or one whose target is a tuple / function /
     /// reference type, is left untouched — it is meaningless in value position and
     /// the later passes will say so.
+    /// `Self` at the head of a brace literal's path, a constructor callee or a value path, inside an
+    /// `extend` block, is the type that block extends (RFC-0100 section 3, RFC-0282): `Self { .. }`,
+    /// `Self::V { .. }`, `Self(..)` and `Self::f(..)` mean what the type's written name would.
+    fn rewrite_self_head(&self, segs: &mut Vec<String>) {
+        if segs.first().is_some_and(|head| head == "Self")
+            && let Some(target) = &self.self_target
+        {
+            segs.splice(0..1, target.iter().cloned());
+        }
+    }
+
+    /// RFC-0282: in a default body of aspect `A`, `Self::f` names the implementation's `f`. So does
+    /// a defaults companion's call through the implementing type (RFC-0248), which must not reach
+    /// an inherent `f` of the same name either.
+    fn qualify_self_path(&self, segs: &mut Vec<String>) {
+        if let (Some(aspect), [head, _]) = (&self.self_aspect, segs.as_slice())
+            && (head == "Self" || head == crate::data::ast::IMPL_TYPE_SEGMENT)
+        {
+            segs.insert(1, crate::data::ast::aspect_qualifier(aspect));
+        }
+    }
+
     fn rewrite_value_path(&self, segs: &mut Vec<String>) -> Result<(), MetelError> {
         let Some(head) = segs.first() else {
             return Ok(());
@@ -801,6 +950,14 @@ impl Expander<'_> {
                 if let Some(wc) = &mut ib.where_clause {
                     self.walk_where(wc)?;
                 }
+                let target = match &ib.target_type {
+                    TypeExpr::Named(name, _, _) => {
+                        Some(name.split("::").map(str::to_string).collect())
+                    }
+                    _ => None,
+                };
+                let outer = std::mem::replace(&mut self.self_target, target);
+                let outer_aspect = self.self_aspect.take();
                 for m in &mut ib.methods {
                     self.walk_generics(&mut m.generics)?;
                     if let Some(wc) = &mut m.where_clause {
@@ -812,18 +969,14 @@ impl Expander<'_> {
                     }
                     self.walk_block(&mut m.body)?;
                 }
+                self.self_aspect = outer_aspect;
+                self.self_target = outer;
             }
             Decl::Aspect(ad) => {
-                for m in &mut ad.methods {
-                    self.walk_generics(&mut m.generics)?;
-                    self.walk_params(&mut m.params)?;
-                    if let Some(rt) = &mut m.return_type {
-                        self.subst_type(rt)?;
-                    }
-                    if let Some(body) = &mut m.default_body {
-                        self.walk_block(body)?;
-                    }
+                for argument in ad.supers.iter_mut().flat_map(|entry| &mut entry.args) {
+                    self.subst_type(argument)?;
                 }
+                self.walk_aspect_methods(&ad.name, &mut ad.methods)?;
             }
             Decl::Let(ld) => {
                 if let Some(t) = &mut ld.type_ann {
@@ -840,6 +993,31 @@ impl Expander<'_> {
             }
             Decl::Stmt(s) => self.walk_stmt(s)?,
         }
+        Ok(())
+    }
+
+    /// An aspect's methods. A default body's `Self` is no type known here: it is bound to each
+    /// implementation when the body is checked for it, and its `Self::f` names that
+    /// implementation's `f` (RFC-0282).
+    fn walk_aspect_methods(
+        &mut self,
+        aspect: &str,
+        methods: &mut [crate::data::ast::AspectMethod],
+    ) -> Result<(), MetelError> {
+        let outer = self.self_target.take();
+        let outer_aspect = self.self_aspect.replace(aspect.to_string());
+        for m in methods {
+            self.walk_generics(&mut m.generics)?;
+            self.walk_params(&mut m.params)?;
+            if let Some(rt) = &mut m.return_type {
+                self.subst_type(rt)?;
+            }
+            if let Some(body) = &mut m.default_body {
+                self.walk_block(body)?;
+            }
+        }
+        self.self_aspect = outer_aspect;
+        self.self_target = outer;
         Ok(())
     }
 
@@ -973,6 +1151,11 @@ impl Expander<'_> {
         for child in children_mut(te) {
             self.expand_local_refs(child, local_params, siblings, chain)?;
         }
+        if let Some(mut base) = projection_base(te) {
+            self.expand_local_refs(&mut base, local_params, siblings, chain)?;
+            set_projection_base(te, base);
+            return Ok(());
+        }
         let TypeExpr::Named(name, args, _) = te else {
             return Ok(());
         };
@@ -1043,11 +1226,20 @@ impl Expander<'_> {
     #[allow(clippy::too_many_lines)]
     fn walk_expr(&mut self, expr: &mut Expr) -> Result<(), MetelError> {
         match expr {
-            Expr::Literal(..) | Expr::Ident(..) | Expr::ResolvedPath { .. } | Expr::Continue(_) => {
-            }
+            Expr::Literal(..)
+            | Expr::UseDefaults(..)
+            | Expr::Ident(..)
+            | Expr::ResolvedPath { .. }
+            | Expr::Continue(_) => {}
             // A value path (`E::Variant`, `Alias::assoc()`) or a record
-            // projection (`P.{ f }`) may lead with a type-alias name.
-            Expr::Path(segs, _, _) => self.rewrite_value_path(segs)?,
+            // projection (`P.{ f }`) may lead with a type-alias name. RFC-0282: inside an `extend`
+            // block, `Self::f` is exactly the path `X::f` through the type the block extends,
+            // in nested local functions too.
+            Expr::Path(segs, _, _) => {
+                self.rewrite_self_head(segs);
+                self.qualify_self_path(segs);
+                self.rewrite_value_path(segs)?;
+            }
             Expr::RecordProjection { path, .. } => self.rewrite_value_path(path)?,
             Expr::Array(elems, _) => {
                 for e in elems {
@@ -1063,6 +1255,7 @@ impl Expander<'_> {
                 }
             }
             Expr::StructLiteral { path, fields, .. } => {
+                self.rewrite_self_head(path);
                 self.rewrite_value_path(path)?;
                 for (_, e) in fields {
                     self.walk_expr(e)?;
@@ -1070,7 +1263,8 @@ impl Expander<'_> {
             }
             Expr::RepeatArray(e, _, _)
             | Expr::UnaryOp(_, e, _)
-            | Expr::NamedArg { value: e, .. } => self.walk_expr(e)?,
+            | Expr::NamedArg { value: e, .. }
+            | Expr::ParamAbsent { operand: e, .. } => self.walk_expr(e)?,
             Expr::BinOp(l, _, r, _) => {
                 self.walk_expr(l)?;
                 self.walk_expr(r)?;
@@ -1078,6 +1272,37 @@ impl Expander<'_> {
             Expr::Assign { target, value, .. } => {
                 self.walk_assign_target(target)?;
                 self.walk_expr(value)?;
+            }
+            // RFC-0100 section 2: `Alias(args)` constructs the type the alias names, so a call's
+            // bare-name callee is rewritten as a struct literal's path is.
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } if matches!(callee.as_ref(), Expr::Ident(..)) => {
+                let rewritten = match callee.as_ref() {
+                    Expr::Ident(name, span) => {
+                        let mut segs = vec![name.clone()];
+                        self.rewrite_self_head(&mut segs);
+                        self.rewrite_value_path(&mut segs)?;
+                        match segs.as_slice() {
+                            [same] if same == name => None,
+                            [single] => Some(Expr::Ident(single.clone(), span.clone())),
+                            _ => Some(Expr::Path(segs, Vec::new(), span.clone())),
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(rewritten) = rewritten {
+                    **callee = rewritten;
+                }
+                for t in type_args {
+                    self.subst_type(t)?;
+                }
+                for a in args {
+                    self.walk_expr(a)?;
+                }
             }
             Expr::Call {
                 callee,
@@ -1239,8 +1464,53 @@ fn subst_params_in_place(te: &mut TypeExpr, subst: &HashMap<&str, &TypeExpr>) {
     }
 }
 
+/// RFC-0253: a residual type's base as the named type it spells (`Wrap<i64>` in
+/// `Wrap<i64>.{ .value }`), so an alias used as a base expands before the projection resolves.
+/// The base's arguments are already expanded (they are the projection's children).
+fn projection_base(te: &TypeExpr) -> Option<TypeExpr> {
+    match te {
+        TypeExpr::RecordProjection {
+            path, args, span, ..
+        }
+        | TypeExpr::OpenRecordProjection {
+            path, args, span, ..
+        } if !(path.len() == 1 && path[0] == "Self") => Some(TypeExpr::Named(
+            path.join("::"),
+            args.clone(),
+            span.clone().into(),
+        )),
+        _ => None,
+    }
+}
+
+/// Write an expanded base back into a projection. A base that expanded to something other
+/// than a named type is left as written, for the projection pass to reject.
+fn set_projection_base(te: &mut TypeExpr, base: TypeExpr) {
+    let TypeExpr::Named(name, new_args, _) = base else {
+        return;
+    };
+    if let TypeExpr::RecordProjection { path, args, .. }
+    | TypeExpr::OpenRecordProjection { path, args, .. } = te
+    {
+        *path = name.split("::").map(str::to_string).collect();
+        *args = new_args;
+    }
+}
+
 /// Mutable references to the directly-nested `TypeExpr` children of `te`
 /// (including a `Named`'s type arguments).
+/// Give every record projection in `te` the span `at`.
+fn place_projections_at(te: &mut TypeExpr, at: &Span) {
+    for child in children_mut(te) {
+        place_projections_at(child, at);
+    }
+    if let TypeExpr::RecordProjection { span, .. } | TypeExpr::OpenRecordProjection { span, .. } =
+        te
+    {
+        *span = at.clone();
+    }
+}
+
 fn children_mut(te: &mut TypeExpr) -> Vec<&mut TypeExpr> {
     match te {
         TypeExpr::Named(_, args, _) => args.iter_mut().collect(),
@@ -1265,20 +1535,17 @@ fn children_mut(te: &mut TypeExpr) -> Vec<&mut TypeExpr> {
             }
             v
         }
-        // RFC-0121 installment 2: `Handle.{ fd, ..R }` names a struct and its
-        // own field labels only -- no nested `TypeExpr` of its own, exactly
-        // like `RecordProjection`.
-        //
-        // RFC-0121 item 2 (metel-core#1310): `Session<..R>`'s row splice is
-        // likewise a leaf -- no nested `TypeExpr` to expose for
-        // substitution. This runs during type-alias resolution (parsing),
-        // well before `projections::check` gets a chance to reject a
-        // `RowArg` -- a leaf, not `unreachable!()`.
-        TypeExpr::RecordProjection { .. }
-        | TypeExpr::OpenRecordProjection { .. }
-        | TypeExpr::RowArg(_) => {
-            vec![]
+        // RFC-0253: a projection's own children are its base's type arguments
+        // (`Box<T>.{ .value }`); its labels and tail are not types.
+        TypeExpr::RecordProjection { args, .. } | TypeExpr::OpenRecordProjection { args, .. } => {
+            args.iter_mut().collect()
         }
+        // RFC-0121 item 2 (metel-core#1310): `Session<..R>`'s row splice is a
+        // leaf -- no nested `TypeExpr` to expose for substitution. This runs
+        // during type-alias resolution (parsing), well before
+        // `projections::check` gets a chance to reject a `RowArg` -- a leaf,
+        // not `unreachable!()`.
+        TypeExpr::RowArg(_) => vec![],
         // RFC-0121: a `fun_decl` parameter's own type can reference a type
         // alias in a named field (`{ x: MyAlias, ..R }`) exactly as a closed
         // `Record` can -- expose each field's type for substitution; the

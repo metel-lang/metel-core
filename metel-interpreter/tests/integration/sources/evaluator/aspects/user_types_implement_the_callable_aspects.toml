@@ -1,0 +1,5 @@
+[expect]
+status = "success"
+
+[options]
+spec = ["spec.functions.callable-types.legality-11", "spec.functions.callable-types.legality-12", "spec.functions.callable-types.legality-14"]

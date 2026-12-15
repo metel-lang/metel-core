@@ -1,7 +1,7 @@
 // metel-core#1693: a generic body may build a `many` closure that owns a non-`Copy` capture. The abstract
 // analysis refused it ("many-call closure capture legality is not yet retained", I0011); it now analyses the
 // closure like the concrete check does.
-fun apply_once(f: once || -> ()) { f(); }
+fun apply_once(f: once fun(): ()) { f(); }
 
 fun unused<T>(x: T) {
     let f := [x] || { };

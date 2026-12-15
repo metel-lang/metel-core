@@ -1,0 +1,14 @@
+// metel-core#2425: a generic body that passes a struct or an enum holding a bound closure to a generic function is
+// analysed: the closure flows to the function type the callee's parameter holds, as a bare closure would.
+struct Holder<F> { f: F }
+enum Slot<F> { Full { f: F }, Empty }
+fun call_holder<F: Call<(), i64>>(h: Holder<F>) -> i64 { (h.f)() }
+fun call_slot<F: Call<(), i64>>(s: Slot<F>) -> i64 {
+    match (s) { Slot::Full { f } => f(), Slot::Empty => 0, }
+}
+fun f<T>(x: T, n: i64) -> i64 {
+    let h := Holder(f = [n] || -> i64 { n + 1 });
+    let s := Slot::Full(f = [n] || -> i64 { n + 2 });
+    call_holder(h) + call_slot(s)
+}
+fun main() { assert(f(0, 2) == 7); }

@@ -1,0 +1,6 @@
+// A structural bound can also hold for a nominal struct.
+fun wrap<T: .{ .x: i64, .. }>(value: T) -> (i64, .{ ..T }) {
+    (value.x, value) // ERROR[T0001]
+}
+
+fun main() {}

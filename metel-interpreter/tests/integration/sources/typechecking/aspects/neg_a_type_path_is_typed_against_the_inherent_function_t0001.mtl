@@ -1,0 +1,10 @@
+// metel-core#2479: the aspect implementation is declared last, but the type path finds the inherent
+// `make(flag: boolean)`; an `i64` argument does not fit it.
+aspect Build { fun make(a: i64) -> Self; }
+struct Early { n: i64 }
+extend Early { fun make(flag: boolean) -> Early { Early(n = 1) } }
+extend Early: Build { fun make(a: i64) -> Early { Early(n = a) } }
+
+fun main() {
+    let early := Early::make(3);
+}

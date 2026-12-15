@@ -15,7 +15,7 @@ fun clamp(
 }
 
 // Trailing comma in closure parameter list.
-fun apply(f: |i64, i64| -> i64, a: i64, b: i64,) -> i64 {
+fun apply(f: fun(i64, i64): i64, a: i64, b: i64,) -> i64 {
     f(a, b)
 }
 

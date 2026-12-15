@@ -1,0 +1,11 @@
+// RFC-0273 legality-34: a capture that owns a moved field is consumed by the body, so the closure is `once`.
+struct Boxed {
+    s: String,
+}
+
+fun main() {
+    let b := Boxed(s = "hi".to_string());
+    let f := [s = b.s] once || { s };
+    let first := f();
+    let second := f(); // ERROR[T0019]
+}

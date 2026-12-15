@@ -2,7 +2,7 @@
 // literal in a typed position takes its `once` / `var` from the expected
 // type rather than defaulting to `many` / `reading` and then failing.
 //
-fun make(s: String) -> once || -> String {
+fun make(s: String) -> once fun(): String {
     [s] || { s } // no `once` written; the return type supplies it
 }
 

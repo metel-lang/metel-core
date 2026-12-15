@@ -1,0 +1,3 @@
+// RFC-0208: a row binder where a type is expected; the error suggests `.{ R }`.
+fun f<..R>(v: R) -> i64 { 0 }
+fun main() {}

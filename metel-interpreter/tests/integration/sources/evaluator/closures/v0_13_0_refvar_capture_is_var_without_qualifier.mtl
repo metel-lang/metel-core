@@ -1,0 +1,8 @@
+// RFC-0262 (legality-25): a `[&var x]` capture is `var` evidence, so the literal is `var` without writing it.
+fun main() {
+    var count := 0;
+    let bump := [&var count] || { count = count + 1; };
+    bump();
+    bump();
+    assert(count == 2);
+}

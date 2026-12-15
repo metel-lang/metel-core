@@ -1,0 +1,8 @@
+[options]
+error = ["T0009"]
+spec = ["spec.types.generics.open-rows.legality-8"]
+
+[expect]
+status = "typecheck_error"
+code = "T0009"
+contains = "`R` is an opaque tail of `Handle`"

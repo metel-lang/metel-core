@@ -1,0 +1,6 @@
+// metel-core#2394 (legality-30, legality-18): the same literal cannot be returned as a reusable function.
+fun hold<F: CallOnce<(), i64>>(g: F) -> fun(): i64 {
+    let h := [g] || { g() };
+    h
+}
+fun main() {}

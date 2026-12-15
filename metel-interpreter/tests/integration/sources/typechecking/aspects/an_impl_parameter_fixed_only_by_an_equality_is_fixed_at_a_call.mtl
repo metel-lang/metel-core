@@ -1,0 +1,43 @@
+// metel-core#2288, metel-core#2376: `C` is named by no part of the target, only by the equality. It is a
+// parameter of the call like any other, fixed from `F`'s `Out` or from the type the call is expected to have.
+aspect Step { type Out; fun s(&self) -> Out; }
+
+struct Show {}
+
+extend Show: Step {
+    type Out := String;
+    fun s(&self) -> String { "1" }
+}
+
+struct Count {}
+
+extend Count: Step {
+    type Out := i64;
+    fun s(&self) -> i64 { 7 }
+}
+
+struct W<F> { f: F }
+
+extend<C, F> W<F>: Step where F: Step<Out = C> {
+    type Out := C;
+    fun s(&self) -> C { self.f.s() }
+}
+
+struct V<F> { f: F }
+
+extend<C, F> V<F> where F: Step<Out = C> {
+    fun t(&self) -> C { self.f.s() }
+    fun echo(&self, c: C) -> C { c }
+}
+
+fun main() {
+    let text: String := W(f = Show()).s();
+    assert(text == "1");
+    let number: i64 := W(f = Count()).s();
+    assert(number == 7);
+    let unannotated := W(f = Show()).s();
+    assert(unannotated == "1");
+    let inherent: i64 := V(f = Count()).t();
+    assert(inherent == 7);
+    assert(V(f = Show()).echo("z") == "z");
+}

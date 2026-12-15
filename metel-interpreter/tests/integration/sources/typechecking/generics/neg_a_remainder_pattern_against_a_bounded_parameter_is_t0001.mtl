@@ -1,0 +1,8 @@
+// RFC-0254 (row-bounds legality-7): a pattern against a type parameter reads it in place, so it
+// binds no remainder, which would take fields out of it.
+fun rest_of<T: .{ .x: i64, .. }>(p: T) -> i64 {
+    let .{ .x, ..rest } := p;
+    x
+}
+
+fun main() {}

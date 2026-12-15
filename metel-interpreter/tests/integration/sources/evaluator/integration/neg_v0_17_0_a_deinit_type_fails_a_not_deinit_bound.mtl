@@ -1,0 +1,9 @@
+// v0.17.0 integration: Deinit (RFC-0284) x negative bounds (RFC-0072). `extend Handle: Deinit` gives Handle
+// Deinit status even with an empty body, so a `!Deinit` bound rejects it at the call-site argument.
+
+aspect Consumer { fun consume(self) -> i64; fun peek(&self) -> i64; }
+struct Handle { n: i64 }
+extend Handle: Deinit { fun deinit(self) { } }
+extend Handle: Consumer { fun consume(self) -> i64 { self.n } fun peek(&self) -> i64 { self.n } }
+fun plain_only<T: Consumer + !Deinit>(t: T) -> i64 { t.consume() }
+fun main() { let x := plain_only(Handle(n = 1)); }

@@ -1,0 +1,5 @@
+struct Wrap<..R> { data: .{ R } }
+fun mismatch<..R, ..S>(source: Wrap<R>, target: Wrap<S>) -> Wrap<S> {
+    Wrap(data = source.data)
+}
+fun main() {}

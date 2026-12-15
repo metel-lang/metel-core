@@ -1,0 +1,9 @@
+aspect Reads<T> { fun read(&self) -> T; }
+struct Cell<T> { item: T }
+extend<T: Copy> Cell<T>: Reads<T> {
+    fun read(&self) -> T { *(&self.item) }
+}
+fun main() {
+    let n: dyn Reads<i64> := Cell(item = 23);
+    assert(n.read() == 23);
+}

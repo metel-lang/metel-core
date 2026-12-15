@@ -1,0 +1,11 @@
+// RFC-0228 section 1.4 (metel-core#2063): through `X: Source<i64>`, `X::Item` is the `Item` of
+// `L`'s `Source<i64>` impl, not of its `Source<String>` impl.
+aspect Source<T> { type Item; fun src(&self) -> Self::Item; }
+struct L { n: i64 }
+extend L: Source<i64> { type Item := i64; fun src(&self) -> i64 { self.n } }
+extend L: Source<String> { type Item := String; fun src(&self) -> String { "x" } }
+fun first<X: Source<i64>>(x: &X) -> X::Item { x.src() }
+
+fun main() {
+    let v: String := first(&L(n = 4));
+}

@@ -25,26 +25,26 @@ extend Option<T> {
     // True when this is `Some`.
     pub fun is_some(&self) -> boolean {
         match (self) {
-            Option::Some { value } => true,
+            Option::Some { .. } => true,
             _ => false,
         }
     }
     // True when this is `None`.
     pub fun is_none(&self) -> boolean {
         match (self) {
-            Option::Some { value } => false,
+            Option::Some { .. } => false,
             _ => true,
         }
     }
     // Transform the contained value, leaving `None` untouched.
-    pub fun map<U>(self, f: |T| -> U) -> Option<U> {
+    pub fun map<U>(self, f: fun(T): U) -> Option<U> {
         match (self) {
             Option::Some { value } => Option::Some { value = f(value) },
             _ => Option::None,
         }
     }
     // Chain a computation that itself returns a `Option`.
-    pub fun and_then<U>(self, f: |T| -> Option<U>) -> Option<U> {
+    pub fun and_then<U>(self, f: fun(T): Option<U>) -> Option<U> {
         match (self) {
             Option::Some { value } => f(value),
             _ => Option::None,
@@ -58,7 +58,7 @@ extend Option<T> {
         }
     }
     // The contained value, or the result of `f()` when `None`.
-    pub fun unwrap_or_else(self, f: || -> T) -> T {
+    pub fun unwrap_or_else(self, f: fun(): T) -> T {
         match (self) {
             Option::Some { value } => value,
             _ => f(),
@@ -77,8 +77,8 @@ extend Option<T> {
     // becomes `Err { error }`.
     pub fun ok_or<E>(self, error: E) -> Result<T, E> {
         match (self) {
-            Option::Some { value } => Result::Ok { value = value },
-            _ => Result::Err { error = error },
+            Option::Some { value } => Result::Ok(value = value),
+            _ => Result::Err(error = error),
         }
     }
 }
@@ -92,26 +92,26 @@ extend Result<T, E> {
     // True when this is `Ok`.
     pub fun is_ok(&self) -> boolean {
         match (self) {
-            Result::Ok { value } => true,
+            Result::Ok { .. } => true,
             _ => false,
         }
     }
     // True when this is `Err`.
     pub fun is_err(&self) -> boolean {
         match (self) {
-            Result::Ok { value } => false,
+            Result::Ok { .. } => false,
             _ => true,
         }
     }
     // Transform the success value, leaving `Err` untouched.
-    pub fun map<U>(self, f: |T| -> U) -> Result<U, E> {
+    pub fun map<U>(self, f: fun(T): U) -> Result<U, E> {
         match (self) {
             Result::Ok { value } => Result::Ok { value = f(value) },
             Result::Err { error } => Result::Err { error = error },
         }
     }
     // Chain a computation that itself returns a `Result`.
-    pub fun and_then<U>(self, f: |T| -> Result<U, E>) -> Result<U, E> {
+    pub fun and_then<U>(self, f: fun(T): Result<U, E>) -> Result<U, E> {
         match (self) {
             Result::Ok { value } => f(value),
             Result::Err { error } => Result::Err { error = error },
@@ -125,7 +125,7 @@ extend Result<T, E> {
         }
     }
     // The success value, or the result of `f()` when `Err`.
-    pub fun unwrap_or_else(self, f: || -> T) -> T {
+    pub fun unwrap_or_else(self, f: fun(): T) -> T {
         match (self) {
             Result::Ok { value } => value,
             _ => f(),
@@ -142,7 +142,7 @@ extend Result<T, E> {
     }
     // Applies `f` to the `Err` value, leaving `Ok` unchanged. Useful for
     // converting between error types.
-    pub fun map_err<F>(self, f: |E| -> F) -> Result<T, F> {
+    pub fun map_err<F>(self, f: fun(E): F) -> Result<T, F> {
         match (self) {
             Result::Ok { value } => Result::Ok { value = value },
             Result::Err { error } => Result::Err { error = f(error) },
@@ -152,7 +152,7 @@ extend Result<T, E> {
     // becomes `None`. The error value is discarded.
     pub fun ok(self) -> Option<T> {
         match (self) {
-            Result::Ok { value } => Option::Some { value = value },
+            Result::Ok { value } => Option::Some(value = value),
             _ => Option::None,
         }
     }
@@ -171,17 +171,31 @@ pub struct OsError {
 extend OsError {
     // The human-readable description of the error.
     pub fun message(&self) -> String {
-        self.message
+        self.message.clone()
     }
 }
 
 extend OsError: Display {
     fun to_string(&self) -> String {
-        self.message
+        self.message.clone()
     }
 }
 
 // ── Core aspects ────────────────────────────────────────────────────────────
+
+// The callable aspects (RFC-0161), one per receiver: `Args` is the argument row, and each implies the
+// ones above it at the same signature. A user type writes every level it supports.
+pub aspect CallOnce<..Args, Ret> {
+    fun call_once(self, args: .{ Args }) -> Ret;
+}
+
+pub aspect CallMut<..Args, Ret> requires CallOnce<Args, Ret> {
+    fun call_mut(&var self, args: .{ Args }) -> Ret;
+}
+
+pub aspect Call<..Args, Ret> requires CallMut<Args, Ret> {
+    fun call(&self, args: .{ Args }) -> Ret;
+}
 
 pub aspect Display {
     fun to_string(&self) -> String;
@@ -192,13 +206,15 @@ pub derivable aspect Clone {
 }
 
 // `Copy` is `declared` (granted in a type's declaration: `copy struct`, `derives Clone, Copy`), `implicit` (a by-value
-// use copies), brings the `Clone` the compiler provides, and excludes `Drop` (RFC-0206 section 2, RFC-0212,
+// use copies), brings the `Clone` the compiler provides, and excludes `Deinit` (RFC-0206 section 2, RFC-0212,
 // RFC-0213).
-pub declared derivable implicit aspect Copy requires derived Clone, !Drop {
+pub declared derivable implicit aspect Copy requires derived Clone, !Deinit {
 }
 
-pub aspect Drop {
-    fun drop(&var self);
+// A type's destructor (RFC-0284). `deinit` takes the value by value and is never called by name: it runs when a
+// value of the type ends.
+pub aspect Deinit {
+    fun deinit(self);
 }
 
 pub aspect Eq {
@@ -226,8 +242,16 @@ extend f64: Copy;
 extend boolean: Copy;
 extend Char: Copy;
 
-fun __eq_array_item<T: Eq>(left: T, right: T) -> boolean {
-    left.eq(&right)
+// A copy of the element at `i` of `list`, which the caller has checked is in bounds (List::get clones it).
+fun __list_at<T>(list: &List<T>, i: i64) -> T {
+    match (list.get(i)) {
+        Option::Some { value } => value,
+        Option::None => panic("List index out of bounds"),
+    }
+}
+
+fun __eq_array_item<T: Eq>(left: &T, right: &T) -> boolean {
+    left.eq(right)
 }
 
 // ── List<T> ─────────────────────────────────────────────────────────────────
@@ -257,48 +281,60 @@ extend List<T> {
     // iterator architecture.
 
     // Apply `f` to each element, collecting the results into a new list.
-    pub fun map<U>(&self, f: |T| -> U) -> List<U> {
+    pub fun map<U>(&self, f: fun(T): U) -> List<U> {
         var out: List<U> := List::new();
-        for (x in self.as_slice()) {
-            out.push(f(x));
+        var i := 0;
+        while (i < self.len()) {
+            out.push(f(__list_at(&self, i)));
+            i += 1;
         }
         out
     }
     // Keep only the elements for which `pred` holds.
-    pub fun filter(&self, pred: |T| -> boolean) -> List<T> {
+    pub fun filter(&self, pred: fun(T): boolean) -> List<T> {
         var out: List<T> := List::new();
-        for (x in self.as_slice()) {
-            if (pred(x)) {
-                out.push(x);
+        var i := 0;
+        while (i < self.len()) {
+            if (pred(__list_at(&self, i))) {
+                out.push(__list_at(&self, i));
             }
+            i += 1;
         }
         out
     }
     // Reduce the list to a single value, left to right.
-    pub fun fold<A>(&self, init: A, f: |A, T| -> A) -> A {
+    pub fun fold<A>(&self, init: A, f: fun(A, T): A) -> A {
         var acc := init;
-        for (x in self.as_slice()) {
-            acc = f(acc, x);
+        var i := 0;
+        while (i < self.len()) {
+            acc = f(acc, __list_at(&self, i));
+            i += 1;
         }
         acc
     }
     // The first element satisfying `pred`, or `None`.
-    pub fun find(&self, pred: |T| -> boolean) -> Option<T> {
-        for (x in self.as_slice()) {
-            if (pred(x)) {
-                return Option::Some { value = x };
+    pub fun find(&self, pred: fun(T): boolean) -> Option<T> {
+        var i := 0;
+        while (i < self.len()) {
+            if (pred(__list_at(&self, i))) {
+                return self.get(i);
             }
+            i += 1;
         }
         Option::None
     }
     // A new list with this list's elements followed by `other`'s.
     pub fun concat(&self, other: &List<T>) -> List<T> {
         var out: List<T> := List::new();
-        for (x in self.as_slice()) {
-            out.push(x);
+        var i := 0;
+        while (i < self.len()) {
+            out.push(__list_at(&self, i));
+            i += 1;
         }
-        for (y in other.as_slice()) {
-            out.push(y);
+        var j := 0;
+        while (j < other.len()) {
+            out.push(__list_at(other, j));
+            j += 1;
         }
         out
     }
@@ -375,9 +411,8 @@ pub fun println<T: Display>(x: T) -> () {
 }
 
 native(@std.core.dbg)        pub fun dbg<T>(x: T) -> T;
-// assert is overloaded: with and without a panic message.
 native(@std.core.assert)     pub fun assert(cond: boolean);
-native(@std.core.assert_msg) pub fun assert(cond: boolean, msg: String);
+native(@std.core.assert_msg) pub fun assert_msg(cond: boolean, msg: String);
 native(@std.core.clock)      pub fun clock() -> i64;
 
 // `.yolo()`'s two panicking arms (issue #232). Both always panic — there is no
@@ -399,20 +434,20 @@ native(@std.core.panic) pub fun panic(msg: String) -> !;
 // body is a built-in that walks the receiver's fields at runtime, calling each field's own
 // `to_string`: a stand-in for the `comptime for` loop of RFC-0174 that will replace it
 // (LIMIT-TYPES-003).
-extend<record R> .{ ..R }: Display where ..R: Display {
+extend<..R> .{ R }: Display where R: Display {
     native(@std.core.record_to_string) fun to_string(&self) -> String;
 }
 
 // Clone for every record whose fields are all Clone (RFC-0123, #1350). The host
 // implementation recursively clones the record fields; this is a temporary stand-in
 // for the field iteration that RFC-0174 will make expressible in Metel.
-extend<record R> .{ ..R }: Clone where ..R: Clone {
+extend<..R> .{ R }: Clone where R: Clone {
     native(@std.core.record_clone) fun clone(&self) -> Self;
 }
 
 // Copy for every record whose fields are all Copy (RFC-0123, metel-core#1337): a bodyless
 // impl, so it needs no built-in.
-extend<record R> .{ ..R }: Copy where ..R: Copy;
+extend<..R> .{ R }: Copy where R: Copy;
 
 extend i8: Display {
     native(@std.core.to_string) fun to_string(&self) -> String;
@@ -528,7 +563,7 @@ extend<T: Eq> [T]: Eq {
         }
         var i := 0;
         while (i < self.len()) {
-            if (!__eq_array_item(self[i as u64], other[i as u64])) {
+            if (!__eq_array_item(&self[i as u64], &other[i as u64])) {
                 return false;
             }
             i += 1;

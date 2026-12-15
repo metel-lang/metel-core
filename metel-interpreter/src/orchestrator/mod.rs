@@ -13,10 +13,20 @@ use crate::pipeline::parsing::module_loader;
 use crate::pipeline::path_normalization;
 use crate::pipeline::type_checking::{self, CorePrelude, TypecheckPhaseTimings};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RunOptions {
     pub collect_evaluator_profile: bool,
+    /// Run the move checker (RFC-0071). On by default (metel-core#267).
     pub move_check: bool,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            collect_evaluator_profile: false,
+            move_check: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -102,6 +112,8 @@ pub fn run_file(filename: &str, options: &RunOptions) -> Result<RunReport, Metel
     let warnings = typed_report.warnings;
     if options.move_check {
         move_check::check_graph(&typed_report.graph)?;
+    } else if let Some(error) = typed_report.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
 
     let started = Instant::now();
@@ -189,6 +201,8 @@ pub fn run_source(source: &str, options: &RunOptions) -> Result<RunReport, Metel
     let warnings = typed_report.warnings;
     if options.move_check {
         move_check::check_graph(&typed_report.graph)?;
+    } else if let Some(error) = typed_report.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
 
     let started = Instant::now();
@@ -267,6 +281,8 @@ pub fn run_evaluator_fixture(
     let warnings = typed_report.warnings;
     if options.move_check {
         move_check::check_graph(&typed_report.graph)?;
+    } else if let Some(error) = typed_report.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
 
     let elaborated = elaboration::elaborate(typed_report.graph)?;
@@ -313,7 +329,7 @@ mod architecture_evidence_tests {
 
     // arch-verifies: ["arch.move-check.requirement-1"]
     #[test]
-    fn move_checking_is_off_unless_requested() {
-        assert!(!RunOptions::default().move_check);
+    fn move_checking_is_on_unless_disabled() {
+        assert!(RunOptions::default().move_check);
     }
 }

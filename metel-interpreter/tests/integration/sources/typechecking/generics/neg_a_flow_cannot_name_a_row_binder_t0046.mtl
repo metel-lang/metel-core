@@ -1,0 +1,4 @@
+// RFC-0208 x derivation flow: a flow lists type parameters of the declaration, and a row binder is not one.
+struct Packet<..R> derives Clone(R), Copy(R) { pub id: i64, pub data: .{ R } }
+
+fun main() { }

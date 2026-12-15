@@ -1,0 +1,9 @@
+fun read(x: &i64) {}
+
+fun write(x: &var i64) { *x = 5; }
+
+fun main() {
+    let n := 0;
+    let f := if (true) { read } else { write };
+    f(&n); // ERROR[T0001]
+}

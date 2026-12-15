@@ -1,0 +1,7 @@
+[expect]
+status = "typecheck_error"
+code = "T0025"
+
+[options]
+error = ["T0025"]
+spec = ["spec.declarations.aspects.dyn-aspect.legality-2"]

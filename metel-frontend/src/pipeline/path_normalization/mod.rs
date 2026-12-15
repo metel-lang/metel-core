@@ -37,6 +37,11 @@ use crate::pipeline::parsing::module_loader::{LoadedModule, ModuleGraph};
 pub struct NormalizedModuleGraph {
     pub(crate) graph: ModuleGraph,
     pub(crate) names: Rc<ResolvedNames>,
+    /// Where a bare module-qualified unit-variant path (`lib::Kind::A`) was rewritten to the
+    /// field-less literal it stands for, as `(filename, start, end)`. That literal was not written,
+    /// so the privileged-construction check (`coherence::construction`) does not hold it to the
+    /// brace-literal rule.
+    pub(crate) unit_variant_values: HashSet<(String, usize, usize)>,
 }
 
 impl NormalizedModuleGraph {
@@ -61,6 +66,9 @@ struct PathSymbols<'a> {
     /// The `module::Type::member` paths rewritten so far, per module, for the type checker
     /// (`ModuleScope::qualified_paths`).
     qualified: std::cell::RefCell<Vec<(Vec<String>, Span, QualifiedPath)>>,
+    /// The spans of the unit-variant paths rewritten to field-less literals
+    /// (`NormalizedModuleGraph::unit_variant_values`).
+    unit_variant_values: std::cell::RefCell<HashSet<(String, usize, usize)>>,
     /// Items a `root::` or `super::` path names without an import, per module: the path as
     /// written is the local name the item is bound under (metel-core#1221).
     implicit_imports: std::cell::RefCell<Vec<ImplicitImport>>,
@@ -156,6 +164,7 @@ pub fn normalize(
             unit_variants,
             public_types,
             qualified: std::cell::RefCell::new(Vec::new()),
+            unit_variant_values: std::cell::RefCell::new(HashSet::new()),
             implicit_imports: std::cell::RefCell::new(Vec::new()),
             deps: names
                 .scopes
@@ -187,9 +196,10 @@ pub fn normalize(
         (
             symbols.qualified.into_inner(),
             symbols.implicit_imports.into_inner(),
+            symbols.unit_variant_values.into_inner(),
         )
     };
-    let (qualified, implicit_imports) = qualified;
+    let (qualified, implicit_imports, unit_variant_values) = qualified;
     if !qualified.is_empty() || !implicit_imports.is_empty() {
         let names_mut = Rc::make_mut(&mut names);
         for (module, span, path) in qualified {
@@ -203,7 +213,11 @@ pub fn normalize(
             }
         }
     }
-    Ok(NormalizedModuleGraph { graph, names })
+    Ok(NormalizedModuleGraph {
+        graph,
+        names,
+        unit_variant_values,
+    })
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
@@ -373,14 +387,21 @@ fn normalize_expr(
     symbols: &PathSymbols<'_>,
 ) -> Result<(), MetelError> {
     match expr {
-        Expr::Literal(_, _) | Expr::Ident(_, _) | Expr::ResolvedPath { .. } | Expr::Continue(_) => {
-            Ok(())
-        }
+        Expr::Literal(_, _)
+        | Expr::UseDefaults(_)
+        | Expr::Ident(_, _)
+        | Expr::ResolvedPath { .. }
+        | Expr::Continue(_) => Ok(()),
 
         Expr::Path(segments, seg_spans, span) => {
             if let Some((path, type_id)) =
                 try_normalize_unit_variant_path(segments, current_module, symbols)
             {
+                symbols.unit_variant_values.borrow_mut().insert((
+                    span.filename.clone(),
+                    span.start,
+                    span.end,
+                ));
                 *expr = Expr::StructLiteral {
                     path,
                     fields: Vec::new(),
@@ -451,14 +472,36 @@ fn normalize_expr(
         }
         Expr::Cast { expr: inner, .. }
         | Expr::Ascribe { expr: inner, .. }
-        | Expr::NamedArg { value: inner, .. } => {
+        | Expr::NamedArg { value: inner, .. }
+        | Expr::ParamAbsent { operand: inner, .. } => {
             normalize_expr(inner, scope, current_module, module_names, symbols)
         }
         Expr::Assign { value, .. } => {
             normalize_expr(value, scope, current_module, module_names, symbols)
         }
         Expr::Call { callee, args, .. } => {
-            normalize_expr(callee, scope, current_module, module_names, symbols)?;
+            // RFC-0100 section 2: `m::T(args)` constructs the struct the module prefix names. It is a
+            // type, not a value, so the value-path resolution below would find no identity for it;
+            // resolve it the way a module-qualified struct literal's path is (metel-core#1772).
+            if let Expr::Path(segments, _, span) = callee.as_ref()
+                && let Some((local, Some(type_id))) = try_normalize_struct_path(
+                    segments,
+                    scope,
+                    current_module,
+                    module_names,
+                    symbols,
+                )
+                && let [name] = local.as_slice()
+            {
+                **callee = Expr::ResolvedPath {
+                    resolved: name.clone(),
+                    symbol_id: Some(type_id),
+                    original: segments.clone(),
+                    span: span.clone(),
+                };
+            } else {
+                normalize_expr(callee, scope, current_module, module_names, symbols)?;
+            }
             for a in args {
                 normalize_expr(a, scope, current_module, module_names, symbols)?;
             }

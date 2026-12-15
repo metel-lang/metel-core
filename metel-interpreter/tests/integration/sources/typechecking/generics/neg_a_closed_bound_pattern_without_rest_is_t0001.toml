@@ -1,0 +1,8 @@
+[options]
+error = ["T0001"]
+spec = ["spec.types.generics.row-bounds.legality-7"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "end it with `..`, even under a closed bound"

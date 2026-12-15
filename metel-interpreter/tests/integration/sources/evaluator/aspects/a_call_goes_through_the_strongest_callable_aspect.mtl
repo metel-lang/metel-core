@@ -1,0 +1,44 @@
+// metel-core#2136: `e(args)` on a value whose type implements the callable aspects calls the method of the
+// strongest one known for it, with the arguments as the row: on a concrete type, through a reference or a
+// field, and through a bound; a written function type still satisfies such a bound.
+struct Adder { n: i64 }
+extend Adder: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+extend Adder: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+extend Adder: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 } }
+struct Counter { n: i64 }
+extend Counter: CallOnce<(), i64> { fun call_once(self, args: ()) -> i64 { self.n } }
+extend Counter: CallMut<(), i64> {
+    fun call_mut(&var self, args: ()) -> i64 {
+        self.n = self.n + 1;
+        self.n
+    }
+}
+
+struct Pair { a: i64 }
+extend Pair: CallOnce<.{ .0: i64, .1: i64 }, i64> {
+    fun call_once(self, args: .{ .0: i64, .1: i64 }) -> i64 { self.a + args.0 * args.1 }
+}
+
+struct Holder { inner: Adder }
+
+fun shared<F: Call<.{ .0: i64 }, i64>>(f: &F) -> i64 { f(1) }
+fun twice<F: CallMut<(), i64>>(f: &var F) -> i64 { f() + f() }
+fun consume<F: CallOnce<.{ .0: i64, .1: i64 }, i64>>(f: F) -> i64 { f(2, 3) }
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun main() {
+    let a := Adder(n = 5);
+    assert(a(1) == 6);
+    let r := &a;
+    assert(r(2) == 7);
+    let h := Holder(inner = Adder(n = 100));
+    assert((h.inner)(1) == 101);
+    var c := Counter(n = 0);
+    assert(c() == 1);
+    let p := Pair(a = 10);
+    assert(p(1, 1) == 11);
+    assert(shared(&a) == 6);
+    assert(shared(&inc) == 2);
+    assert(twice(&var c) == 5);
+    assert(consume(Pair(a = 1)) == 7);
+}

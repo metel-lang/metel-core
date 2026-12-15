@@ -1,0 +1,10 @@
+[options]
+error = ["T0003"]
+spec = ["spec.functions.self-and-type-parameter-calls.legality-3"]
+
+[expect]
+status = "typecheck_error"
+code = "T0003"
+contains = "neither `A` nor an aspect it requires declares a function `nope`"
+line = 5
+col = 27

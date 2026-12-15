@@ -1,0 +1,6 @@
+// metel-core#2394 (legality-18): a `let` ascription is a slot.
+fun run<T>(x: T) {
+    let f := [x] || { x };
+    let g: fun(): T := f;
+}
+fun main() {}

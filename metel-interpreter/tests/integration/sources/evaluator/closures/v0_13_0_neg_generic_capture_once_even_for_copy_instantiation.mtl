@@ -4,7 +4,7 @@
 // closure `once` for *every* instantiation, `T = i64` included.
 //
 // Needs move_check = true (general moved-value check, RFC 0071).
-fun make<T>(t: T) -> once || -> T {
+fun make<T>(t: T) -> once fun(): T {
     [t] once || { t }
 }
 

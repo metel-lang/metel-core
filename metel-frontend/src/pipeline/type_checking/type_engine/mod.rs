@@ -5,8 +5,8 @@
 
 use super::conversions::type_expr_to_infer_with_generics;
 use crate::data::ast::{
-    AspectMethod, AssocTypeDecl, EnumDecl, ReceiverKind, RowBound, Span, StructDecl, StructKind,
-    TypeExpr, Visibility,
+    AspectMethod, AssocTypeDecl, EnumDecl, ReceiverKind, RowBound, Span, StructDecl, TypeExpr,
+    Visibility,
 };
 use crate::data::error::MetelError;
 use crate::data::types::{
@@ -22,7 +22,14 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
+mod callable;
+pub use callable::{function_object, object_function_type};
+mod erasure;
+mod variance;
+pub(in crate::pipeline::type_checking) use erasure::{InstanceSolution, InstanceSupply};
 mod ownership_rules;
+
+use erasure::ErasedImpl;
 
 // ── Phase 1: Type Variables ───────────────────────────────────────────────────
 
@@ -94,6 +101,8 @@ pub enum InferType {
     /// with a same-shaped anonymous record).
     Residual {
         brand: String,
+        /// RFC-0253: the instantiation's type arguments; see `Type::Residual`.
+        args: Vec<InferType>,
         fields: Vec<(String, InferType)>,
     },
     /// `dyn Aspect` (RFC-0008, metel-core#865) -- mirrors `Type::Dyn`; see that
@@ -101,6 +110,7 @@ pub enum InferType {
     /// of the same aspect and args, never with a `Named` concrete implementor).
     Dyn {
         aspect: String,
+        aspect_id: Option<crate::identity::symbols::SymbolId>,
         type_args: Vec<InferType>,
     },
 }
@@ -160,7 +170,7 @@ impl std::fmt::Display for InferType {
             InferType::Var(v) => write!(f, "{v}"),
             InferType::Never => write!(f, "!"),
             InferType::Fun(params, ret, call_mult, use_mult, call_mutation) => {
-                // RFC-0219: a copyable function type is written `copy |T| -> U`.
+                // RFC-0219: a copyable function type is written `copy fun(T): U`.
                 if *use_mult == UseMultiplicity::Copy {
                     write!(f, "copy ")?;
                 }
@@ -170,14 +180,14 @@ impl std::fmt::Display for InferType {
                 if *call_mutation == CallMutation::Mutating {
                     write!(f, "var ")?;
                 }
-                write!(f, "|")?;
+                write!(f, "fun(")?;
                 for (i, p) in params.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
                     write!(f, "{p}")?;
                 }
-                write!(f, "| -> {ret}")
+                write!(f, "): {ret}")
             }
             // RFC-0151: a one-element tuple is written `(A,)`.
             // The empty closed row is the unit type and prints as `()` (RFC-0231).
@@ -225,17 +235,18 @@ impl std::fmt::Display for InferType {
                 }
                 Ok(())
             }
-            InferType::Residual { brand, fields } => {
-                write!(f, "{brand}.{{ ")?;
-                for (i, (name, ty)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{name}: {ty}")?;
-                }
-                write!(f, " }}")
+            InferType::Residual {
+                brand,
+                args,
+                fields,
+            } => {
+                write!(f, "{brand}")?;
+                write_type_args(f, args)?;
+                write_residual_fields(f, brand, fields)
             }
-            InferType::Dyn { aspect, type_args } => {
+            InferType::Dyn {
+                aspect, type_args, ..
+            } => {
                 write!(f, "dyn {aspect}")?;
                 if !type_args.is_empty() {
                     write!(f, "<")?;
@@ -314,8 +325,13 @@ fn collect_free_vars_in_order(
             }
             collect_free_vars_in_order(ret, known, local, next);
         }
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
+        InferType::Record(fields) => {
             for (_, t) in fields {
+                collect_free_vars_in_order(t, known, local, next);
+            }
+        }
+        InferType::Residual { args, fields, .. } => {
+            for t in args.iter().chain(fields.iter().map(|(_, t)| t)) {
                 collect_free_vars_in_order(t, known, local, next);
             }
         }
@@ -354,7 +370,7 @@ fn render_with_names(
             .cloned()
             .unwrap_or_else(|| ty.to_string()),
         InferType::Fun(params, ret, call_mult, use_mult, call_mutation) => format!(
-            "{}{}{}|{}| -> {}",
+            "{}{}{}fun({}): {}",
             if *use_mult == UseMultiplicity::Copy {
                 "copy "
             } else {
@@ -559,14 +575,24 @@ impl Substitution {
                 args.iter().map(|a| self.apply(a)).collect(),
                 id.clone(),
             ),
-            InferType::Residual { brand, fields } => InferType::Residual {
+            InferType::Residual {
+                brand,
+                args,
+                fields,
+            } => InferType::Residual {
                 brand: brand.clone(),
+                args: args.iter().map(|a| self.apply(a)).collect(),
                 fields: fields
                     .iter()
                     .map(|(name, ty)| (name.clone(), self.apply(ty)))
                     .collect(),
             },
-            InferType::Dyn { aspect, type_args } => InferType::Dyn {
+            InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } => InferType::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 type_args: type_args.iter().map(|a| self.apply(a)).collect(),
             },
@@ -697,7 +723,10 @@ fn occurs_in(var: TypeVar, ty: &InferType) -> bool {
         | InferType::Reference(t)
         | InferType::MutReference(t) => occurs_in(var, t),
         InferType::Named(_, args, ..) => args.iter().any(|a| occurs_in(var, a)),
-        InferType::Residual { fields, .. } => fields.iter().any(|(_, ty)| occurs_in(var, ty)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(|ty| occurs_in(var, ty))
+                || fields.iter().any(|(_, ty)| occurs_in(var, ty))
+        }
         InferType::Dyn { type_args, .. } => type_args.iter().any(|a| occurs_in(var, a)),
     }
 }
@@ -727,7 +756,12 @@ fn bind_var(var: TypeVar, ty: &InferType) -> Result<Substitution, MetelError> {
 ///
 /// # Errors
 /// Propagates a unification failure from `unify`.
-fn unify_seq(acc: &mut Substitution, x: &InferType, y: &InferType) -> Result<(), MetelError> {
+fn unify_seq(
+    acc: &mut Substitution,
+    x: &InferType,
+    y: &InferType,
+    is_anonymous_row: &impl Fn(TypeVar) -> bool,
+) -> Result<(), MetelError> {
     // RFC-0166: a written function type is move-only (no use-multiplicity
     // qualifier in the surface). A concrete `Copy` function value is accepted
     // into a written (`Move`) slot at a first-order site by moving — that is the
@@ -749,14 +783,469 @@ fn unify_seq(acc: &mut Substitution, x: &InferType, y: &InferType) -> Result<(),
     };
     let y = y_normalized.as_ref().unwrap_or(y);
     let s = if acc.bindings.is_empty() {
-        unify(x, y)?
+        unify_with_rows(x, y, is_anonymous_row)?
     } else {
         let ax = acc.apply(x);
         let ay = acc.apply(y);
-        unify(&ax, &ay)?
+        unify_with_rows(&ax, &ay, is_anonymous_row)?
     };
     acc.compose_in_place(&s);
     Ok(())
+}
+
+/// `unify` for the construction pass's instantiation of a scheme, which puts the expected type on the left
+/// so that its variables are bound from the value found. An exclusive reference found where a shared one is
+/// expected is read as shared first (metel-core#2326).
+///
+/// # Errors
+/// As [`unify`].
+pub(in crate::pipeline::type_checking) fn unify_expected_found(
+    expected: &InferType,
+    found: &InferType,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> Result<Substitution, MetelError> {
+    let expected = accept_shared_parameters(found, expected);
+    let found = share_where_expected(&expected, found, registry, current_module);
+    unify(&expected, &found)
+}
+
+/// Bind `subst` from values found where each expected type is declared, skipping a pair that does not unify:
+/// for the callers that only recover type arguments from values already checked.
+pub(in crate::pipeline::type_checking) fn bind_expected_found<'a>(
+    subst: &mut Substitution,
+    pairs: impl Iterator<Item = (&'a InferType, InferType)>,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) {
+    for (expected, found) in pairs {
+        if let Ok(s) =
+            unify_expected_found(&subst.apply(expected), &found, registry, current_module)
+        {
+            *subst = subst.compose(&s);
+        }
+    }
+}
+
+/// `expected`, with a function parameter's `&var` rewritten to `&` where the function found takes `&`: a
+/// caller that passes an exclusive reference can call a function that only reads (metel-core#2326). Only
+/// for the parameters of the function type itself. `unify` stays strict, so this applies where the direction
+/// is known.
+fn accept_shared_parameters(found: &InferType, expected: &InferType) -> InferType {
+    match (found, expected) {
+        (InferType::Reference(found), InferType::Reference(expected)) => {
+            InferType::Reference(Box::new(accept_shared_parameters(found, expected)))
+        }
+        (
+            InferType::Fun(found_params, ..),
+            InferType::Fun(params, ret, call, use_multiplicity, mutation),
+        ) if found_params.len() == params.len() => InferType::Fun(
+            found_params
+                .iter()
+                .zip(params)
+                .map(|(found, expected)| match (found, expected) {
+                    (InferType::Reference(_), InferType::MutReference(referent)) => {
+                        InferType::Reference(referent.clone())
+                    }
+                    _ => expected.clone(),
+                })
+                .collect(),
+            ret.clone(),
+            *call,
+            *use_multiplicity,
+            *mutation,
+        ),
+        _ => expected.clone(),
+    }
+}
+
+/// `found`, with each `&var` that sits where `expected` has `&` rewritten to `&`, and each function type
+/// whose qualifiers widen to those `expected` has there given them (RFC-0232 rule 6). Not below a function
+/// type or an `&var`, where a reference keeps its kind, and in a type argument only where the type holds
+/// that parameter by value (metel-core#2337, #2339). `unify` does none of this under a nominal type itself.
+fn share_where_expected(
+    expected: &InferType,
+    found: &InferType,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> InferType {
+    let share = |e: &InferType, f: &InferType| share_where_expected(e, f, registry, current_module);
+    let boxed = |e: &InferType, f: &InferType| Box::new(share(e, f));
+    match (expected, found) {
+        (InferType::Reference(e), InferType::MutReference(f) | InferType::Reference(f)) => {
+            InferType::Reference(boxed(e, f))
+        }
+        (InferType::Concrete(e @ Type::Named(..)), InferType::Named(..)) => {
+            share(&type_to_infer(e), found)
+        }
+        (InferType::Named(..), InferType::Concrete(f @ Type::Named(..))) => {
+            share(expected, &type_to_infer(f))
+        }
+        (InferType::Named(_, e, _), InferType::Named(name, f, id)) => InferType::Named(
+            name.clone(),
+            f.iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let Some(shared) = e.get(i).map(|e| share(e, f)) else {
+                        return f.clone();
+                    };
+                    // The definition is read only where weakening would change something.
+                    if shared != *f
+                        && registry.type_argument_is_covariant(current_module, name, id, i)
+                    {
+                        shared
+                    } else {
+                        f.clone()
+                    }
+                })
+                .collect(),
+            id.clone(),
+        ),
+        (InferType::Array(e) | InferType::SizedArray(e, _), InferType::Array(f)) => {
+            InferType::Array(boxed(e, f))
+        }
+        (InferType::Array(e) | InferType::SizedArray(e, _), InferType::SizedArray(f, n)) => {
+            InferType::SizedArray(boxed(e, f), *n)
+        }
+        (InferType::Fun(..), InferType::Fun(..)) => {
+            widen_callables(expected, found, true, registry, current_module)
+        }
+        (InferType::Record(e), InferType::Record(f)) => InferType::Record(
+            f.iter()
+                .map(|(label, f)| {
+                    let shared = e
+                        .iter()
+                        .find(|(other, _)| other == label)
+                        .map_or_else(|| f.clone(), |(_, e)| share(e, f));
+                    (label.clone(), shared)
+                })
+                .collect(),
+        ),
+        _ => found.clone(),
+    }
+}
+
+/// `found`, with each function type in it read at the qualifiers `expected` gives it where that is a widening
+/// (RFC-0232 rule 6 and legality-8). `covariant` says which way a widening runs here: a value position takes a
+/// stronger function than it promises, and a parameter, which runs the other way, a weaker one. A result,
+/// an element of a record or an array, a shared referent and a type argument the type holds by value keep
+/// the direction; a parameter flips it; anything else, such as the referent of an `&var`, is kept as found.
+/// Only the qualifiers change: a function value is called the same way at either (metel-core#2159).
+fn widen_callables(
+    expected: &InferType,
+    found: &InferType,
+    covariant: bool,
+    registry: &TypeDefinitionRegistry,
+    current_module: &[String],
+) -> InferType {
+    let same =
+        |e: &InferType, f: &InferType| widen_callables(e, f, covariant, registry, current_module);
+    match (expected, found) {
+        (
+            InferType::Fun(e_params, e_ret, call, use_multiplicity, mutation),
+            InferType::Fun(params, ret, found_call, found_use, found_mutation),
+        ) if e_params.len() == params.len() => {
+            let expected_qualifiers = (*call, *use_multiplicity, *mutation);
+            let found_qualifiers = (*found_call, *found_use, *found_mutation);
+            let widens = if covariant {
+                fun_qualifiers_widen(found_qualifiers, expected_qualifiers)
+            } else {
+                fun_qualifiers_widen(expected_qualifiers, found_qualifiers)
+            };
+            let (call, use_multiplicity, mutation) = if widens {
+                expected_qualifiers
+            } else {
+                found_qualifiers
+            };
+            InferType::Fun(
+                params
+                    .iter()
+                    .zip(e_params)
+                    .map(|(f, e)| widen_callables(e, f, !covariant, registry, current_module))
+                    .collect(),
+                Box::new(same(e_ret, ret)),
+                call,
+                use_multiplicity,
+                mutation,
+            )
+        }
+        (InferType::Record(e), InferType::Record(f)) => InferType::Record(
+            f.iter()
+                .map(|(label, f)| {
+                    let widened = e
+                        .iter()
+                        .find(|(other, _)| other == label)
+                        .map_or_else(|| f.clone(), |(_, e)| same(e, f));
+                    (label.clone(), widened)
+                })
+                .collect(),
+        ),
+        (InferType::Array(e) | InferType::SizedArray(e, _), InferType::Array(f)) => {
+            InferType::Array(Box::new(same(e, f)))
+        }
+        (InferType::Array(e) | InferType::SizedArray(e, _), InferType::SizedArray(f, n)) => {
+            InferType::SizedArray(Box::new(same(e, f)), *n)
+        }
+        (InferType::Reference(e), InferType::Reference(f)) => {
+            InferType::Reference(Box::new(same(e, f)))
+        }
+        (InferType::Named(_, e, _), InferType::Named(name, f, id)) => InferType::Named(
+            name.clone(),
+            f.iter()
+                .enumerate()
+                .map(|(i, f)| match e.get(i) {
+                    Some(e) if registry.type_argument_is_covariant(current_module, name, id, i) => {
+                        same(e, f)
+                    }
+                    _ => f.clone(),
+                })
+                .collect(),
+            id.clone(),
+        ),
+        _ => found.clone(),
+    }
+}
+
+/// Whether two types that unified give every function type in them the same qualifiers, below the top: a
+/// function type in a record, an array or a shared referent is widened only where the direction is known
+/// (`widen_callables`), never by `unify`, whose callers do not all keep the order (metel-core#2159).
+fn element_qualifiers_match(a: &InferType, b: &InferType) -> bool {
+    match (a, b) {
+        (InferType::Fun(..), InferType::Fun(..)) => nested_fun_axes_match_at(a, b, 1),
+        (InferType::Record(a), InferType::Record(b)) => a
+            .iter()
+            .zip(b)
+            .all(|((_, a), (_, b))| element_qualifiers_match(a, b)),
+        (
+            InferType::Array(a) | InferType::SizedArray(a, _),
+            InferType::Array(b) | InferType::SizedArray(b, _),
+        )
+        | (
+            InferType::Reference(a) | InferType::MutReference(a),
+            InferType::Reference(b) | InferType::MutReference(b),
+        ) => element_qualifiers_match(a, b),
+        (InferType::Named(_, a, _), InferType::Named(_, b, _)) => {
+            a.iter().zip(b).all(|(a, b)| element_qualifiers_match(a, b))
+        }
+        _ => true,
+    }
+}
+
+/// Whether a function value of type `found` may be passed where `expected` is the parameter type, on the
+/// capability chain alone (closures legality-29). Unification does not decide this while either type still
+/// has a variable in it, so the call site asks it again once the argument's type is known (legality-18).
+/// Both must be function types; anything else fits here and is judged by unification.
+#[must_use]
+pub(in crate::pipeline::type_checking) fn function_capability_fits(
+    expected: &InferType,
+    found: &InferType,
+) -> bool {
+    match (expected, found) {
+        (
+            InferType::Fun(_, _, call, _, mutation),
+            InferType::Fun(_, _, found_call, _, found_mutation),
+        ) => fun_qualifiers_widen(
+            (*found_call, UseMultiplicity::Move, *found_mutation),
+            (*call, UseMultiplicity::Move, *mutation),
+        ),
+        _ => true,
+    }
+}
+
+/// Whether a function type with the `found` qualifiers may be read as one with the `expected` ones: by
+/// dropping `Copy`, a many call to a once one, a reading one to a mutating one (RFC-0232 rule 6).
+fn fun_qualifiers_widen(
+    (found_call, found_use, found_mutation): (CallMultiplicity, UseMultiplicity, CallMutation),
+    (call, use_multiplicity, mutation): (CallMultiplicity, UseMultiplicity, CallMutation),
+) -> bool {
+    // The capability chain, reusable < `var` < `once` (closures legality-29): a closure fits a slot
+    // that asks for as much of it as the closure gives, or more. `once var` is `once`.
+    let rank = |call: CallMultiplicity, mutation: CallMutation| match (call, mutation) {
+        (CallMultiplicity::Once, _) => 2,
+        (_, CallMutation::Mutating) => 1,
+        _ => 0,
+    };
+    rank(found_call, found_mutation) <= rank(call, mutation)
+        && (found_use == use_multiplicity || found_use == UseMultiplicity::Copy)
+}
+
+/// Whether two types that unified take the same kind of reference, and function types the same qualifiers,
+/// everywhere. A type argument is not weakened by unification, whichever side it is on (metel-core#2337,
+/// #2339): `share_where_expected` does that where the type holds the argument by value.
+fn reference_kinds_match(a: &InferType, b: &InferType) -> bool {
+    match (a, b) {
+        (InferType::Reference(_), InferType::MutReference(_))
+        | (InferType::MutReference(_), InferType::Reference(_)) => false,
+        (InferType::Reference(a), InferType::Reference(b))
+        | (InferType::MutReference(a), InferType::MutReference(b))
+        | (
+            InferType::Array(a) | InferType::SizedArray(a, _),
+            InferType::Array(b) | InferType::SizedArray(b, _),
+        ) => reference_kinds_match(a, b),
+        (
+            InferType::Fun(a_params, a_ret, a_call, a_use, a_mutation),
+            InferType::Fun(b_params, b_ret, b_call, b_use, b_mutation),
+        ) => {
+            a_call == b_call
+                && a_use == b_use
+                && a_mutation == b_mutation
+                && a_params
+                    .iter()
+                    .zip(b_params)
+                    .all(|(a, b)| reference_kinds_match(a, b))
+                && reference_kinds_match(a_ret, b_ret)
+        }
+        (InferType::Record(a), InferType::Record(b)) => a
+            .iter()
+            .zip(b)
+            .all(|((_, a), (_, b))| reference_kinds_match(a, b)),
+        (InferType::Named(_, a, _), InferType::Named(_, b, _)) => {
+            a.iter().zip(b).all(|(a, b)| reference_kinds_match(a, b))
+        }
+        _ => true,
+    }
+}
+
+/// Whether a declared type writes a `&` that a value's `&var` could be read as, so not one below a function
+/// type or an `&var`.
+pub(in crate::pipeline::type_checking) fn writes_shared_reference(declared: &InferType) -> bool {
+    match declared {
+        InferType::Reference(_) => true,
+        InferType::Array(inner) | InferType::SizedArray(inner, _) => writes_shared_reference(inner),
+        InferType::Named(_, args, _) => args.iter().any(writes_shared_reference),
+        InferType::Record(fields) => fields.iter().any(|(_, ty)| writes_shared_reference(ty)),
+        _ => false,
+    }
+}
+
+/// The type that sibling values (branches, arms, elements) join at where they hold references of both kinds
+/// in the same position: a shared reference there, which an exclusive one is usable as (metel-core#2326).
+/// Looks through records, arrays and generic arguments. `None` when no position has both kinds, which
+/// leaves the join as it is.
+pub(in crate::pipeline::type_checking) fn shared_reference_join(
+    types: &[InferType],
+) -> Option<InferType> {
+    let types: Vec<&InferType> = types
+        .iter()
+        .filter(|ty| !matches!(ty, InferType::Never))
+        .collect();
+    join_exclusive_parameters(&types).or_else(|| join_shared(&types))
+}
+
+/// The same join for sibling function values whose parameters take references of both kinds. A parameter
+/// is the other way round: the joined function takes `&var`, which a function taking `&` accepts.
+fn join_exclusive_parameters(types: &[&InferType]) -> Option<InferType> {
+    let functions: Vec<&Vec<InferType>> = types
+        .iter()
+        .map(|ty| match ty {
+            InferType::Fun(params, ..) => Some(params),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let InferType::Fun(params, ret, call, use_multiplicity, mutation) = *types.first()? else {
+        return None;
+    };
+    if functions.iter().any(|other| other.len() != params.len()) {
+        return None;
+    }
+    let mut changed = false;
+    let joined = params
+        .iter()
+        .enumerate()
+        .map(|(i, own)| {
+            let shared = functions
+                .iter()
+                .any(|f| matches!(f[i], InferType::Reference(_)));
+            let exclusive = functions.iter().find_map(|f| match &f[i] {
+                InferType::MutReference(referent) => Some(referent),
+                _ => None,
+            });
+            match exclusive {
+                Some(referent)
+                    if shared
+                        && functions.iter().all(|f| {
+                            matches!(f[i], InferType::Reference(_) | InferType::MutReference(_))
+                        }) =>
+                {
+                    changed = true;
+                    InferType::MutReference(referent.clone())
+                }
+                _ => own.clone(),
+            }
+        })
+        .collect();
+    changed.then(|| InferType::Fun(joined, ret.clone(), *call, *use_multiplicity, *mutation))
+}
+
+fn join_shared(types: &[&InferType]) -> Option<InferType> {
+    let first = *types.first()?;
+    let referents: Option<Vec<&InferType>> = types
+        .iter()
+        .map(|ty| match ty {
+            InferType::Reference(inner) | InferType::MutReference(inner) => Some(inner.as_ref()),
+            _ => None,
+        })
+        .collect();
+    if let Some(referents) = referents {
+        let shared = types.iter().any(|ty| matches!(ty, InferType::Reference(_)));
+        let exclusive = types
+            .iter()
+            .any(|ty| matches!(ty, InferType::MutReference(_)));
+        return (shared && exclusive).then(|| InferType::Reference(Box::new(referents[0].clone())));
+    }
+    // The positions below `first`'s head, taken from every sibling; `None` unless all have the same shape.
+    let column = |index: usize| -> Option<Vec<&InferType>> {
+        types
+            .iter()
+            .map(|ty| match (first, *ty) {
+                (InferType::Record(a), InferType::Record(b)) if a.len() == b.len() => b
+                    .get(index)
+                    .filter(|(label, _)| a.get(index).is_some_and(|(other, _)| other == label))
+                    .map(|(_, ty)| ty),
+                (InferType::Named(a, x, _), InferType::Named(b, y, _))
+                    if a == b && x.len() == y.len() =>
+                {
+                    y.get(index)
+                }
+                (InferType::Array(_), InferType::Array(inner)) => Some(inner.as_ref()),
+                (InferType::SizedArray(_, n), InferType::SizedArray(inner, m)) if n == m => {
+                    Some(inner.as_ref())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut changed = false;
+    let mut join_at = |index: usize, own: &InferType| -> InferType {
+        match column(index).and_then(|column| join_shared(&column)) {
+            Some(joined) => {
+                changed = true;
+                joined
+            }
+            None => own.clone(),
+        }
+    };
+    let joined = match first {
+        InferType::Record(fields) => InferType::Record(
+            fields
+                .iter()
+                .enumerate()
+                .map(|(i, (label, ty))| (label.clone(), join_at(i, ty)))
+                .collect(),
+        ),
+        InferType::Named(name, args, id) => InferType::Named(
+            name.clone(),
+            args.iter()
+                .enumerate()
+                .map(|(i, ty)| join_at(i, ty))
+                .collect(),
+            id.clone(),
+        ),
+        InferType::Array(inner) => InferType::Array(Box::new(join_at(0, inner))),
+        InferType::SizedArray(inner, n) => InferType::SizedArray(Box::new(join_at(0, inner)), *n),
+        _ => return None,
+    };
+    changed.then_some(joined)
 }
 
 /// Structural axis check for the parameter / return types of a first-order
@@ -781,6 +1270,16 @@ fn nested_fun_axes_match_at(a: &InferType, b: &InferType, fun_depth: usize) -> b
     let same = |a: &InferType, b: &InferType| nested_fun_axes_match_at(a, b, fun_depth);
     let deeper = |a: &InferType, b: &InferType| nested_fun_axes_match_at(a, b, fun_depth + 1);
     match (a, b) {
+        // Below a function type or an `&var`, a reference keeps its kind (metel-core#2326).
+        (InferType::Reference(_), InferType::MutReference(_))
+        | (InferType::MutReference(_), InferType::Reference(_)) => false,
+        (InferType::Fun(..), InferType::Dyn { .. })
+        | (InferType::Dyn { .. }, InferType::Fun(..))
+            if callable::function_against_object(a, b).is_some() =>
+        {
+            callable::function_against_object(a, b)
+                .is_some_and(|(order, _)| order == std::cmp::Ordering::Equal)
+        }
         (InferType::Fun(ap, ar, ac, au, am), InferType::Fun(bp, br, bc, bu, bm)) => {
             let use_ok = au == bu
                 || (fun_depth == 0
@@ -813,14 +1312,18 @@ fn nested_fun_axes_match_at(a: &InferType, b: &InferType, fun_depth: usize) -> b
         (
             InferType::Residual {
                 brand: ab,
+                args: aa,
                 fields: af,
             },
             InferType::Residual {
                 brand: bb,
+                args: ba,
                 fields: bf,
             },
         ) => {
             ab == bb
+                && aa.len() == ba.len()
+                && aa.iter().zip(ba).all(|(a, b)| same(a, b))
                 && af.len() == bf.len()
                 && af
                     .iter()
@@ -830,14 +1333,28 @@ fn nested_fun_axes_match_at(a: &InferType, b: &InferType, fun_depth: usize) -> b
         (
             InferType::Dyn {
                 aspect: aa,
+                aspect_id: aid,
                 type_args: at,
             },
             InferType::Dyn {
                 aspect: ba,
+                aspect_id: bid,
                 type_args: bt,
             },
-        ) => aa == ba && at.len() == bt.len() && at.iter().zip(bt).all(|(a, b)| same(a, b)),
+        ) => {
+            dyn_heads_match(aa, *aid, ba, *bid)
+                && at.len() == bt.len()
+                && at.iter().zip(bt).all(|(a, b)| same(a, b))
+        }
         _ => true,
+    }
+}
+
+fn dyn_heads_match(a: &str, a_id: Option<SymbolId>, b: &str, b_id: Option<SymbolId>) -> bool {
+    match (a_id, b_id) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => a == b,
+        _ => false,
     }
 }
 
@@ -860,7 +1377,9 @@ fn contains_type_var(ty: &InferType) -> bool {
         | InferType::Dyn {
             type_args: args, ..
         } => args.iter().any(contains_type_var),
-        InferType::Residual { fields, .. } => fields.iter().any(|(_, ty)| contains_type_var(ty)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(contains_type_var) || fields.iter().any(|(_, ty)| contains_type_var(ty))
+        }
         InferType::Concrete(_) | InferType::Never => false,
     }
 }
@@ -911,44 +1430,54 @@ fn flatten_row_extend(mut fields: Vec<(String, InferType)>, tail: InferType) -> 
 /// # Errors
 /// Returns an error if the types are structurally incompatible or if the occurs
 /// check detects an infinite type.
-// Exhaustive match over every InferType pairing; splitting it up would scatter
-// one coherent dispatch table across many small functions with no real gain in
-// clarity (same rationale as `type_expr_to_infer_in_context`, `infer_fun_decl`).
-#[allow(clippy::too_many_lines)]
 // arch-implements: ["arch.type-inference.requirement-6"]
 pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
-    if a == b {
+    unify_with_rows(a, b, &|_| false)
+}
+
+// The row identity check needs the same recursive walk as structural unification.
+// clippy-allow: exhaustive type-pair dispatch keeps recursive cases in one place
+#[allow(clippy::too_many_lines)]
+fn unify_with_rows(
+    a: &InferType,
+    b: &InferType,
+    is_anonymous_row: &impl Fn(TypeVar) -> bool,
+) -> Result<Substitution, MetelError> {
+    // A row view of a known anonymous record is that same row. The proof
+    // follows the type variable through compound types, even nominal arguments.
+    if (a == b && (!contains_dyn_erasure(a) || nested_fun_axes_match_at(a, b, 1)))
+        || matches!((a, b),
+        (value @ InferType::Var(var), InferType::RowView(source))
+        | (InferType::RowView(source), value @ InferType::Var(var))
+            if source.as_ref() == value && is_anonymous_row(*var))
+    {
         return Ok(Substitution::new());
     }
-    if let (InferType::RowExtend { fields, tail }, InferType::RowView(source)) = (a, b)
+    if let (InferType::RowExtend { fields, tail }, InferType::RowView(source))
+    | (InferType::RowView(source), InferType::RowExtend { fields, tail }) = (a, b)
         && fields.is_empty()
     {
-        return if tail == source {
-            Ok(Substitution::new())
-        } else {
-            unify(source, &InferType::RowView(tail.clone()))
-        };
-    }
-    if let (InferType::RowView(source), InferType::RowExtend { fields, tail }) = (a, b)
-        && fields.is_empty()
-    {
-        return if tail == source {
-            Ok(Substitution::new())
-        } else {
-            unify(source, &InferType::RowView(tail.clone()))
-        };
+        if tail == source {
+            return Ok(Substitution::new());
+        }
+        // A remainder may already point at a declared row binder. Preserve
+        // that binder when a constructor infers its row from the remainder.
+        if matches!(tail.as_ref(), InferType::Var(var) if is_anonymous_row(*var)) {
+            return unify_with_rows(source, tail, is_anonymous_row);
+        }
+        return unify_with_rows(source, &InferType::RowView(tail.clone()), is_anonymous_row);
     }
     // A row with no added fields is its tail. Normalize before variable
     // binding so `{ ..R } = R` does not spuriously fail the occurs check.
     if let InferType::RowExtend { fields, tail } = a
         && fields.is_empty()
     {
-        return unify(tail, b);
+        return unify_with_rows(tail, b, is_anonymous_row);
     }
     if let InferType::RowExtend { fields, tail } = b
         && fields.is_empty()
     {
-        return unify(a, tail);
+        return unify_with_rows(a, tail, is_anonymous_row);
     }
     match (a, b) {
         // Never is the bottom type — it coerces to any type.
@@ -962,7 +1491,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
         }
         (InferType::Var(v), _) => bind_var(*v, b),
         (_, InferType::Var(v)) => bind_var(*v, a),
-        (InferType::RowView(a), InferType::RowView(b)) => unify(a, b),
+        (InferType::RowView(a), InferType::RowView(b)) => unify_with_rows(a, b, is_anonymous_row),
         (
             InferType::RowView(source),
             record @ (InferType::Record(_) | InferType::RowExtend { .. }),
@@ -970,7 +1499,25 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
         | (
             record @ (InferType::Record(_) | InferType::RowExtend { .. }),
             InferType::RowView(source),
-        ) => unify(source, record),
+        ) => unify_with_rows(source, record, is_anonymous_row),
+        // RFC-0232 rule 3: a function type is the callable object of its row; it may be stronger than the
+        // object, never weaker (and is exactly as strong behind `&var`, `nested_fun_axes_match_at`).
+        (InferType::Fun(..), InferType::Dyn { .. })
+        | (InferType::Dyn { .. }, InferType::Fun(..))
+            if callable::function_against_object(a, b).is_some() =>
+        {
+            let Some((order, pairs)) = callable::function_against_object(a, b) else {
+                unreachable!("checked by the guard");
+            };
+            if order == std::cmp::Ordering::Less {
+                return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+            }
+            let mut subst = Substitution::new();
+            for (left, right) in &pairs {
+                unify_seq(&mut subst, left, right, is_anonymous_row)?;
+            }
+            Ok(subst)
+        }
         (
             InferType::Fun(params1, ret1, call1, use1, mut1),
             InferType::Fun(params2, ret2, call2, use2, mut2),
@@ -998,16 +1545,18 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
             let mut subst = Substitution::new();
+            // Below the top, qualifiers match exactly: `widen_callables` widens a parameter or result where
+            // the direction is known (metel-core#2159).
             for (p1, p2) in params1.iter().zip(params2.iter()) {
-                if !nested_fun_axes_match(p1, p2) {
+                if !nested_fun_axes_match_at(p1, p2, 1) {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
-                unify_seq(&mut subst, p1, p2)?;
+                unify_seq(&mut subst, p1, p2, is_anonymous_row)?;
             }
-            if !nested_fun_axes_match(ret1, ret2) {
+            if !nested_fun_axes_match_at(ret1, ret2, 1) {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
-            unify_seq(&mut subst, ret1, ret2)?;
+            unify_seq(&mut subst, ret1, ret2, is_anonymous_row)?;
             Ok(subst)
         }
         (InferType::Record(fields1), InferType::Record(fields2)) => {
@@ -1019,7 +1568,10 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                 if name1 != name2 {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
-                unify_seq(&mut subst, ty1, ty2)?;
+                unify_seq(&mut subst, ty1, ty2, is_anonymous_row)?;
+                if !element_qualifiers_match(&subst.apply(ty1), &subst.apply(ty2)) {
+                    return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+                }
             }
             Ok(subst)
         }
@@ -1032,9 +1584,14 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 };
                 let (_, actual) = remainder.remove(index);
-                unify_seq(&mut subst, expected, &actual)?;
+                unify_seq(&mut subst, expected, &actual, is_anonymous_row)?;
             }
-            unify_seq(&mut subst, tail, &InferType::Record(remainder))?;
+            unify_seq(
+                &mut subst,
+                tail,
+                &InferType::Record(remainder),
+                is_anonymous_row,
+            )?;
             Ok(subst)
         }
         (
@@ -1055,7 +1612,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                 if left_name != right_name {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
-                unify_seq(&mut subst, left, right)?;
+                unify_seq(&mut subst, left, right, is_anonymous_row)?;
             }
             let left_tail = subst.apply(left_tail);
             let right_tail = subst.apply(right_tail);
@@ -1063,7 +1620,7 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
                 (InferType::RowView(source), other) | (other, InferType::RowView(source))
                     if source.as_ref() == other);
             if !same_row {
-                let delta = unify(&left_tail, &right_tail)?;
+                let delta = unify_with_rows(&left_tail, &right_tail, is_anonymous_row)?;
                 subst = subst.compose(&delta);
             }
             Ok(subst)
@@ -1072,18 +1629,38 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             if n1 != n2 {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
-            unify(t1, t2)
+            unify_with_rows(t1, t2, is_anonymous_row)
+        }
+        (InferType::Reference(left), InferType::MutReference(right))
+        | (InferType::MutReference(left), InferType::Reference(right))
+            if contains_dyn_erasure(left) || contains_dyn_erasure(right) =>
+        {
+            Err(MetelError::internal(format!("cannot unify {a} with {b}")))
+        }
+        // A shared reference is never an exclusive one (metel-core#2326). `a` is what was found.
+        (InferType::Reference(_), InferType::MutReference(_)) => {
+            Err(MetelError::internal(format!("cannot unify {a} with {b}")))
+        }
+        // The referent of `&var` is written through it, so nothing in it may be weakened: a slot of type
+        // `&T` reached this way could be filled with a shared reference where `&var T` is held.
+        (InferType::MutReference(t1), InferType::MutReference(t2)) => {
+            let mut subst = Substitution::new();
+            unify_seq(&mut subst, t1, t2, is_anonymous_row)?;
+            if !nested_fun_axes_match(&subst.apply(t1), &subst.apply(t2)) {
+                return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+            }
+            Ok(subst)
         }
         // [T; N] coerces to T[] (one-directional). `unify` callers use the
         // actual type on the left and the expected type on the right.
         (InferType::Array(t1) | InferType::SizedArray(t1, _), InferType::Array(t2))
         | (InferType::Array(t1), InferType::SizedArray(t2, _))
-        | (
-            InferType::Reference(t1) | InferType::MutReference(t1),
-            InferType::Reference(t2) | InferType::MutReference(t2),
-        ) => {
+        | (InferType::Reference(t1) | InferType::MutReference(t1), InferType::Reference(t2)) => {
             let mut subst = Substitution::new();
-            unify_seq(&mut subst, t1, t2)?;
+            unify_seq(&mut subst, t1, t2, is_anonymous_row)?;
+            if !element_qualifiers_match(&subst.apply(t1), &subst.apply(t2)) {
+                return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+            }
             Ok(subst)
         }
         (InferType::Named(n1, args1, id1), InferType::Named(n2, args2, id2)) => {
@@ -1092,7 +1669,10 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             }
             let mut subst = Substitution::new();
             for (a1, a2) in args1.iter().zip(args2.iter()) {
-                unify_seq(&mut subst, a1, a2)?;
+                unify_seq(&mut subst, a1, a2, is_anonymous_row)?;
+                if !reference_kinds_match(&subst.apply(a1), &subst.apply(a2)) {
+                    return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+                }
             }
             Ok(subst)
         }
@@ -1104,10 +1684,12 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
         (
             InferType::Residual {
                 brand: brand1,
+                args: args1,
                 fields: fields1,
             },
             InferType::Residual {
                 brand: brand2,
+                args: args2,
                 fields: fields2,
             },
         ) => {
@@ -1131,12 +1713,22 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
             if brand1 != brand2 || fields1.len() != fields2.len() {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
+            // RFC-0253: the type arguments are compared positionally and invariantly.
+            if args1.len() != args2.len() {
+                return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+            }
             let mut subst = Substitution::new();
+            for (arg1, arg2) in args1.iter().zip(args2) {
+                unify_seq(&mut subst, arg1, arg2, is_anonymous_row)?;
+                if !reference_kinds_match(&subst.apply(arg1), &subst.apply(arg2)) {
+                    return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
+                }
+            }
             for ((name1, ty1), (name2, ty2)) in fields1.iter().zip(fields2.iter()) {
                 if name1 != name2 {
                     return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
                 }
-                unify_seq(&mut subst, ty1, ty2)?;
+                unify_seq(&mut subst, ty1, ty2, is_anonymous_row)?;
             }
             Ok(subst)
         }
@@ -1149,41 +1741,40 @@ pub fn unify(a: &InferType, b: &InferType) -> Result<Substitution, MetelError> {
         (
             InferType::Dyn {
                 aspect: aspect1,
+                aspect_id: id1,
                 type_args: args1,
             },
             InferType::Dyn {
                 aspect: aspect2,
+                aspect_id: id2,
                 type_args: args2,
             },
         ) => {
-            if aspect1 != aspect2 || args1.len() != args2.len() {
+            if !dyn_heads_match(aspect1, *id1, aspect2, *id2) || args1.len() != args2.len() {
                 return Err(MetelError::internal(format!("cannot unify {a} with {b}")));
             }
             let mut subst = Substitution::new();
             for (a1, a2) in args1.iter().zip(args2.iter()) {
-                unify_seq(&mut subst, a1, a2)?;
+                unify_seq(&mut subst, a1, a2, is_anonymous_row)?;
             }
             Ok(subst)
         }
-        // RFC-0008 §6: a concrete type coercing to `dyn Aspect` (or the reverse
-        // pairing -- unify is symmetric here). Exactly one side is `Dyn` at this
-        // point, since a `Dyn`-vs-`Dyn` pair already matched the arm above.
-        // Whether the concrete side actually implements the aspect is deferred
-        // to `maybe_dyn_coerce` (Pass 2 construction), which has the
-        // module-visibility context this purely structural function doesn't --
-        // this only accepts the *shape*, wherever `unify` is reached, including
-        // recursively through `&`/`&var` (RFC-0008 §1's borrowed forms) and any
-        // other structural position, so it isn't reported as a hard unify
-        // failure before that real check gets a chance to run.
-        (InferType::Dyn { .. }, _) | (_, InferType::Dyn { .. }) => Ok(Substitution::new()),
         // RFC-0137 slice 2 (metel-core#858): a narrowed residual meeting the whole
         // brand it came from, or a wider residual of it, is a partially-moved
         // value used where more of it is required. Name that specifically rather
         // than as a bare structural mismatch.
-        (InferType::Residual { brand: rb, fields }, InferType::Named(nb, ..))
-        | (InferType::Named(nb, ..), InferType::Residual { brand: rb, fields })
-            if rb == nb =>
-        {
+        (
+            InferType::Residual {
+                brand: rb, fields, ..
+            },
+            InferType::Named(nb, ..),
+        )
+        | (
+            InferType::Named(nb, ..),
+            InferType::Residual {
+                brand: rb, fields, ..
+            },
+        ) if rb == nb => {
             let row = fields
                 .iter()
                 .map(|(name, _)| name.as_str())
@@ -1410,10 +2001,18 @@ fn partial_move_mismatch_message(
             .join(", ")
     };
     match (a, b) {
-        (InferType::Residual { brand: rb, fields }, InferType::Named(nb, ..))
-        | (InferType::Named(nb, ..), InferType::Residual { brand: rb, fields })
-            if rb == nb =>
-        {
+        (
+            InferType::Residual {
+                brand: rb, fields, ..
+            },
+            InferType::Named(nb, ..),
+        )
+        | (
+            InferType::Named(nb, ..),
+            InferType::Residual {
+                brand: rb, fields, ..
+            },
+        ) if rb == nb => {
             let residual_is_found = matches!(a, InferType::Residual { .. });
             let (shape, names) = (format!("{rb}.{{ {} }}", row(fields)), row(fields));
             Some(match (found_then_expected, residual_is_found) {
@@ -1439,22 +2038,23 @@ fn partial_move_mismatch_message(
             InferType::Residual {
                 brand: b1,
                 fields: f1,
+                ..
             },
             InferType::Residual {
                 brand: b2,
                 fields: f2,
+                ..
             },
         ) if b1 == b2 && f1.len() != f2.len() => Some(format!(
             "a partially-moved `{b1}` here has row `{{ {} }}` but `{{ {} }}` is required",
             row(f1),
             row(f2)
         )),
-        // metel-core#1445: an anonymous record with exactly the fields of a branded
-        // residual is what a record rest pattern (`..rest`) binds -- the spec says the
-        // remainder loses the nominal brand -- so it never unifies with `T.{ .. }`.
-        // Say why, and how to keep the brand, instead of a bare structural mismatch.
-        (InferType::Residual { brand, fields }, InferType::Record(record))
-        | (InferType::Record(record), InferType::Residual { brand, fields })
+        // metel-core#1445; RFC-0243 (metel-core#2138): a residual and an anonymous record with the
+        // same fields never unify. The rest of a struct pattern (`..rest`) keeps the brand, and only
+        // an owned spread converts. Say so instead of a bare structural mismatch.
+        (InferType::Residual { brand, fields, .. }, InferType::Record(record))
+        | (InferType::Record(record), InferType::Residual { brand, fields, .. })
             if fields.len() == record.len()
                 && fields
                     .iter()
@@ -1466,9 +2066,8 @@ fn partial_move_mismatch_message(
                 format!("{brand}.{{ {} }}", row(fields))
             };
             Some(format!(
-                "an anonymous record is not `{shape}`: a record rest pattern (`..rest`) \
-                 drops the nominal brand of what it destructures; move the fields out one at a \
-                 time (`let v := value.field;`) to keep the branded residual"
+                "`{shape}` is not an anonymous record: a residual keeps its brand, as the rest of a \
+                 struct pattern (`..rest`) does; convert it with an owned spread, `.{{ ..value }}`"
             ))
         }
         // No record-specific message: a narrowed anonymous record is just a
@@ -1721,6 +2320,69 @@ fn apply_constraint(
     )
 }
 
+pub(super) fn contains_dyn_erasure(ty: &InferType) -> bool {
+    match ty {
+        InferType::Dyn { .. } => true,
+        InferType::RowView(inner)
+        | InferType::Reference(inner)
+        | InferType::MutReference(inner)
+        | InferType::Array(inner)
+        | InferType::SizedArray(inner, _) => contains_dyn_erasure(inner),
+        InferType::Named(_, items, _) => items.iter().any(contains_dyn_erasure),
+        InferType::Record(fields) => fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)),
+        InferType::Residual { args, fields, .. } => {
+            args.iter().any(contains_dyn_erasure)
+                || fields.iter().any(|(_, ty)| contains_dyn_erasure(ty))
+        }
+        InferType::RowExtend { fields, tail } => {
+            fields.iter().any(|(_, ty)| contains_dyn_erasure(ty)) || contains_dyn_erasure(tail)
+        }
+        InferType::Fun(params, ret, ..) => {
+            params.iter().any(contains_dyn_erasure) || contains_dyn_erasure(ret)
+        }
+        InferType::Var(_) | InferType::Concrete(_) | InferType::Never => false,
+    }
+}
+
+/// Erasure changes the type at a value boundary, including through one borrow.
+pub(super) fn unify_dyn_boundary(
+    found: &InferType,
+    expected: &InferType,
+) -> Option<Result<Substitution, MetelError>> {
+    let source = match (found, expected) {
+        (InferType::MutReference(source), InferType::Reference(target))
+            if matches!(source.as_ref(), InferType::Dyn { .. })
+                && matches!(target.as_ref(), InferType::Dyn { .. }) =>
+        {
+            return Some(unify(source, target));
+        }
+        (
+            InferType::Reference(source) | InferType::MutReference(source),
+            InferType::Reference(target),
+        )
+        | (InferType::MutReference(source), InferType::MutReference(target))
+            if matches!(target.as_ref(), InferType::Dyn { .. }) =>
+        {
+            source.as_ref()
+        }
+        (source, InferType::Dyn { .. }) => source,
+        _ => return None,
+    };
+    // RFC-0232 rule 3: a function type meets a callable object by unification, which binds the object's row.
+    let target = match expected {
+        InferType::Reference(target) | InferType::MutReference(target) => target.as_ref(),
+        target => target,
+    };
+    if matches!(source, InferType::Fun(..)) && callable::is_callable_object(target) {
+        return None;
+    }
+    (!matches!(
+        source,
+        InferType::Dyn { .. } | InferType::Var(_) | InferType::Never
+    ))
+    .then(|| Ok(Substitution::new()))
+}
+
 /// Registry-aware counterpart of `apply_constraint`, used by `InferContext::solve`.
 /// RFC-0078 §3.3: when a constraint's two sides are substituted to (by now, usually
 /// fully concrete) types that don't unify directly, retry via inhabited-singleton
@@ -1743,38 +2405,32 @@ fn apply_constraint_with_coercion(
     registry: &TypeDefinitionRegistry,
     module: &[String],
     known_names: &HashMap<TypeVar, String>,
+    anonymous_row_vars: &HashSet<TypeVar>,
 ) -> Result<(), MetelError> {
     let lhs = registry.resolve_row_views(module, &subst.apply(&constraint.lhs));
     let rhs = registry.resolve_row_views(module, &subst.apply(&constraint.rhs));
-    let attempt = if constraint.found_then_expected {
-        if matches!(
-            (&lhs, &rhs),
-            (
-                InferType::Named(..),
-                InferType::Record(_) | InferType::RowView(_)
-            )
-        ) && registry.is_record_kinded(module, &lhs)
-            && let Some(fields) = registry.row_condition_fields(module, &lhs)
-            && let Ok(s) = match &rhs {
-                InferType::RowView(source) => unify(source, &InferType::Record(fields)),
-                _ => unify(&InferType::Record(fields), &rhs),
-            }
-        {
-            if registry.infer_type_satisfies_aspect(module, &lhs, "Drop", &AspectAssumptions::new())
-            {
-                return Err(MetelError::type_error(
-                    crate::data::error::TypeErrorCode::T0036,
-                    "cannot convert a record implementing `Drop` to an anonymous row",
-                    &constraint.span,
-                ));
-            }
-            Ok(s)
-        } else {
-            unify_expected(&lhs, &rhs)
-        }
+    let rhs = if constraint.found_then_expected {
+        accept_shared_parameters(&lhs, &rhs)
     } else {
-        unify(&lhs, &rhs)
+        rhs
     };
+    let is_anonymous_row = |var| is_anonymous_row_var(anonymous_row_vars, subst, var);
+    let erasure = if constraint.found_then_expected {
+        registry
+            .dyn_arguments_from_impl(module, &lhs, &rhs)
+            .or_else(|| unify_dyn_boundary(&lhs, &rhs))
+            .or_else(|| registry.callable_object_boundary(module, &lhs, &rhs))
+    } else {
+        None
+    };
+    let attempt = erasure.unwrap_or_else(|| {
+        if constraint.found_then_expected {
+            let found = share_where_expected(&rhs, &lhs, registry, module);
+            unify_with_rows(&found, &rhs, &is_anonymous_row)
+        } else {
+            unify_with_rows(&lhs, &rhs, &is_anonymous_row)
+        }
+    });
     let solved = if let Ok(s) = attempt {
         s
     } else {
@@ -1895,27 +2551,11 @@ fn apply_constraint_with_coercion(
     Ok(())
 }
 
-fn unify_expected(actual: &InferType, expected: &InferType) -> Result<Substitution, MetelError> {
-    if matches!(expected, InferType::RowView(source) if source.as_ref() == actual) {
-        return Ok(Substitution::new());
-    }
-    // RFC-0151: a closed row is the tuple's generalisation, so its fields are coerced to the expected fields one by
-    // one in the same way (a field of type `R` fills a field expected as `{ ..R }`).
-    if let (InferType::Record(actual), InferType::Record(expected)) = (actual, expected)
-        && actual.len() == expected.len()
-        && actual
+fn is_anonymous_row_var(vars: &HashSet<TypeVar>, subst: &Substitution, var: TypeVar) -> bool {
+    vars.contains(&var)
+        || vars
             .iter()
-            .zip(expected)
-            .all(|((actual, _), (expected, _))| actual == expected)
-    {
-        let mut subst = Substitution::new();
-        for ((_, actual), (_, expected)) in actual.iter().zip(expected) {
-            let delta = unify_expected(&subst.apply(actual), &subst.apply(expected))?;
-            subst = subst.compose(&delta);
-        }
-        return Ok(subst);
-    }
-    unify(actual, expected)
+            .any(|&row| subst.apply(&InferType::Var(row)) == InferType::Var(var))
 }
 
 /// RFC-0078 §3.2-§3.3: if `actual` names an enum with more than one variant,
@@ -2055,8 +2695,13 @@ fn collect_free_vars(ty: &InferType, vars: &mut HashSet<TypeVar>) {
                 collect_free_vars(t, vars);
             }
         }
-        InferType::Record(fields) | InferType::Residual { fields, .. } => {
+        InferType::Record(fields) => {
             for (_, ty) in fields {
+                collect_free_vars(ty, vars);
+            }
+        }
+        InferType::Residual { args, fields, .. } => {
+            for ty in args.iter().chain(fields.iter().map(|(_, t)| t)) {
                 collect_free_vars(ty, vars);
             }
         }
@@ -2222,6 +2867,42 @@ impl TypeScheme {
         self
     }
 
+    /// Quantify `vars` too, in variable order with the others, so explicit type arguments still
+    /// match the declared parameters by position. For a type parameter that carries evidence
+    /// (RFC-0282 decision 1) but occurs in no parameter and not in the result; call before the
+    /// `with_*` methods that build per-variable tables.
+    #[must_use]
+    pub fn with_evidence_vars(mut self, vars: &[TypeVar]) -> Self {
+        for var in vars {
+            if !self.quantified_vars.contains(var) {
+                self.quantified_vars.push(*var);
+            }
+        }
+        self.quantified_vars.sort();
+        self
+    }
+
+    /// The positions of the quantified variables a call passes as type evidence: those the
+    /// function type does not mention, kept in the scheme for the aspect bound they carry
+    /// (RFC-0282 decision 1, metel-core#2482). A call names them only through explicit type
+    /// arguments or the caller's own type parameters, and hands them to the rebuild of the body.
+    #[must_use]
+    pub fn evidence_positions(&self) -> Vec<usize> {
+        let mentioned = free_vars(&self.ty);
+        self.quantified_vars
+            .iter()
+            .enumerate()
+            .filter(|(i, var)| {
+                !mentioned.contains(var)
+                    && self
+                        .bounds
+                        .get(*i)
+                        .is_some_and(|bounds| bounds.iter().any(|b| b.aspect_name().is_some()))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     #[must_use]
     pub fn with_open_row_params(mut self, vars: &std::collections::HashSet<TypeVar>) -> Self {
         if vars.is_empty() {
@@ -2340,7 +3021,7 @@ impl TypeScheme {
     /// Positional like `with_assoc_eq_constraints`.
     #[must_use]
     pub fn with_aspect_arguments(mut self, by_var: &AspectTypeArguments) -> Self {
-        if by_var.values().all(std::vec::Vec::is_empty) {
+        if by_var.values().flatten().all(std::vec::Vec::is_empty) {
             return self;
         }
         self.aspect_arguments = self
@@ -2349,8 +3030,13 @@ impl TypeScheme {
             .map(|v| {
                 let mut named: Vec<(String, Vec<InferType>)> = by_var
                     .iter()
-                    .filter(|((var, _), args)| var == v && !args.is_empty())
-                    .map(|((_, aspect), args)| (aspect.clone(), args.clone()))
+                    .filter(|((var, _), _)| var == v)
+                    .flat_map(|((_, aspect), lists)| {
+                        lists
+                            .iter()
+                            .filter(|args| !args.is_empty())
+                            .map(|args| (aspect.clone(), args.clone()))
+                    })
                     .collect();
                 named.sort_by(|a, b| a.0.cmp(&b.0));
                 named
@@ -2552,7 +3238,62 @@ pub type AssocEqConstraints = HashMap<TypeVar, Vec<(String, String, InferType)>>
 pub type RowDecomposition = (Vec<(String, InferType)>, Option<TypeVar>);
 /// Body-local decompositions keyed by the row variable they describe.
 pub type RowDecompositions = HashMap<TypeVar, RowDecomposition>;
-pub type AspectTypeArguments = HashMap<(TypeVar, String), Vec<InferType>>;
+/// The argument lists of the bounds that name each aspect on a parameter, one per bound and in the order
+/// written: a parameter may be bounded by one aspect more than once (`X: Conv<i64> + Conv<String>`,
+/// metel-core#2317). A bound without arguments contributes an empty list.
+/// One impl's associated-type bindings, with the aspect arguments it implements (RFC-0228 section 1.4).
+pub type AssocTypesAt = (Vec<Type>, HashMap<String, Type>);
+
+/// A generic impl's associated types, over the impl's own type parameters (metel-core#2376): the
+/// target's arguments as a pattern, each binding as written (`type Out := C`), and the impl's
+/// associated-type equalities (`F: Step<Out = C>`), which fix a parameter the target does not name.
+#[derive(Debug, Clone)]
+pub struct GenericAssocTemplate {
+    pub target_args: Vec<InferType>,
+    pub bindings: HashMap<String, InferType>,
+    pub equalities: Vec<(TypeVar, String, String, InferType)>,
+}
+
+pub type AspectTypeArguments = HashMap<(TypeVar, String), Vec<Vec<InferType>>>;
+
+/// The arguments of the one bound of `aspect` on the scheme's quantified variable `base`, with `apply`
+/// taking them to the call's types; `None` when no bound or several name arguments, or they are not
+/// concrete yet.
+pub fn projection_bound_arguments(
+    scheme: &TypeScheme,
+    base: usize,
+    aspect: &str,
+    apply: impl Fn(&InferType) -> InferType,
+) -> Option<Vec<Type>> {
+    let mut lists = scheme
+        .aspect_arguments
+        .get(base)?
+        .iter()
+        .filter(|(name, arguments)| name == aspect && !arguments.is_empty());
+    let (_, arguments) = lists.next()?;
+    if lists.next().is_some() {
+        return None;
+    }
+    arguments
+        .iter()
+        .map(|argument| {
+            super::conversions::infer_type_to_type(&apply(argument), &Span::new(0, 0, "")).ok()
+        })
+        .collect()
+}
+
+/// Add the bounds of a second source to `into`, leaving out those it already states.
+pub fn merge_aspect_arguments(into: &mut AspectTypeArguments, from: AspectTypeArguments) {
+    for (bound, lists) in from {
+        let known = into.entry(bound).or_default();
+        let stated = known.len();
+        for list in lists {
+            if !known[..stated].contains(&list) {
+                known.push(list);
+            }
+        }
+    }
+}
 /// How a positive impl of an aspect for a nominal type came to exist.
 #[derive(Debug, Clone)]
 pub enum ImplOrigin {
@@ -2573,6 +3314,9 @@ pub enum GenericBound {
     AllFields {
         aspects: Vec<String>,
         except: Vec<String>,
+        /// RFC-0254: `where ..T: A` on a type parameter used as a type walks `T`'s extracted
+        /// (interface) row, its public fields; an open-row tail walks the argument's own fields.
+        interface: bool,
     },
 }
 
@@ -2580,6 +3324,9 @@ pub enum GenericBound {
 pub struct RowConstraint {
     pub fields: Vec<RowConstraintField>,
     pub open: bool,
+    /// RFC-0243: the bound an anonymous-row parameter (`.{ .x: T, R }`, `&.{ … R }`) desugars to. Its
+    /// argument must be an anonymous record: a nominal value converts only by an owned spread.
+    pub anonymous: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2737,6 +3484,7 @@ fn row_field_type_display(field: &RowConstraintField) -> Option<String> {
             ty: Some(ty.clone()),
         }],
         open: true,
+        anonymous: false,
     })
     .to_string();
     let prefix = format!("{{ {}: ", field.label);
@@ -2756,6 +3504,7 @@ pub fn row_bound_failures(
     // and another can supply its more precise type.
     let mut known = RowConstraint {
         fields: Vec::new(),
+        anonymous: false,
         // A set of open facts does not prove that the row is open: any
         // closed fact fixes the complete field set (and is the stronger fact).
         open: !actual
@@ -2828,6 +3577,7 @@ impl From<&RowBound> for RowConstraint {
                 })
                 .collect(),
             open: value.open,
+            anonymous: false,
         }
     }
 }
@@ -3047,9 +3797,6 @@ pub type ArrayMethodSchemeVariant = (TypeScheme, Vec<TypeVar>, Option<String>);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VisibleTypeKind {
     Struct,
-    /// RFC-0120: a `struct` whose declaration keyword was `record` -- its row is
-    /// structurally visible (row bounds; row-conditional impls, RFC-0121).
-    Record,
     Enum,
 }
 
@@ -3072,8 +3819,13 @@ pub fn type_to_infer(ty: &Type) -> InferType {
                 .map(|(name, ty)| (name.clone(), type_to_infer(ty)))
                 .collect(),
         ),
-        Type::Residual { brand, fields } => InferType::Residual {
+        Type::Residual {
+            brand,
+            args,
+            fields,
+        } => InferType::Residual {
             brand: brand.clone(),
+            args: args.iter().map(type_to_infer).collect(),
             fields: fields
                 .iter()
                 .map(|(name, ty)| (name.clone(), type_to_infer(ty)))
@@ -3100,6 +3852,15 @@ pub fn type_to_infer(ty: &Type) -> InferType {
             args.iter().map(type_to_infer).collect(),
             id.clone(),
         ),
+        Type::Dyn {
+            aspect,
+            aspect_id,
+            type_args,
+        } => InferType::Dyn {
+            aspect: aspect.clone(),
+            aspect_id: *aspect_id,
+            type_args: type_args.iter().map(type_to_infer).collect(),
+        },
         other => InferType::Concrete(other.clone()),
     }
 }
@@ -3135,12 +3896,16 @@ pub(crate) struct AspectEntry {
     pub method_names: Vec<String>,
     /// Ordered generic parameter names declared by the aspect.
     pub generics: Vec<String>,
+    /// The names in `generics` declared as row binders.
+    pub row_binders: Vec<String>,
     /// Full declared methods, including default bodies.
     pub method_defs: Vec<AspectMethod>,
     /// Declared associated-type members (name + optional bound), RFC-0082 §1.
     pub assoc_type_decls: Vec<AssocTypeDecl>,
     /// The direct positive super-aspects as written in the declaring module (RFC-0213).
     pub supers: Vec<String>,
+    /// The arguments of the positive super-aspect entries that name some, by the aspect as written.
+    pub super_arguments: Vec<(String, Vec<crate::data::ast::TypeExpr>)>,
     /// The aspects its negative entries exclude (`aspect A: !B`), as written in the declaring module.
     pub excludes: Vec<String>,
     /// The `implicit` property (RFC-0212): a by-value use of a type with the aspect copies it.
@@ -3184,11 +3949,6 @@ pub struct TypeDefinitionRegistry {
     /// [`resolve_type_position_id`](Self::resolve_type_position_id), the same
     /// shadowing-aware lookup `impl_aspect_env` already uses.
     struct_env: HashMap<SymbolId, Vec<FieldEntry>>,
-    /// RFC-0120: struct `SymbolId`s declared `record` rather than `struct` --
-    /// their row is structurally visible to row bounds and (RFC-0121, not yet
-    /// implemented) row-conditional impl resolution. A plain `struct`'s id is
-    /// simply absent here, at any row width (RFC-0137 §3's eligibility rule).
-    record_structs: HashSet<SymbolId>,
     /// struct `SymbolId` → declaring module path.
     struct_decl_modules: HashMap<SymbolId, Vec<String>>,
     /// struct/enum `SymbolId` → its declared short name, for the reverse
@@ -3263,11 +4023,17 @@ pub struct TypeDefinitionRegistry {
     /// Unlike the name-keyed environments above, this remains unambiguous when
     /// several conditional impls provide the same method name.
     generic_method_schemes_by_span: HashMap<Span, TypeScheme>,
+    /// The aspect arguments of a generic target's impl method, over the target's type variables
+    /// (`Conv<T>` in `extend<T> W<T>: Conv<T>`), by the method's declaration (RFC-0228, #2488).
+    generic_method_aspect_arguments: HashMap<Span, Vec<InferType>>,
     method_receivers_by_span: HashMap<Span, ReceiverKind>,
     method_aspects_by_span: HashMap<Span, SymbolId>,
     // Candidate variables restart in each module. Provenance follows registration
     // order instead; registration and merging must append both vectors together.
     record_method_definition_spans: HashMap<String, Vec<Span>>,
+    /// The aspect arguments of the record-target impl each method (by its span) belongs to, so a call
+    /// through a bound picks the impl at the bound's arguments (metel-core#2314).
+    record_method_aspect_arguments: HashMap<Span, Vec<Type>>,
     /// Per-type-param aspect bounds for generic structs and enums.
     /// Key: type `SymbolId`. Value: one Vec<String> per type param (same order as
     /// `struct_type_params`), each containing the aspect names that param must satisfy.
@@ -3306,7 +4072,7 @@ pub struct TypeDefinitionRegistry {
     /// standing for a function's open-row-tailed *parameters*
     /// (`{ x, ..R }` / `Handle.{ fd, ..R }`). Deliberately a dedicated set,
     /// not inferred from `fun_record_kinds` + a `Row` bound: an explicitly
-    /// declared `<record T: { x, .. }>` parameter shares that shape but can
+    /// declared `<T: { x, .. }>` parameter shares that shape but can
     /// be taken by reference, where narrowing needs no `Copy` restriction.
     /// An open-row-tailed parameter's type is grammar-restricted to the
     /// top level of a `fun_decl_param` (never under `&`), so it is always
@@ -3335,10 +4101,15 @@ pub struct TypeDefinitionRegistry {
     /// Receiver kind (`self`/`&self`/`&var self`) per concrete method, mirroring
     /// `method_env`'s keying (metel-core#1124).
     method_receiver_env: HashMap<SymbolId, HashMap<String, ReceiverKind>>,
+    /// The `(owner, name)` entries of `method_env` and `method_receiver_env` that an inherent block
+    /// declared. An aspect implementation's function of the same name never replaces one: the
+    /// inherent function is found first, by a type path and by a dot call alike
+    /// (`implementing-an-aspect.legality-15`/`-16`, metel-core#2479).
+    inherent_methods: HashSet<(SymbolId, String)>,
     array_method_env: HashMap<String, InferType>,
     array_method_receiver_env: HashMap<String, ReceiverKind>,
     /// Variant list for impls whose target is a record type (`extend { x: f64 }: A`,
-    /// `extend<record R: { x, .. }> { ..R }: A`): every candidate for a method name, each
+    /// `extend<R: { x, .. }> { ..R }: A`): every candidate for a method name, each
     /// scheme's first quantified var standing for the receiver and carrying the impl's
     /// row condition as its bound, so a receiver is matched by the ordinary bound check.
     record_method_scheme_variants: HashMap<String, Vec<ArrayMethodSchemeVariant>>,
@@ -3392,11 +4163,14 @@ pub struct TypeDefinitionRegistry {
     /// would make a local `From`/`Iterable` declaration invisibly shadow the builtin
     /// one for this bookkeeping — a real regression caught by that exact test.
     impl_aspect_env: HashMap<(SymbolId, String), Vec<Vec<Type>>>,
+    erased_impls: HashMap<SymbolId, Vec<ErasedImpl>>,
+    /// Negative impls that name the aspect's arguments (`extend L: !Conv<String>`), by aspect: each
+    /// removes the one identity it names, not the aspect (RFC-0228 section 1.3, metel-core#2061).
+    erased_negatives: HashMap<SymbolId, Vec<ErasedImpl>>,
     /// Unlike the legacy name-keyed table, these entries identify the aspect
     /// and certify an unrestricted target rather than a concrete specialization.
     unconditional_ownership_impls: HashSet<(SymbolId, SymbolId)>,
     uncertain_ownership_impls: HashSet<(Option<SymbolId>, SymbolId)>,
-    uncertain_record_ownership_impls: HashSet<SymbolId>,
     ownership_rules: HashMap<(SymbolId, SymbolId), Vec<Option<ownership_rules::OwnershipRule>>>,
     /// RFC-0036 §2.2/§3.1: per-conditional-impl bound metadata.
     /// Key: `(target_type_id, aspect_name)`. Value: Vec of `(pos_bounds, neg_bounds)`
@@ -3408,7 +4182,7 @@ pub struct TypeDefinitionRegistry {
     /// Bare-parameter blanket impl metadata (`impl<T> Aspect for T`), keyed by
     /// aspect name alone because the target has no nominal head to resolve.
     bare_impl_bounds: HashMap<String, Vec<ConditionalImplBoundEntry>>,
-    /// Conditions of impls whose target is a record type (`extend<record R> { ..R }: Aspect`),
+    /// Conditions of impls whose target is a record type (`extend<R> { ..R }: Aspect`),
     /// keyed by aspect. Unlike `bare_impl_bounds` they apply only to a record-kinded type --
     /// an anonymous record, a residual, or a nominal `record` -- never to a `struct`.
     record_impl_bounds: HashMap<String, Vec<ConditionalImplBoundEntry>>,
@@ -3437,6 +4211,12 @@ pub struct TypeDefinitionRegistry {
     /// (`target_type_id`, `aspect_name`) → assoc-type-name → concrete Type, RFC-0082 §2.
     /// Populated only for concrete (non-generic) impls.
     impl_assoc_types: HashMap<(SymbolId, String), HashMap<String, Type>>,
+    /// The same bindings per aspect argument list: two impls of one aspect for different
+    /// arguments may bind different associated types (RFC-0228 section 1.4, metel-core#2063).
+    impl_assoc_types_at: HashMap<(SymbolId, String), Vec<AssocTypesAt>>,
+    /// (`target_type_id`, `aspect_name`) → the associated types of each generic impl, instantiated
+    /// at a concrete target by [`impl_assoc_type_of`](Self::impl_assoc_type_of).
+    generic_impl_assoc_types: HashMap<(SymbolId, String), Vec<GenericAssocTemplate>>,
     /// Where each positive impl of an aspect for a nominal type came from, to say why it does not apply to a
     /// residual (RFC-0211 rule 7): written at a span, or derived by a clause.
     impl_origins: HashMap<(SymbolId, String), ImplOrigin>,
@@ -3658,7 +4438,7 @@ impl TypeDefinitionRegistry {
     }
 
     /// Mint a fresh `SymbolId` for a block-local struct/enum declaration. Its kind
-    /// (`SymbolId::BlockLocal`) keeps it distinct from a name-resolver or overload id.
+    /// (`SymbolId::BlockLocal`) keeps it distinct from a name-resolver id.
     fn fresh_local_type_id(&mut self) -> SymbolId {
         self.local_type_ids.fresh()
     }
@@ -3769,12 +4549,11 @@ impl TypeDefinitionRegistry {
         current_module: &[String],
         type_name: &str,
     ) -> Option<VisibleTypeKind> {
-        if let Some(id) = self.resolve_struct_id_from_projection(current_module, type_name) {
-            return Some(if self.record_structs.contains(&id) {
-                VisibleTypeKind::Record
-            } else {
-                VisibleTypeKind::Struct
-            });
+        if self
+            .resolve_struct_id_from_projection(current_module, type_name)
+            .is_some()
+        {
+            return Some(VisibleTypeKind::Struct);
         }
         if self.resolve_enum_id(current_module, type_name).is_some() {
             return Some(VisibleTypeKind::Enum);
@@ -3790,11 +4569,7 @@ impl TypeDefinitionRegistry {
     /// to the block-local bare-name index after the declaring block has closed.
     pub(crate) fn visible_type_kind_by_id(&self, id: SymbolId) -> Option<VisibleTypeKind> {
         if self.struct_env.contains_key(&id) {
-            return Some(if self.record_structs.contains(&id) {
-                VisibleTypeKind::Record
-            } else {
-                VisibleTypeKind::Struct
-            });
+            return Some(VisibleTypeKind::Struct);
         }
         self.enum_env
             .contains_key(&id)
@@ -3819,7 +4594,6 @@ impl TypeDefinitionRegistry {
     pub fn new() -> Self {
         Self {
             struct_env: HashMap::new(),
-            record_structs: HashSet::new(),
             struct_decl_modules: HashMap::new(),
             type_decl_names: HashMap::new(),
             type_decl_ids: HashMap::new(),
@@ -3836,9 +4610,11 @@ impl TypeDefinitionRegistry {
             array_method_scheme_env: HashMap::new(),
             array_method_scheme_variants: HashMap::new(),
             generic_method_schemes_by_span: HashMap::new(),
+            generic_method_aspect_arguments: HashMap::new(),
             method_receivers_by_span: HashMap::new(),
             method_aspects_by_span: HashMap::new(),
             record_method_definition_spans: HashMap::new(),
+            record_method_aspect_arguments: HashMap::new(),
             type_param_bounds: HashMap::new(),
             type_param_aspect_arguments: HashMap::new(),
             neg_type_param_bounds: HashMap::new(),
@@ -3855,6 +4631,7 @@ impl TypeDefinitionRegistry {
             local_type_ids: crate::identity::symbols::BlockLocalAllocator::new(),
             method_env: HashMap::new(),
             method_receiver_env: HashMap::new(),
+            inherent_methods: HashSet::new(),
             array_method_env: HashMap::new(),
             array_method_receiver_env: HashMap::new(),
             record_method_scheme_variants: HashMap::new(),
@@ -3866,9 +4643,10 @@ impl TypeDefinitionRegistry {
             implicit_aspect: None,
             symbolic_named_aspects: HashMap::new(),
             impl_aspect_env: HashMap::new(),
+            erased_impls: HashMap::new(),
+            erased_negatives: HashMap::new(),
             unconditional_ownership_impls: HashSet::new(),
             uncertain_ownership_impls: HashSet::new(),
-            uncertain_record_ownership_impls: HashSet::new(),
             ownership_rules: HashMap::new(),
             conditional_impl_bounds: HashMap::new(),
             bare_impl_bounds: HashMap::new(),
@@ -3881,6 +4659,8 @@ impl TypeDefinitionRegistry {
             symbols: Rc::new(HashMap::new()),
             scopes: Rc::new(HashMap::new()),
             impl_assoc_types: HashMap::new(),
+            impl_assoc_types_at: HashMap::new(),
+            generic_impl_assoc_types: HashMap::new(),
             impl_origins: HashMap::new(),
         }
     }
@@ -4034,12 +4814,8 @@ impl TypeDefinitionRegistry {
         fields: Vec<FieldEntry>,
         declaring_module: Vec<String>,
         visibility: Visibility,
-        is_record: bool,
     ) {
         self.struct_env.insert(owner, fields);
-        if is_record {
-            self.record_structs.insert(owner);
-        }
         self.struct_decl_modules.insert(owner, declaring_module);
         self.struct_visibility.insert(owner, visibility);
         let shadowed_decl = self.type_decl_ids.insert(name.clone(), owner);
@@ -4063,19 +4839,11 @@ impl TypeDefinitionRegistry {
         fields: Vec<FieldEntry>,
         declaring_module: Vec<String>,
         visibility: Visibility,
-        is_record: bool,
         decl_span: Span,
     ) -> SymbolId {
         let owner = self.fresh_local_type_id();
         self.local_type_decl_spans.insert(owner, decl_span);
-        self.register_struct_fields(
-            owner,
-            name.clone(),
-            fields,
-            declaring_module,
-            visibility,
-            is_record,
-        );
+        self.register_struct_fields(owner, name.clone(), fields, declaring_module, visibility);
         let shadowed_local = self.local_type_decl_ids.insert(name.clone(), owner);
         if let Some(entry) = self
             .struct_scope_stack
@@ -4186,11 +4954,42 @@ impl TypeDefinitionRegistry {
 
     /// `owner`: the target type's `SymbolId` (metel-core#1124). Callers resolve
     /// it once via [`resolve_type_id`](Self::resolve_type_id) before registering.
-    pub fn register_method(&mut self, owner: SymbolId, method_name: String, fun_ty: InferType) {
+    /// `inherent` says whether an inherent block declares the method: such an entry is never
+    /// replaced by an aspect implementation's method of the same name, whatever the order the
+    /// blocks are registered in (metel-core#2479).
+    pub fn register_method(
+        &mut self,
+        owner: SymbolId,
+        method_name: String,
+        fun_ty: InferType,
+        inherent: bool,
+    ) {
+        if !self.claim_method_slot(owner, &method_name, inherent) {
+            return;
+        }
         self.method_env
             .entry(owner)
             .or_default()
             .insert(method_name, fun_ty);
+    }
+
+    /// Whether a registration of `owner`'s `method_name` may write its slot: always for an inherent
+    /// method (which then owns the slot), and for an aspect's only while no inherent method owns it.
+    fn claim_method_slot(&mut self, owner: SymbolId, method_name: &str, inherent: bool) -> bool {
+        let key = (owner, method_name.to_string());
+        if inherent {
+            self.inherent_methods.insert(key);
+            true
+        } else {
+            !self.inherent_methods.contains(&key)
+        }
+    }
+
+    /// Whether an inherent block of `owner` declares `method_name`.
+    #[must_use]
+    pub fn has_inherent_method(&self, owner: SymbolId, method_name: &str) -> bool {
+        self.inherent_methods
+            .contains(&(owner, method_name.to_string()))
     }
 
     /// `owner`: see [`register_method`](Self::register_method)'s doc.
@@ -4199,7 +4998,15 @@ impl TypeDefinitionRegistry {
         owner: SymbolId,
         method_name: String,
         receiver_kind: ReceiverKind,
+        inherent: bool,
     ) {
+        if !inherent
+            && self
+                .inherent_methods
+                .contains(&(owner, method_name.clone()))
+        {
+            return;
+        }
         self.method_receiver_env
             .entry(owner)
             .or_default()
@@ -4220,6 +5027,32 @@ impl TypeDefinitionRegistry {
 
     pub(crate) fn definition_aspect(&self, span: &Span) -> Option<SymbolId> {
         self.method_aspects_by_span.get(span).copied()
+    }
+
+    pub(crate) fn register_record_method_aspect_arguments(
+        &mut self,
+        method_span: Span,
+        arguments: Vec<Type>,
+    ) {
+        self.record_method_aspect_arguments
+            .insert(method_span, arguments);
+    }
+
+    /// The aspect arguments of the record-target impl the method declared at `method_span` belongs to.
+    #[must_use]
+    pub(crate) fn record_method_aspect_arguments(&self, method_span: &Span) -> Option<&[Type]> {
+        self.record_method_aspect_arguments
+            .get(method_span)
+            .map(Vec::as_slice)
+    }
+
+    /// The declaration spans of the record-target candidates for `method`, aligned with
+    /// `record_method_scheme_variants_for`.
+    #[must_use]
+    pub(crate) fn record_method_definition_spans_for(&self, method: &str) -> &[Span] {
+        self.record_method_definition_spans
+            .get(method)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn record_method_definition(
@@ -4271,6 +5104,13 @@ impl TypeDefinitionRegistry {
     ) -> Option<&AspectTypeArguments> {
         self.type_param_aspect_arguments
             .get(&self.resolve_type_key_broad(module, name)?)
+    }
+
+    /// The aspect arguments the bounds of the type registered under `id` name (`struct Box<T: Conv<i64>>`), keyed
+    /// by its type parameters.
+    #[must_use]
+    pub fn type_param_aspect_arguments_by_id(&self, id: SymbolId) -> Option<&AspectTypeArguments> {
+        self.type_param_aspect_arguments.get(&id)
     }
 
     /// The declared generic parameter names of the struct or enum registered under `id`.
@@ -4396,6 +5236,20 @@ impl TypeDefinitionRegistry {
         }
     }
 
+    /// Every aspect implementation's method named `method_name` on `owner`, whether or not they
+    /// compete.
+    #[must_use]
+    pub fn aspect_method_variants(
+        &self,
+        owner: SymbolId,
+        method_name: &str,
+    ) -> &[AspectMethodVariant] {
+        self.aspect_method_variants
+            .get(&owner)
+            .and_then(|methods| methods.get(method_name))
+            .map_or(&[][..], Vec::as_slice)
+    }
+
     /// The impls of one aspect, for different type arguments, that provide `method_name` on `owner`; empty
     /// unless there are at least two, which is when a call by name no longer says which one it means.
     #[must_use]
@@ -4506,6 +5360,24 @@ impl TypeDefinitionRegistry {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Record the aspect arguments of a generic target's impl method (RFC-0228, #2488).
+    pub fn register_generic_method_aspect_arguments(
+        &mut self,
+        method_span: Span,
+        arguments: Vec<InferType>,
+    ) {
+        self.generic_method_aspect_arguments
+            .insert(method_span, arguments);
+    }
+
+    /// The aspect arguments of a generic target's impl method, over the target's type variables.
+    #[must_use]
+    pub fn generic_method_aspect_arguments(&self, method_span: &Span) -> Option<&[InferType]> {
+        self.generic_method_aspect_arguments
+            .get(method_span)
+            .map(Vec::as_slice)
+    }
+
     #[must_use]
     pub fn method_variant_spans_by_id(&self, owner: SymbolId, method_name: &str) -> &[Span] {
         self.method_variant_spans
@@ -4557,6 +5429,7 @@ impl TypeDefinitionRegistry {
         let Some(id) = self.local_type_decl_ids.get(name).copied() else {
             return;
         };
+        self.register_erased_impl(module, ib);
         let generic_names = self
             .struct_generic_names_by_id(id)
             .cloned()
@@ -4593,6 +5466,11 @@ impl TypeDefinitionRegistry {
                 .collect()
         };
         if ib.polarity == Polarity::Negative {
+            // A negative impl that names the aspect's arguments removes that one identity, which the
+            // instance tables decide (`erased_negatives`); the aspect stays for the type's other impls.
+            if !ib.aspect_type_args.is_empty() {
+                return;
+            }
             // A negative impl (RFC-0081): conditional on the target's parameters, or for one instantiation.
             if !ib.generics.is_empty() {
                 self.neg_conditional_impl_bounds
@@ -4635,7 +5513,8 @@ impl TypeDefinitionRegistry {
                 }
             }
             if !bindings.is_empty() {
-                self.register_impl_assoc_types(module, name, aspect, bindings);
+                let arguments = concrete(&ib.aspect_type_args, self);
+                self.register_impl_assoc_types(module, name, aspect, arguments, bindings);
             }
         }
     }
@@ -4703,23 +5582,16 @@ impl TypeDefinitionRegistry {
             .push((pos_bounds, neg_bounds));
     }
 
-    /// Whether `ty` is a type a record-target impl can apply to: an anonymous record, a
-    /// residual, or a nominal `record` (never a `struct`).
-    pub(crate) fn is_record_kinded(&self, current_module: &[String], ty: &InferType) -> bool {
-        match ty {
+    /// Whether `ty` is a type a record-target impl can apply to: an anonymous row. RFC-0243
+    /// (metel-core#2138): no nominal value, a struct or a residual of one, ever matches.
+    pub(crate) fn is_record_kinded(ty: &InferType) -> bool {
+        matches!(
+            ty,
             InferType::Record(_)
-            | InferType::RowView(_)
-            | InferType::Residual { .. }
-            | InferType::RowExtend { .. }
-            | InferType::Concrete(Type::SymbolicRow { .. }) => true,
-            InferType::Named(name, _, id) => matches!(
-                id.get()
-                    .and_then(|symbol| self.visible_type_kind_by_id(symbol))
-                    .or_else(|| self.visible_type_kind(current_module, name)),
-                Some(VisibleTypeKind::Record)
-            ),
-            _ => false,
-        }
+                | InferType::RowView(_)
+                | InferType::RowExtend { .. }
+                | InferType::Concrete(Type::SymbolicRow { .. })
+        )
     }
 
     pub fn register_symbolic_named_aspects(&mut self, name: String, aspects: HashSet<String>) {
@@ -4738,7 +5610,7 @@ impl TypeDefinitionRegistry {
                 .iter()
                 .any(|(_, field)| self.type_contains_symbolic_parameters(field)),
             Type::OpenRecord { .. } | Type::SymbolicRow { .. } => true,
-            Type::Residual { brand, fields } => {
+            Type::Residual { brand, fields, .. } => {
                 self.symbolic_named_aspects.contains_key(brand)
                     || fields
                         .iter()
@@ -4816,14 +5688,6 @@ impl TypeDefinitionRegistry {
             .push(target_args);
     }
 
-    /// Whether the nominal type named `brand` is declared as a `record`.
-    pub(crate) fn brand_is_record(&self, current_module: &[String], brand: &str) -> bool {
-        matches!(
-            self.visible_type_kind(current_module, brand),
-            Some(VisibleTypeKind::Record)
-        )
-    }
-
     /// Whether the declaration of the nominal type `brand` grants `Copy` (derived, by `copy`, or conditionally for a
     /// generic type), whatever its arguments: the condition RFC-0211 rule 1 reads before looking at the fields.
     fn brand_grants_copy(&self, current_module: &[String], brand: &str) -> bool {
@@ -4835,7 +5699,7 @@ impl TypeDefinitionRegistry {
     }
 
     /// The answer RFC-0211 gives for a residual of a nominal brand, or `None` where the existing rules decide
-    /// (`Send` and `Sync` by field composition, `Drop` by its own dispatch, a residual of a `record`).
+    /// (`Send` and `Sync` by field composition, `Deinit` by its own dispatch, a residual of a `record`).
     ///
     /// - `Copy`: the brand's declaration grants it and every present field is `Copy` (rule 1). A brand that grants
     ///   nothing satisfies nothing (rule 4), so its residual moves even when the remaining fields are `Copy`.
@@ -4850,11 +5714,7 @@ impl TypeDefinitionRegistry {
         aspect_name: &str,
         assumptions: &AspectAssumptions,
     ) -> Option<bool> {
-        if aspect_name == "Send"
-            || aspect_name == "Sync"
-            || aspect_name == "Drop"
-            || self.brand_is_record(current_module, brand)
-        {
+        if aspect_name == "Send" || aspect_name == "Sync" || aspect_name == "Deinit" {
             return None;
         }
         let copy = self.implicit_aspect_name();
@@ -4925,7 +5785,9 @@ impl TypeDefinitionRegistry {
                         GenericBound::Row(row) => {
                             self.row_condition_holds(current_module, arg, row, false)
                         }
-                        GenericBound::AllFields { aspects, except } => {
+                        GenericBound::AllFields {
+                            aspects, except, ..
+                        } => {
                             self.all_fields_hold(current_module, arg, aspects, except, assumptions)
                         }
                     };
@@ -5226,6 +6088,66 @@ impl TypeDefinitionRegistry {
         }
     }
 
+    /// RFC-0254 (row-extraction legality-1): `..T` of a known type. A struct's row is its public
+    /// fields in every module (a `record`'s, all of them, until #2138); a reference's, its
+    /// referent's; a primitive's, an enum's, an array's or a function's, empty. `None` while the
+    /// source is still unknown.
+    fn extracted_row_fields(
+        &self,
+        current_module: &[String],
+        source: &InferType,
+    ) -> Option<Vec<(String, InferType)>> {
+        match source {
+            InferType::Reference(inner) | InferType::MutReference(inner) => {
+                self.extracted_row_fields(current_module, inner)
+            }
+            InferType::Concrete(ty) if ty.is_numeric() => Some(Vec::new()),
+            InferType::Never
+            | InferType::Fun(..)
+            | InferType::Array(_)
+            | InferType::SizedArray(..)
+            | InferType::Concrete(
+                Type::Boolean
+                | Type::Str
+                | Type::Char
+                | Type::Never
+                | Type::Array(_)
+                | Type::SizedArray(..)
+                | Type::Fun(..),
+            ) => Some(Vec::new()),
+            InferType::Named(name, _, nominal) => {
+                let id = nominal
+                    .get()
+                    .filter(|id| self.struct_fields_by_id(*id).is_some())
+                    .or_else(|| {
+                        self.projection_struct_fields(current_module, name)
+                            .map(|(id, _, _)| id)
+                    });
+                let Some(id) = id else {
+                    return matches!(
+                        self.visible_type_kind(current_module, name),
+                        Some(VisibleTypeKind::Enum)
+                    )
+                    .then(Vec::new);
+                };
+                let fields = self.row_condition_fields(current_module, source)?;
+                let public: Vec<&str> = self
+                    .struct_fields_by_id(id)?
+                    .iter()
+                    .filter(|f| f.visibility == Visibility::Public)
+                    .map(|f| f.name.as_str())
+                    .collect();
+                Some(
+                    fields
+                        .into_iter()
+                        .filter(|(label, _)| public.contains(&label.as_str()))
+                        .collect(),
+                )
+            }
+            _ => self.row_condition_fields(current_module, source),
+        }
+    }
+
     /// Resolve row projections only after their source record is known.
     pub(crate) fn resolve_row_views(&self, module: &[String], ty: &InferType) -> InferType {
         let resolve = |ty: &InferType| self.resolve_row_views(module, ty);
@@ -5240,7 +6162,7 @@ impl TypeDefinitionRegistry {
                 {
                     return type_to_infer(ty);
                 }
-                self.row_condition_fields(module, &source)
+                self.extracted_row_fields(module, &source)
                     .map_or_else(|| InferType::RowView(Box::new(source)), InferType::Record)
             }
             InferType::Fun(args, ret, call, usage, mutation) => InferType::Fun(
@@ -5270,14 +6192,24 @@ impl TypeDefinitionRegistry {
             InferType::Named(n, args, id) => {
                 InferType::Named(n.clone(), args.iter().map(resolve).collect(), id.clone())
             }
-            InferType::Residual { brand, fields } => InferType::Residual {
+            InferType::Residual {
+                brand,
+                args,
+                fields,
+            } => InferType::Residual {
                 brand: brand.clone(),
+                args: args.iter().map(resolve).collect(),
                 fields: fields
                     .iter()
                     .map(|(n, t)| (n.clone(), resolve(t)))
                     .collect(),
             },
-            InferType::Dyn { aspect, type_args } => InferType::Dyn {
+            InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } => InferType::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 type_args: type_args.iter().map(resolve).collect(),
             },
@@ -5303,14 +6235,6 @@ impl TypeDefinitionRegistry {
         )
     }
 
-    /// Whether `identity` names a `record`, a nominal type whose aspects a row impl can also grant (RFC-0123).
-    #[must_use]
-    pub fn is_record_struct(&self, identity: &crate::data::types::NominalId) -> bool {
-        identity
-            .get()
-            .is_some_and(|id| self.record_structs.contains(&id))
-    }
-
     /// Retain argument-independent nominal ownership facts. Conditional
     /// candidates and negative overrides require a separate proof artifact;
     /// absence of a proof must not become a proof of absence.
@@ -5327,11 +6251,8 @@ impl TypeDefinitionRegistry {
             .uncertain_ownership_impls
             .contains(&(Some(id), aspect_id))
             || self.uncertain_ownership_impls.contains(&(None, aspect_id))
-            || (self.record_structs.contains(&id)
-                && self.uncertain_record_ownership_impls.contains(&aspect_id))
             || self.bare_impl_bounds.contains_key(aspect)
             || self.bare_neg_impl_bounds.contains_key(aspect)
-            || (self.record_structs.contains(&id) && self.record_impl_bounds.contains_key(aspect))
             || self.conditional_impl_bounds.contains_key(&key)
             || self.neg_conditional_impl_bounds.contains_key(&key)
             || self.neg_impl_env.contains_key(&key)
@@ -5373,10 +6294,6 @@ impl TypeDefinitionRegistry {
                 } else {
                     self.resolve_type_id(module, name)
                 }
-            }
-            TypeExpr::Record(_) | TypeExpr::OpenRecord(_, _) => {
-                self.uncertain_record_ownership_impls.insert(aspect_id);
-                return;
             }
             _ => return,
         };
@@ -5556,6 +6473,9 @@ impl TypeDefinitionRegistry {
         {
             return true;
         }
+        if self.condition_arguments_refuse(current_module, ty, aspect_name) {
+            return false;
+        }
         if let Some(entries) = self.bare_neg_impl_bounds.get(aspect_name) {
             for (pos_bounds, neg_bounds) in entries {
                 if self.check_conditional_entry(
@@ -5575,27 +6495,28 @@ impl TypeDefinitionRegistry {
                 return false;
             }
             for (pos_bounds, neg_bounds) in entries {
-                if self.check_conditional_entry(
-                    current_module,
-                    std::slice::from_ref(ty),
-                    pos_bounds,
-                    neg_bounds,
-                    assumptions,
-                ) {
+                if !self.blanket_misses_function(current_module, ty, pos_bounds)
+                    && self.check_conditional_entry(
+                        current_module,
+                        std::slice::from_ref(ty),
+                        pos_bounds,
+                        neg_bounds,
+                        assumptions,
+                    )
+                {
                     return true;
                 }
             }
         }
         // RFC-0211: what a residual `T.{ .fields }` of a nominal type satisfies. `Copy` (and the `Clone` it provides)
         // is a property of the brand's declaration over the present fields; no other impl applies to a residual.
-        if let InferType::Residual { brand, fields } = ty
+        if let InferType::Residual { brand, fields, .. } = ty
             && let Some(answer) =
                 self.residual_satisfies(current_module, brand, fields, aspect_name, assumptions)
         {
             return answer;
         }
-        if self.is_record_kinded(current_module, ty)
-            && !matches!(ty, InferType::Residual { brand, .. } if !self.brand_is_record(current_module, brand))
+        if Self::is_record_kinded(ty)
             && let Some(entries) = self.record_impl_bounds.get(aspect_name)
         {
             for (pos_bounds, neg_bounds) in entries {
@@ -5782,16 +6703,19 @@ impl TypeDefinitionRegistry {
                 false
             }
             // `Var` is answered by the assumption lookup above and cannot
-            // reach here; `Never` and `Fun` implement nothing, matching what
-            // the pre-`InferType` version returned for them.
-            InferType::Fun(_, _, _, use_multiplicity, call_mutation) => {
+            // reach here; `Never` implements nothing.
+            InferType::Fun(_, _, _, use_multiplicity, _) => {
+                if self.function_type_is_callable(current_module, ty, aspect_name) {
+                    return true;
+                }
                 // A `Copy` closure is `Clone`: the clone is the copy (RFC-0206 section 2).
                 if is_copy || aspect_name == "Clone" {
                     *use_multiplicity == UseMultiplicity::Copy
                 } else {
-                    // RFC-0153 reserves the mutating-closure `!Sync` rule here until
-                    // RFC-0096 owns the wider callable auto-trait model.
-                    aspect_name == "Sync" && *call_mutation != CallMutation::Mutating
+                    // A call of a `var` closure needs `&var self`, which a shared reference cannot
+                    // supply, so the capability is no input to `Sync` (closures legality-14). What the
+                    // captures allow is the closure environment's to say (RFC-0275).
+                    aspect_name == "Sync"
                 }
             }
             InferType::Concrete(other) => {
@@ -5835,12 +6759,9 @@ impl TypeDefinitionRegistry {
                 }
                 self.impl_aspect_env_has(current_module, name, aspect_name)
             }
-            // A `dyn Aspect` value satisfies exactly the aspect it's existentially
-            // quantified over -- no impl lookup needed, that's what the erasure
-            // already guarantees at the coercion site (RFC-0008 §6). Marker
-            // aspects (`dyn Aspect + Send`, RFC-0008 §9) aren't part of this
-            // slice's representation yet, so there is nothing else to check here.
-            InferType::Dyn { aspect, .. } => aspect == aspect_name,
+            InferType::Dyn {
+                aspect, aspect_id, ..
+            } => self.erased_aspect_supports_bound(current_module, aspect, *aspect_id, aspect_name),
         }
     }
 
@@ -5871,68 +6792,44 @@ impl TypeDefinitionRegistry {
                 };
                 let pos_bounds = scheme.bounds.get(index).map_or(&[][..], Vec::as_slice);
                 let neg_bounds = scheme.neg_bounds.get(index).map_or(&[][..], Vec::as_slice);
-                let declared_arg = match receiver_arg {
-                    InferType::RowView(source) => source.as_ref(),
-                    other => other,
-                };
-                if let InferType::Var(tv) = declared_arg {
-                    let declared = entailment.bounds.get(tv).map_or(&[][..], Vec::as_slice);
-                    let declared_negative = entailment
-                        .negative_bounds
-                        .get(tv)
-                        .map_or(&[][..], Vec::as_slice);
-                    let positive_entailed = pos_bounds.iter().all(|bound| match bound {
-                        GenericBound::Aspect(aspect) => self.infer_type_satisfies_aspect(
-                            current_module,
-                            receiver_arg,
-                            aspect,
-                            entailment.aspect_assumptions,
-                        ),
-                        GenericBound::Row(required) => declared.iter().any(|candidate| {
-                            matches!(candidate, GenericBound::Row(actual)
-                                if row_bound_entails(actual, required))
-                        }),
-                        // RFC-0173 D6: a field-wise entitlement is forwarded only
-                        // to the same field-wise requirement.  It is not an aspect
-                        // of the row itself, so neither weaker aspect matching nor
-                        // transitive closure is sound here.
-                        GenericBound::AllFields {
-                            aspects,
-                            except,
-                        } => self.all_fields_bound_entailed(
-                            current_module,
-                            aspects,
-                            except,
-                            declared,
-                            entailment,
-                        ),
-                    });
-                    let negative_entailed = neg_bounds.iter().all(|bound| match bound {
-                        GenericBound::Aspect(aspect) => declared_negative.iter().any(
-                            |candidate| matches!(candidate, GenericBound::Aspect(name) if name == aspect),
-                        ),
-                        GenericBound::Row(required) => negative_row_bound_failures(declared_negative, required).is_empty(),
-                        GenericBound::AllFields {
-                            aspects,
-                            except,
-                        } => declared_negative.iter().any(|candidate| {
-                            matches!(candidate, GenericBound::AllFields {
-                                aspects: declared_aspects,
-                                except: declared_except,
-                            } if declared_aspects == aspects && declared_except == except)
-                        }),
-                    });
-                    return positive_entailed && negative_entailed;
-                }
-                let pos_bounds = vec![pos_bounds.to_vec()];
-                let neg_bounds = vec![neg_bounds.to_vec()];
-                self.check_conditional_entry(
-                    current_module,
-                    std::slice::from_ref(receiver_arg),
-                    &pos_bounds,
-                    &neg_bounds,
-                    entailment.aspect_assumptions,
-                )
+                pos_bounds.iter().all(|bound| match bound {
+                    GenericBound::Aspect(aspect) => self.infer_type_satisfies_aspect(
+                        current_module,
+                        receiver_arg,
+                        aspect,
+                        entailment.aspect_assumptions,
+                    ),
+                    GenericBound::Row(row) => self.method_row_condition_holds(
+                        current_module,
+                        receiver_arg,
+                        row,
+                        false,
+                        entailment,
+                    ),
+                    GenericBound::AllFields {
+                        aspects, except, ..
+                    } => self.method_row_fields_hold(
+                        current_module,
+                        receiver_arg,
+                        aspects,
+                        except,
+                        entailment,
+                    ),
+                }) && neg_bounds.iter().all(|bound| match bound {
+                    GenericBound::Row(row) => self.method_row_condition_holds(
+                        current_module,
+                        receiver_arg,
+                        row,
+                        true,
+                        entailment,
+                    ),
+                    _ => self.negative_method_bound_holds(
+                        current_module,
+                        receiver_arg,
+                        bound,
+                        entailment,
+                    ),
+                })
             })
     }
 
@@ -6114,7 +7011,10 @@ impl TypeDefinitionRegistry {
         name: String,
         mut arguments: AspectTypeArguments,
     ) {
-        arguments.retain(|_, args| !args.is_empty());
+        for lists in arguments.values_mut() {
+            lists.retain(|args| !args.is_empty());
+        }
+        arguments.retain(|_, lists| !lists.is_empty());
         if !arguments.is_empty() {
             self.fun_aspect_arguments.insert(name, arguments);
         }
@@ -6242,6 +7142,37 @@ impl TypeDefinitionRegistry {
     #[must_use]
     pub fn struct_visibility_by_id(&self, id: SymbolId) -> Option<&Visibility> {
         self.struct_visibility.get(&id)
+    }
+
+    /// RFC-0253: for each struct brand declared outside `module`, its private field names.
+    /// A diagnostic printed while checking `module` elides them from an inferred residual.
+    #[must_use]
+    pub fn private_fields_hidden_from(
+        &self,
+        module: &[String],
+    ) -> HashMap<String, std::collections::HashSet<String>> {
+        let mut hidden: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+        for (id, fields) in &self.struct_env {
+            if self
+                .struct_decl_modules
+                .get(id)
+                .is_none_or(|home| home.as_slice() == module)
+            {
+                continue;
+            }
+            let Some(name) = self.declared_type_name(*id) else {
+                continue;
+            };
+            let private: std::collections::HashSet<String> = fields
+                .iter()
+                .filter(|f| f.visibility != Visibility::Public)
+                .map(|f| f.name.clone())
+                .collect();
+            if !private.is_empty() {
+                hidden.entry(name.to_string()).or_default().extend(private);
+            }
+        }
+        hidden
     }
 
     /// Declaring module of the struct registered under `id` (metel-core#1222).
@@ -6372,25 +7303,33 @@ impl TypeDefinitionRegistry {
         method_name: &str,
         receiver: &InferType,
     ) -> Option<&ArrayMethodSchemeVariant> {
-        // a `struct` is never a record receiver; a nominal `record` is
-        if !self.is_record_kinded(current_module, receiver)
-            && matches!(receiver, InferType::Named(..))
-        {
+        // RFC-0243 (metel-core#2138): a nominal value, a struct or a residual of one, is never a
+        // record receiver.
+        if matches!(receiver, InferType::Named(..) | InferType::Residual { .. }) {
             return None;
         }
         self.record_method_scheme_variants_for(method_name)
             .iter()
             .rev()
-            .find(|(scheme, _, _)| {
-                scheme.bounds.first().is_none_or(|bounds| {
-                    bounds.iter().all(|bound| match bound {
-                        GenericBound::Row(row) => {
-                            self.row_condition_holds(current_module, receiver, row, false)
-                        }
-                        _ => true,
-                    })
-                })
+            .find(|variant| self.record_variant_applies(current_module, receiver, variant))
+    }
+
+    /// Whether the row condition of a record-target candidate holds for `receiver`.
+    #[must_use]
+    pub fn record_variant_applies(
+        &self,
+        current_module: &[String],
+        receiver: &InferType,
+        (scheme, _, _): &ArrayMethodSchemeVariant,
+    ) -> bool {
+        scheme.bounds.first().is_none_or(|bounds| {
+            bounds.iter().all(|bound| match bound {
+                GenericBound::Row(row) => {
+                    self.row_condition_holds(current_module, receiver, row, false)
+                }
+                _ => true,
             })
+        })
     }
 
     #[must_use]
@@ -6564,6 +7503,129 @@ impl TypeDefinitionRegistry {
         })
     }
 
+    fn negative_method_bound_holds(
+        &self,
+        module: &[String],
+        receiver: &InferType,
+        bound: &GenericBound,
+        entailment: GenericMethodEntailment<'_>,
+    ) -> bool {
+        let source = match receiver {
+            InferType::RowView(source) => source.as_ref(),
+            other => other,
+        };
+        if let InferType::Var(var) = source {
+            return entailment.negative_bounds.get(var).is_some_and(|bounds| {
+                bounds.iter().any(|candidate| match (bound, candidate) {
+                    (GenericBound::Aspect(required), GenericBound::Aspect(actual)) => {
+                        required == actual
+                    }
+                    (
+                        GenericBound::AllFields {
+                            aspects, except, ..
+                        },
+                        GenericBound::AllFields {
+                            aspects: actual_aspects,
+                            except: actual_except,
+                            ..
+                        },
+                    ) => aspects == actual_aspects && except == actual_except,
+                    _ => false,
+                })
+            });
+        }
+        bound.aspect_name().is_none_or(|aspect| {
+            !self.infer_type_satisfies_aspect(
+                module,
+                receiver,
+                aspect,
+                entailment.aspect_assumptions,
+            )
+        })
+    }
+
+    /// Check a method's shape condition against fixed fields and the remaining
+    /// symbolic tail. A fixed label occurs only in the prefix of a well-formed extension.
+    fn method_row_condition_holds(
+        &self,
+        module: &[String],
+        receiver: &InferType,
+        required: &RowConstraint,
+        forbidden: bool,
+        entailment: GenericMethodEntailment<'_>,
+    ) -> bool {
+        if required.fields.is_empty() && (required.open || forbidden) {
+            return true;
+        }
+        let source = match receiver {
+            InferType::RowView(source) => source.as_ref(),
+            other => other,
+        };
+        match source {
+            InferType::Var(var) if forbidden => {
+                let bounds = entailment.negative_bounds.get(var).map_or(&[][..], Vec::as_slice);
+                negative_row_bound_failures(bounds, required).is_empty()
+            }
+            InferType::Var(var) => entailment.bounds.get(var).is_some_and(|bounds| {
+                bounds.iter().any(|bound| matches!(bound, GenericBound::Row(row) if row_bound_entails(row, required)))
+            }),
+            InferType::RowExtend { fields, tail } => {
+                let (prefix, rest) = required.fields.iter().cloned().partition(|field| {
+                    fields.iter().any(|(label, _)| &field.label == label)
+                });
+                self.row_condition_holds(
+                    module,
+                    &InferType::Record(fields.clone()),
+                    &RowConstraint { fields: prefix, ..required.clone() },
+                    forbidden,
+                ) && self.method_row_condition_holds(
+                    module,
+                    tail,
+                    &RowConstraint { fields: rest, ..required.clone() },
+                    forbidden,
+                    entailment,
+                )
+            }
+            _ => self.row_condition_holds(module, receiver, required, forbidden),
+        }
+    }
+
+    fn method_row_fields_hold(
+        &self,
+        module: &[String],
+        row: &InferType,
+        aspects: &[String],
+        except: &[String],
+        entailment: GenericMethodEntailment<'_>,
+    ) -> bool {
+        match row {
+            InferType::RowView(source) => {
+                self.method_row_fields_hold(module, source, aspects, except, entailment)
+            }
+            InferType::RowExtend { fields, tail } => {
+                fields
+                    .iter()
+                    .filter(|(label, _)| !except.contains(label))
+                    .all(|(_, ty)| {
+                        aspects.iter().all(|aspect| {
+                            self.infer_type_satisfies_aspect(
+                                module,
+                                ty,
+                                aspect,
+                                entailment.aspect_assumptions,
+                            )
+                        })
+                    })
+                    && self.method_row_fields_hold(module, tail, aspects, except, entailment)
+            }
+            InferType::Var(var) => {
+                let bounds = entailment.bounds.get(var).map_or(&[][..], Vec::as_slice);
+                self.all_fields_bound_entailed(module, aspects, except, bounds, entailment)
+            }
+            _ => self.all_fields_hold(module, row, aspects, except, entailment.aspect_assumptions),
+        }
+    }
+
     /// A record-target impl's field-wise requirement on the whole receiver can
     /// follow from the same requirement on an open tail plus typed facts for
     /// the receiver's explicitly named fields. Those fixed fields are exactly
@@ -6580,6 +7642,7 @@ impl TypeDefinitionRegistry {
             let GenericBound::AllFields {
                 aspects: declared_aspects,
                 except: declared_except,
+                ..
             } = bound
             else {
                 return false;
@@ -6626,6 +7689,21 @@ impl TypeDefinitionRegistry {
     #[must_use]
     pub fn aspect_generics(&self, name: &str) -> Option<&Vec<String>> {
         self.aspect_entry(name).map(|e| &e.generics)
+    }
+
+    /// Which of an aspect's parameters, in order, are row binders.
+    #[must_use]
+    pub(crate) fn aspect_row_parameters_in(
+        &self,
+        current_module: &[String],
+        name: &str,
+    ) -> Option<Vec<(&str, bool)>> {
+        self.aspect_entry_in(current_module, name).map(|e| {
+            e.generics
+                .iter()
+                .map(|g| (g.as_str(), e.row_binders.contains(g)))
+                .collect()
+        })
     }
 
     /// `aspect_generics` scoped to `current_module` (metel-core#989).
@@ -6751,15 +7829,167 @@ impl TypeDefinitionRegistry {
         current_module: &[String],
         target: &str,
         aspect: &str,
+        arguments: Vec<Type>,
         bindings: HashMap<String, Type>,
     ) {
         let Some(target_id) = self.resolve_type_key(current_module, target) else {
             return;
         };
+        let at = self
+            .impl_assoc_types_at
+            .entry((target_id, aspect.to_string()))
+            .or_default();
+        if !at.iter().any(|(known, _)| *known == arguments) {
+            at.push((arguments, bindings.clone()));
+        }
         self.impl_assoc_types
             .entry((target_id, aspect.to_string()))
             .or_default()
             .extend(bindings);
+    }
+
+    /// Register a generic impl's associated types (metel-core#2376).
+    pub fn register_generic_impl_assoc_types(
+        &mut self,
+        current_module: &[String],
+        target: &str,
+        aspect: &str,
+        template: GenericAssocTemplate,
+    ) {
+        let Some(target_id) = self.resolve_type_key(current_module, target) else {
+            return;
+        };
+        self.generic_impl_assoc_types
+            .entry((target_id, aspect.to_string()))
+            .or_default()
+            .push(template);
+    }
+
+    /// The associated type `assoc` of `ty`'s implementation of `aspect`, for a concrete `ty`: a
+    /// concrete impl's binding, or a generic impl's instantiated at `ty`'s arguments, with each
+    /// parameter that only an equality names taken from the projection it equals (`extend<C, F>
+    /// W<F>: Step where F: Step<Out = C> { type Out := C; }` gives `W<Show>` `Show`'s `Out`,
+    /// metel-core#2376).
+    #[must_use]
+    pub fn impl_assoc_type_of(
+        &self,
+        current_module: &[String],
+        ty: &Type,
+        aspect: &str,
+        arguments: Option<&[Type]>,
+        assoc: &str,
+    ) -> Option<Type> {
+        self.impl_assoc_type_at_depth(current_module, ty, aspect, arguments, assoc, 0)
+    }
+
+    fn impl_assoc_type_at_depth(
+        &self,
+        current_module: &[String],
+        ty: &Type,
+        aspect: &str,
+        arguments: Option<&[Type]>,
+        assoc: &str,
+        depth: usize,
+    ) -> Option<Type> {
+        const MAX_DEPTH: usize = 16;
+        let Type::Named(name, target_args, identity) = ty else {
+            return None;
+        };
+        if let Some(found) =
+            self.impl_assoc_type_through(current_module, name, identity, aspect, arguments, assoc)
+        {
+            return Some(found.clone());
+        }
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        let target_id = identity
+            .get()
+            .or_else(|| self.resolve_type_key(current_module, name))?;
+        let templates = self
+            .generic_impl_assoc_types
+            .get(&(target_id, aspect.to_string()))?;
+        let span = Span::new(0, 0, "");
+        let mut answers = templates.iter().filter_map(|template| {
+            let binding = template.bindings.get(assoc)?;
+            if template.target_args.len() != target_args.len() {
+                return None;
+            }
+            let mut subst = Substitution::new();
+            for (pattern, actual) in template.target_args.iter().zip(target_args) {
+                let delta = unify(&subst.apply(pattern), &type_to_infer(actual)).ok()?;
+                subst = subst.compose(&delta);
+            }
+            // An equality can fix the base of another: settle until nothing changes.
+            for _ in 0..=template.equalities.len() {
+                let mut changed = false;
+                for (base, eq_aspect, eq_assoc, expected) in &template.equalities {
+                    let Ok(base_ty) = super::conversions::infer_type_to_type(
+                        &subst.apply(&InferType::Var(*base)),
+                        &span,
+                    ) else {
+                        continue;
+                    };
+                    let Some(actual) = self.impl_assoc_type_at_depth(
+                        current_module,
+                        &base_ty,
+                        eq_aspect,
+                        None,
+                        eq_assoc,
+                        depth + 1,
+                    ) else {
+                        continue;
+                    };
+                    let expected = subst.apply(expected);
+                    if !free_vars(&expected).is_empty() {
+                        let delta = unify(&expected, &type_to_infer(&actual)).ok()?;
+                        subst = subst.compose(&delta);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            super::conversions::infer_type_to_type(&subst.apply(binding), &span).ok()
+        });
+        let first = answers.next()?;
+        answers.all(|other| other == first).then_some(first)
+    }
+
+    /// As [`impl_assoc_type_for`](Self::impl_assoc_type_for), in the impl of `aspect` at `arguments`
+    /// when the projection's bound names them (RFC-0228 section 1.4). Without arguments, a type
+    /// whose impls of the aspect bind `assoc` differently has no one answer: `None`.
+    #[must_use]
+    pub fn impl_assoc_type_through(
+        &self,
+        current_module: &[String],
+        target: &str,
+        identity: &crate::data::types::NominalId,
+        aspect: &str,
+        arguments: Option<&[Type]>,
+        assoc_name: &str,
+    ) -> Option<&Type> {
+        let target_id = identity
+            .get()
+            .or_else(|| self.resolve_type_key(current_module, target))?;
+        if let Some(impls) = self
+            .impl_assoc_types_at
+            .get(&(target_id, aspect.to_string()))
+        {
+            if let Some(arguments) = arguments {
+                return impls
+                    .iter()
+                    .find(|(known, _)| known.as_slice() == arguments)
+                    .and_then(|(_, bindings)| bindings.get(assoc_name));
+            }
+            let mut found = impls
+                .iter()
+                .filter_map(|(_, bindings)| bindings.get(assoc_name));
+            let first = found.next()?;
+            return found.all(|other| other == first).then_some(first);
+        }
+        self.impl_assoc_type_for(current_module, target, identity, aspect, assoc_name)
     }
 
     /// Remember how the impl of `aspect` for the nominal type `target` came to exist (RFC-0211 rule 7). The first
@@ -6983,8 +8213,6 @@ impl TypeDefinitionRegistry {
         // impl lookup just as the field table is. Imported nominal records must
         // remain eligible for record-target impls (including std::core's
         // field-wise Clone blanket impl).
-        self.record_structs
-            .extend(other.record_structs.iter().copied());
         for (k, v) in &other.struct_decl_modules {
             self.struct_decl_modules
                 .entry(*k)
@@ -7091,6 +8319,11 @@ impl TypeDefinitionRegistry {
                 .entry(span.clone())
                 .or_insert(*aspect);
         }
+        for (span, arguments) in &other.record_method_aspect_arguments {
+            self.record_method_aspect_arguments
+                .entry(span.clone())
+                .or_insert_with(|| arguments.clone());
+        }
         for (method, spans) in &other.record_method_definition_spans {
             self.record_method_definition_spans
                 .entry(method.clone())
@@ -7101,6 +8334,23 @@ impl TypeDefinitionRegistry {
             self.generic_method_schemes_by_span
                 .entry(span.clone())
                 .or_insert_with(|| scheme.clone());
+        }
+        for (span, arguments) in &other.generic_method_aspect_arguments {
+            self.generic_method_aspect_arguments
+                .entry(span.clone())
+                .or_insert_with(|| arguments.clone());
+        }
+        // Which of a struct's parameters are rows or records, for a use of an imported struct
+        // (metel-core#2495): without them every parameter of it reads as an ordinary type.
+        for (k, v) in &other.type_param_row_kinds {
+            self.type_param_row_kinds
+                .entry(*k)
+                .or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.type_param_record_kinds {
+            self.type_param_record_kinds
+                .entry(*k)
+                .or_insert_with(|| v.clone());
         }
         for (k, v) in &other.type_param_bounds {
             self.type_param_bounds
@@ -7141,21 +8391,35 @@ impl TypeDefinitionRegistry {
             // same foreign type (e.g. `impl Shower for Point` in one module and
             // `impl Debugger for Point` in another). A type-level or_insert would
             // silently drop whichever one is merged second.
+            // An inherent method from `other` replaces an aspect's entry merged earlier
+            // (metel-core#2479); otherwise the first module's entry stays.
             let entry = self.method_env.entry(*k).or_default();
             for (method_name, ty) in v {
-                entry
-                    .entry(method_name.clone())
-                    .or_insert_with(|| ty.clone());
+                let key = (*k, method_name.clone());
+                if other.inherent_methods.contains(&key) && !self.inherent_methods.contains(&key) {
+                    entry.insert(method_name.clone(), ty.clone());
+                } else {
+                    entry
+                        .entry(method_name.clone())
+                        .or_insert_with(|| ty.clone());
+                }
             }
         }
         for (k, v) in &other.method_receiver_env {
             let entry = self.method_receiver_env.entry(*k).or_default();
             for (method_name, receiver) in v {
-                entry
-                    .entry(method_name.clone())
-                    .or_insert_with(|| receiver.clone());
+                let key = (*k, method_name.clone());
+                if other.inherent_methods.contains(&key) && !self.inherent_methods.contains(&key) {
+                    entry.insert(method_name.clone(), receiver.clone());
+                } else {
+                    entry
+                        .entry(method_name.clone())
+                        .or_insert_with(|| receiver.clone());
+                }
             }
         }
+        self.inherent_methods
+            .extend(other.inherent_methods.iter().cloned());
         for (method_name, ty) in &other.array_method_env {
             self.array_method_env
                 .entry(method_name.clone())
@@ -7201,6 +8465,14 @@ impl TypeDefinitionRegistry {
                 .entry(name.clone())
                 .or_insert_with(|| aspects.clone());
         }
+        for (id, incoming) in &other.erased_impls {
+            let entries = self.erased_impls.entry(*id).or_default();
+            for entry in incoming {
+                if !entries.iter().any(|existing| existing.span == entry.span) {
+                    entries.push(entry.clone());
+                }
+            }
+        }
         for (k, v) in &other.impl_aspect_env {
             self.impl_aspect_env
                 .entry(k.clone())
@@ -7210,8 +8482,6 @@ impl TypeDefinitionRegistry {
             .extend(other.unconditional_ownership_impls.iter().copied());
         self.uncertain_ownership_impls
             .extend(other.uncertain_ownership_impls.iter().copied());
-        self.uncertain_record_ownership_impls
-            .extend(other.uncertain_record_ownership_impls.iter().copied());
         for (key, rules) in &other.ownership_rules {
             self.ownership_rules
                 .entry(*key)
@@ -7270,6 +8540,11 @@ impl TypeDefinitionRegistry {
         }
         for (k, v) in &other.impl_assoc_types {
             self.impl_assoc_types
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
+        }
+        for (k, v) in &other.generic_impl_assoc_types {
+            self.generic_impl_assoc_types
                 .entry(k.clone())
                 .or_insert_with(|| v.clone());
         }
@@ -7455,6 +8730,9 @@ pub struct InferContext {
     /// `TypeVar` → aspect names for the current generic function's bounded type params.
     /// Parallel to `current_type_params`; swapped in/out alongside it.
     current_type_param_bounds: HashMap<TypeVar, Vec<GenericBound>>,
+    /// The type whose implementation is being checked, for an aspect-qualified `Self` path in a
+    /// default body (RFC-0282): what `[Self, "..as A", f]` resolves against.
+    current_self_type: Option<String>,
     /// Concrete or enclosing-generic arguments of the body's declared aspect bounds.
     current_aspect_type_arguments: AspectTypeArguments,
     /// Negative bounds for the current generic body, kept separate so a
@@ -7480,6 +8758,10 @@ pub struct InferContext {
     /// same projection requested twice gets the same placeholder. Reset (swapped, like
     /// `current_type_param_bounds`) on entry/exit of each function/method body.
     current_assoc_projections: AssocProjectionMemo,
+    /// The projections a generic declaration's bounds fix (`T: Aspect<Item = X>`), keyed by the
+    /// declared variable: the only projections of a declared parameter a body may take to be a
+    /// particular type (metel-core#2375). Variables are unique, so the set is never scoped.
+    declared_assoc_equalities: HashSet<(TypeVar, String, String)>,
     /// Flat log of everything minted above, in insertion order.
     recorded_assoc_projections: AssocProjectionLog,
     /// Memo for symbolic placeholders minted for an untyped row-bound field access
@@ -7522,6 +8804,28 @@ pub struct InferContext {
     /// keyed by the closure's span (metel-core#1676). Construction joins them with the writes it
     /// finds syntactically, so legality-25's `var` check sees every form.
     closure_capture_writes: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// The closure literals whose body consumes a non-`Copy` capture, so they are `once` without writing it
+    /// (closures legality-8, metel-core#2389).
+    closure_inferred_once: std::collections::HashSet<Span>,
+    /// The held callable that a direct call `f(..)` is being checked as `f.call_mut(..)` for.
+    implicit_callable_receiver: Option<String>,
+    /// Why a closure literal was given `once` or `var` without either being written: the capture, and
+    /// whether it is `once`.
+    closure_capability_reasons: HashMap<Span, (String, bool)>,
+    /// The `let` bindings initialized with a closure literal: the declaration's span, the name, the literal.
+    let_literals: Vec<(Span, String, Span)>,
+    /// The names passed as arguments of each call, by the call's span.
+    call_ident_arguments: Vec<(Span, Span)>,
+    /// Captures a closure consumes by calling a `once` function held in them. Syntax alone cannot
+    /// tell such a call from a call of a reusable function.
+    closure_capture_call_consumes: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// The captures each closure holds a `var` function in and calls (closures legality-30).
+    closure_capture_call_mutates: HashMap<Span, std::collections::BTreeSet<String>>,
+    /// The closure literals that are `var` from their body (closures legality-25, metel-core#2389).
+    closure_inferred_var: std::collections::HashSet<Span>,
+    /// What a closure takes from its captures as the receiver of a by-value method, with the type
+    /// taken. Which methods take their receiver is known only once the call is resolved.
+    closure_capture_receivers: HashMap<Span, Vec<(String, InferType)>>,
     /// The first write to a capture that legality-25 rejects in each closure, keyed by the closure's
     /// span (metel-core#1684). A closure in a position with an expected function type may take
     /// `var` from it, so only the binding that infers the closure with no expected type reports it.
@@ -7547,6 +8851,8 @@ pub struct InferContext {
     definition_call_origins: HashMap<Span, InferType>,
     definition_paths: HashMap<Span, DefinitionPathFact>,
     definition_array_lengths: HashSet<Span>,
+    /// Calls `e(args)` checked as the method call of a callable aspect, by span (metel-core#2136).
+    definition_callable_calls: HashMap<Span, &'static str>,
     definition_nominal_fields: HashMap<Span, crate::identity::FieldId>,
     definition_method_facts: HashMap<Span, DefinitionMethodFact>,
     definition_capture_types: HashMap<Span, InferType>,
@@ -7564,6 +8870,8 @@ pub struct InferContext {
     /// Reference spans of this module that resolve to a function, with its declared parameter names
     /// (RFC-0223): how a keyword-argument call finds the names to bind against.
     callee_params: std::rc::Rc<HashMap<Span, std::rc::Rc<[String]>>>,
+    /// As `callee_params`, which of those parameters declare a default (RFC-0248).
+    callee_defaults: std::rc::Rc<HashMap<Span, std::rc::Rc<[bool]>>>,
     /// Every declared method's parameter names by method name, graph-wide (RFC-0223).
     method_params: std::rc::Rc<HashMap<String, Vec<crate::identity::MethodParams>>>,
     definition_snapshots: HashMap<Span, Box<super::handoff::ResolvedInferenceFacts>>,
@@ -7576,6 +8884,9 @@ pub struct InferContext {
     /// record. Registered at instantiation, retried at the end of every `solve()`.
     pending_row_remainders: Vec<PendingRowRemainder>,
     pending_row_view_consumes: Vec<(TypeVar, Option<Span>)>,
+    /// Row binders and anonymous open-row parameters use ordinary type variables
+    /// during inference. Keep their row identity through the final body solve.
+    anonymous_row_vars: HashSet<TypeVar>,
     /// Declared parameters whose constraint-induced substitutions need a
     /// definition-site diagnostic span (RFC-0173 D1).  This is independent of
     /// `current_type_params`: the latter is scope-swapped before the final
@@ -7586,9 +8897,6 @@ pub struct InferContext {
     /// link, so `T -> U` followed by `U -> i64` correctly reports the latter.
     rigidity_origins: HashMap<TypeVar, Span>,
     solve_stats: SolveStats,
-    /// Free-function overload sets for the current module (METEL-180). Names with
-    /// a single definition never appear here. Built by `typechecker::overload`.
-    overloads: OverloadTable,
     /// RFC-0111 bare-variant deferrals: (span, variant name, the fresh var standing in
     /// for it). Pass 1 cannot resolve these — only pass 2 knows the expected type — so
     /// each is checked after the final solve. A deferral that never resolved means the
@@ -7609,27 +8917,6 @@ pub struct SolveStats {
     pub constraints_processed: u64,
     pub solve_ns: u64,
 }
-
-/// One concrete signature within a free-function overload set (METEL-180).
-/// Pure data over [`Type`]; the build/selection logic lives in
-/// `typechecker::overload`.
-#[derive(Debug, Clone)]
-pub struct OverloadEntry {
-    pub params: Vec<Type>,
-    /// The declared value-parameter names, in order: how a call that names some of its arguments
-    /// finds the candidates it can bind to (RFC-0223 legality-5).
-    pub param_names: std::sync::Arc<[String]>,
-    pub ret: Type,
-    /// Stable identity for this definition. Typed call sites carry the selected
-    /// candidate's id (`TypedExpr::Call::callee_id`) and the evaluator
-    /// dispatches through its symbol registry — no name mangling.
-    pub symbol_id: crate::identity::symbols::SymbolId,
-}
-
-/// Maps a function name to its overload candidates. Only names with more than
-/// one free `fun` declaration appear; single-definition functions follow the
-/// ordinary name-keyed pipeline unchanged.
-pub type OverloadTable = std::collections::HashMap<String, Vec<OverloadEntry>>;
 
 impl InferContext {
     /// Create a new inference context with a pre-built registry, a generator
@@ -7660,12 +8947,14 @@ impl InferContext {
             registry,
             current_type_params: HashMap::new(),
             current_type_param_bounds: HashMap::new(),
+            current_self_type: None,
             current_aspect_type_arguments: HashMap::new(),
             current_negative_type_param_bounds: HashMap::new(),
             current_row_exclusions: HashMap::new(),
             current_row_decompositions: HashMap::new(),
             current_projection_tail_constraints: HashMap::new(),
             current_assoc_projections: HashMap::new(),
+            declared_assoc_equalities: HashSet::new(),
             recorded_assoc_projections: Vec::new(),
             current_row_field_vars: HashMap::new(),
             current_module_path,
@@ -7677,6 +8966,15 @@ impl InferContext {
             closure_return_types: HashMap::new(),
             closure_param_types: HashMap::new(),
             closure_capture_writes: HashMap::new(),
+            closure_inferred_once: std::collections::HashSet::new(),
+            implicit_callable_receiver: None,
+            closure_capability_reasons: HashMap::new(),
+            let_literals: Vec::new(),
+            call_ident_arguments: Vec::new(),
+            closure_capture_call_consumes: HashMap::new(),
+            closure_capture_call_mutates: HashMap::new(),
+            closure_inferred_var: std::collections::HashSet::new(),
+            closure_capture_receivers: HashMap::new(),
             closure_write_violations: HashMap::new(),
             closure_once_obligations: HashMap::new(),
             closure_expected_types: HashMap::new(),
@@ -7687,6 +8985,7 @@ impl InferContext {
             definition_call_origins: HashMap::new(),
             definition_paths: HashMap::new(),
             definition_array_lengths: HashSet::new(),
+            definition_callable_calls: HashMap::new(),
             definition_nominal_fields: HashMap::new(),
             definition_method_facts: HashMap::new(),
             definition_capture_types: HashMap::new(),
@@ -7700,6 +8999,7 @@ impl InferContext {
             definition_snapshot_sites: HashSet::new(),
             local_members: std::rc::Rc::default(),
             callee_params: std::rc::Rc::default(),
+            callee_defaults: std::rc::Rc::default(),
             method_params: std::rc::Rc::default(),
             definition_snapshots: HashMap::new(),
             definition_break_targets: HashSet::new(),
@@ -7709,10 +9009,10 @@ impl InferContext {
             solved_constraint_count: 0,
             pending_row_remainders: Vec::new(),
             pending_row_view_consumes: Vec::new(),
+            anonymous_row_vars: HashSet::new(),
             rigidity_tracked_vars: Vec::new(),
             rigidity_origins: HashMap::new(),
             solve_stats: SolveStats::default(),
-            overloads: OverloadTable::new(),
             variant_deferrals: Vec::new(),
             flow: crate::ownership::flow_state::FlowState::default(),
         };
@@ -7753,7 +9053,7 @@ impl InferContext {
     /// The error for a name that failed to resolve as a value although this module imported it in
     /// the value namespace: the source module has a function (or `let`) of that name that it does
     /// not export, so the name is private there, not absent (metel-core#1575). `None` when the
-    /// module imported no such value, or the name is an overload set, which dispatches elsewhere.
+    /// module imported no such value.
     ///
     /// The import itself is not rejected, because the same `import` may legitimately bring in a
     /// public type of that name (`struct Foo` beside a private `fun Foo`); the error waits for a
@@ -7764,9 +9064,6 @@ impl InferContext {
         name: &str,
         span: &Span,
     ) -> Option<crate::data::error::MetelError> {
-        if self.is_overloaded(name) {
-            return None;
-        }
         let binding = self
             .registry
             .scopes
@@ -7807,7 +9104,6 @@ impl InferContext {
             fields,
             self.current_module_path.clone(),
             sd.visibility.clone(),
-            sd.kind == StructKind::Record,
             sd.span.clone(),
         );
         self.registry
@@ -7880,14 +9176,22 @@ impl InferContext {
         );
     }
 
-    pub fn register_method(&mut self, type_name: &str, method_name: String, fun_ty: InferType) {
+    /// `inherent`: see [`TypeDefinitionRegistry::register_method`].
+    pub fn register_method(
+        &mut self,
+        type_name: &str,
+        method_name: String,
+        fun_ty: InferType,
+        inherent: bool,
+    ) {
         let Some(owner) = self
             .registry
             .resolve_type_id(&self.current_module_path, type_name)
         else {
             return;
         };
-        self.registry.register_method(owner, method_name, fun_ty);
+        self.registry
+            .register_method(owner, method_name, fun_ty, inherent);
     }
 
     /// The receiver form of a method written in a block body for a type declared there (metel-core#1979):
@@ -7900,6 +9204,7 @@ impl InferContext {
         method_name: &str,
         method_span: &crate::data::ast::Span,
         receiver: crate::data::ast::ReceiverKind,
+        inherent: bool,
     ) {
         self.registry
             .register_definition_receiver(method_span.clone(), receiver.clone());
@@ -7907,8 +9212,12 @@ impl InferContext {
             .registry
             .resolve_type_id(&self.current_module_path, type_name)
         {
-            self.registry
-                .register_method_receiver(owner, method_name.to_string(), receiver);
+            self.registry.register_method_receiver(
+                owner,
+                method_name.to_string(),
+                receiver,
+                inherent,
+            );
         }
     }
 
@@ -8056,6 +9365,14 @@ impl InferContext {
     #[must_use]
     pub fn into_registry(self) -> TypeDefinitionRegistry {
         self.registry
+    }
+
+    pub(crate) fn is_anonymous_row_var(&self, var: TypeVar) -> bool {
+        is_anonymous_row_var(&self.anonymous_row_vars, &self.cached_subst, var)
+    }
+
+    pub(crate) fn track_anonymous_rows(&mut self, vars: impl IntoIterator<Item = TypeVar>) {
+        self.anonymous_row_vars.extend(vars);
     }
 
     pub fn fresh_type_var_raw(&mut self) -> TypeVar {
@@ -8210,12 +9527,22 @@ impl InferContext {
         &self.current_type_params
     }
 
+    /// Set the type whose implementation is being checked; returns the previous one, to restore.
+    pub fn swap_self_type(&mut self, target: Option<String>) -> Option<String> {
+        std::mem::replace(&mut self.current_self_type, target)
+    }
+
+    #[must_use]
+    pub fn current_self_type(&self) -> Option<&str> {
+        self.current_self_type.as_deref()
+    }
+
     pub fn enter_aspect_type_arguments(
         &mut self,
         arguments: AspectTypeArguments,
     ) -> AspectTypeArguments {
         let saved = self.current_aspect_type_arguments.clone();
-        self.current_aspect_type_arguments.extend(arguments);
+        merge_aspect_arguments(&mut self.current_aspect_type_arguments, arguments);
         saved
     }
 
@@ -8238,19 +9565,26 @@ impl InferContext {
         &self.definition_aspect_arguments
     }
 
+    /// The distinct argument lists the bounds of `aspect` on a parameter name.
     #[must_use]
-    pub fn aspect_type_arguments_for(&self, tv: TypeVar, aspect: &str) -> Vec<InferType> {
+    pub fn aspect_type_arguments_for(&self, tv: TypeVar, aspect: &str) -> Vec<Vec<InferType>> {
         let resolved = self.cached_subst.apply(&InferType::Var(tv));
-        self.current_aspect_type_arguments
-            .iter()
-            .find(|((candidate, name), _)| {
-                name == aspect && self.cached_subst.apply(&InferType::Var(*candidate)) == resolved
-            })
-            .map_or_else(Vec::new, |(_, args)| {
-                args.iter()
+        let mut found: Vec<Vec<InferType>> = Vec::new();
+        for ((candidate, name), lists) in &self.current_aspect_type_arguments {
+            if name != aspect || self.cached_subst.apply(&InferType::Var(*candidate)) != resolved {
+                continue;
+            }
+            for list in lists.iter().filter(|list| !list.is_empty()) {
+                let list: Vec<_> = list
+                    .iter()
                     .map(|arg| self.cached_subst.apply(arg))
-                    .collect()
-            })
+                    .collect();
+                if !found.contains(&list) {
+                    found.push(list);
+                }
+            }
+        }
+        found
     }
 
     /// Returns the aspect names required by a type-param `TypeVar` in the current
@@ -8369,6 +9703,7 @@ impl InferContext {
                             })
                             .collect(),
                         open: false,
+                        anonymous: false,
                     }));
             }
         }
@@ -8456,8 +9791,50 @@ impl InferContext {
         for bound in declared_bounds {
             self.register_type_var_bound(placeholder, bound);
         }
+        // A projection of a declared parameter is opaque like the parameter (RFC-0173 D1): track
+        // which constraint fixes it, for the definition-site diagnostic (metel-core#2375).
+        if self.declared_type_param_name(base_tv).is_some() {
+            self.track_rigidity_parameters([placeholder]);
+        }
 
         placeholder
+    }
+
+    /// Record that a declaration's bounds fix the projection `base::assoc` of `aspect`.
+    pub fn declare_assoc_equality(&mut self, base: TypeVar, aspect: &str, assoc: &str) {
+        self.declared_assoc_equalities
+            .insert((base, aspect.to_string(), assoc.to_string()));
+    }
+
+    /// The declared variable whose bounds fix the projection `base::assoc` of `aspect`, where `base`
+    /// is that variable as solved so far.
+    #[must_use]
+    pub fn declared_assoc_equality_base(
+        &self,
+        base: TypeVar,
+        aspect: &str,
+        assoc: &str,
+    ) -> Option<TypeVar> {
+        let resolved = self.cached_subst.apply(&InferType::Var(base));
+        self.declared_assoc_equalities
+            .iter()
+            .find(|(declared, declared_aspect, declared_assoc)| {
+                declared_aspect == aspect
+                    && declared_assoc == assoc
+                    && self.cached_subst.apply(&InferType::Var(*declared)) == resolved
+            })
+            .map(|(declared, _, _)| *declared)
+    }
+
+    /// The projections minted in the current body: `(base, aspect, assoc, placeholder)`.
+    pub fn current_assoc_projection_entries(
+        &self,
+    ) -> impl Iterator<Item = (TypeVar, &str, &str, TypeVar)> {
+        self.current_assoc_projections
+            .iter()
+            .map(|((base, aspect, assoc), &placeholder)| {
+                (*base, aspect.as_str(), assoc.as_str(), placeholder)
+            })
     }
 
     /// Drain the accumulated projection log. Call after `solve()` to build the scheme's
@@ -8971,6 +10348,20 @@ impl InferContext {
             .insert(name, (ty, is_mutable));
     }
 
+    /// Rebind an owned capture to its original type. The closure enters with the
+    /// enclosing binding's move state, so reads see the current row and restoration
+    /// still has the original row to resolve field types against.
+    pub(crate) fn bind_owned_capture(&mut self, name: &str, entry: InferType) {
+        if let Some(original) = self.lookup_mono_raw(name) {
+            self.mono_env
+                .last_mut()
+                .unwrap()
+                .insert(name.to_string(), (original, true));
+        } else {
+            self.bind_mono(name, entry, true);
+        }
+    }
+
     /// The type a name was most recently bound to in the innermost monomorphic scope that holds it.
     pub(crate) fn lookup_local_type(&self, name: &str) -> Option<InferType> {
         self.mono_env
@@ -8978,6 +10369,16 @@ impl InferContext {
             .rev()
             .find_map(|scope| scope.get(name))
             .map(|(ty, _)| ty.clone())
+    }
+
+    /// Whether `name` is bound in a scope of a function body, not at module level: the root scope holds
+    /// the module's own functions and values, which are resolved by name and are never captured
+    /// (closures legality-7).
+    pub(crate) fn is_bound_in_function_scope(&self, name: &str) -> bool {
+        self.mono_env
+            .iter()
+            .skip(1)
+            .any(|scope| scope.contains_key(name))
     }
 
     /// RFC-0137 slice 2 (metel-core#858): the flow-sensitive moved-field tracker
@@ -9031,23 +10432,6 @@ impl InferContext {
                 })
     }
 
-    /// Install the module's free-function overload table (METEL-180).
-    pub fn set_overloads(&mut self, overloads: OverloadTable) {
-        self.overloads = overloads;
-    }
-
-    /// Whether `name` has more than one free-function definition in this module.
-    #[must_use]
-    pub fn is_overloaded(&self, name: &str) -> bool {
-        self.overloads.contains_key(name)
-    }
-
-    /// The overload candidates for `name`, or `None` if it is not overloaded.
-    #[must_use]
-    pub fn overload_candidates(&self, name: &str) -> Option<&[OverloadEntry]> {
-        self.overloads.get(name).map(std::vec::Vec::as_slice)
-    }
-
     /// Bind a name to a polymorphic type scheme in the current scope.
     ///
     /// # Panics
@@ -9070,15 +10454,6 @@ impl InferContext {
             .unwrap()
             .entry(name.into())
             .or_insert(scheme);
-    }
-
-    /// Whether any scope binds `name` (poly or mono), without instantiating.
-    /// Used by overload resolution to decide if a failed exact-match can fall
-    /// back to a non-overload binding (e.g. the `std::core` generic `print`).
-    #[must_use]
-    pub fn has_binding(&self, name: &str) -> bool {
-        self.poly_env.iter().any(|sc| sc.contains_key(name))
-            || self.mono_env.iter().any(|sc| sc.contains_key(name))
     }
 
     /// Record that `name`, bound in the current scope, is a hoisted local `fun`: an item, not a
@@ -9340,6 +10715,14 @@ impl InferContext {
         None
     }
 
+    /// Whether `name` is bound as a value at this point — a local, a parameter or a function —
+    /// without instantiating it as [`lookup`](Self::lookup) would.
+    #[must_use]
+    pub fn binds_value(&self, name: &str) -> bool {
+        self.poly_env.iter().any(|scope| scope.contains_key(name))
+            || self.mono_env.iter().any(|scope| scope.contains_key(name))
+    }
+
     /// Look up a polymorphic scheme by name without instantiation.
     /// Used for checking opaque return metadata without instantiating.
     #[must_use]
@@ -9536,6 +10919,7 @@ impl InferContext {
                 &self.registry,
                 &self.current_module_path,
                 &self.declared_var_names,
+                &self.anonymous_row_vars,
             )?;
             for (var, previous) in before {
                 let touches_current_class = constraint_vars
@@ -9566,13 +10950,13 @@ impl InferContext {
             } else if self.registry.infer_type_satisfies_aspect(
                 &self.current_module_path,
                 &ty,
-                "Drop",
+                "Deinit",
                 &AspectAssumptions::new(),
             ) {
                 let span = span.unwrap_or_else(|| Span::new(0, 0, "<row conversion>"));
                 return Err(MetelError::type_error(
                     crate::data::error::TypeErrorCode::T0036,
-                    "cannot convert a record implementing `Drop` to an anonymous row",
+                    "cannot convert a record implementing `Deinit` to an anonymous row",
                     &span,
                 ));
             }
@@ -9687,21 +11071,112 @@ impl InferContext {
         span: &Span,
     ) -> Result<InferType, MetelError> {
         let ty = self.lookup_for_write(name, span)?;
-        let found_at = self
+        self.record_capture_write(name);
+        Ok(ty)
+    }
+
+    /// The closure literals being inferred for which `name`, as it resolves here, is a capture.
+    fn closures_capturing(&self, name: &str) -> Vec<Span> {
+        let Some(found_at) = self
             .mono_env
             .iter()
-            .rposition(|scope| scope.contains_key(name));
-        if let Some(found_at) = found_at {
-            for (closure, scope, listed) in &self.closure_write_frames {
-                if found_at < *scope || (found_at == *scope && listed.contains(name)) {
-                    self.closure_capture_writes
-                        .entry(closure.clone())
-                        .or_default()
-                        .insert(name.to_string());
-                }
-            }
+            .rposition(|scope| scope.contains_key(name))
+        else {
+            return Vec::new();
+        };
+        self.closure_write_frames
+            .iter()
+            .filter(|(_, scope, listed)| {
+                found_at < *scope || (found_at == *scope && listed.contains(name))
+            })
+            .map(|(closure, ..)| closure.clone())
+            .collect()
+    }
+
+    /// Record that `name` is written, for every enclosing closure that captures it.
+    pub(super) fn record_capture_write(&mut self, name: &str) {
+        if self.implicit_callable_receiver.as_deref() == Some(name) {
+            self.record_capture_call_mutate(name);
+            return;
         }
-        Ok(ty)
+        for closure in self.closures_capturing(name) {
+            self.closure_capture_writes
+                .entry(closure)
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
+
+    /// Record that a call consumes `name`, for every enclosing closure that captures it.
+    pub(super) fn record_capture_call_consume(&mut self, name: &str) {
+        for closure in self.closures_capturing(name) {
+            self.closure_capture_call_consumes
+                .entry(closure)
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
+
+    /// Record that a call mutates the `var` function `name`, for every enclosing closure that captures it.
+    pub(super) fn record_capture_call_mutate(&mut self, name: &str) {
+        for closure in self.closures_capturing(name) {
+            self.closure_capture_call_mutates
+                .entry(closure)
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
+
+    pub(super) fn closure_capture_call_mutates(&self, closure: &Span) -> Vec<String> {
+        self.closure_capture_call_mutates
+            .get(closure)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// A call of a `var` function held through a shared reference is a write through it.
+    pub(super) fn note_capture_write_for(&mut self, closure: &Span, name: &str) {
+        self.closure_capture_writes
+            .entry(closure.clone())
+            .or_default()
+            .insert(name.to_string());
+    }
+
+    pub(super) fn record_closure_inferred_var(&mut self, span: Span) {
+        self.closure_inferred_var.insert(span);
+    }
+
+    pub(super) fn closure_inferred_var(&self) -> &std::collections::HashSet<Span> {
+        &self.closure_inferred_var
+    }
+
+    /// Record that a by-value method takes `ty` out of `name`, for every enclosing closure that
+    /// captures it.
+    pub(super) fn record_capture_receiver(&mut self, name: &str, ty: &InferType) {
+        for closure in self.closures_capturing(name) {
+            self.closure_capture_receivers
+                .entry(closure)
+                .or_default()
+                .push((name.to_string(), ty.clone()));
+        }
+    }
+
+    pub(super) fn closure_capture_receivers(&self, closure: &Span) -> &[(String, InferType)] {
+        self.closure_capture_receivers
+            .get(closure)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn closure_capture_call_consumes(
+        &self,
+        closure: &Span,
+    ) -> impl Iterator<Item = &String> {
+        self.closure_capture_call_consumes
+            .get(closure)
+            .into_iter()
+            .flatten()
     }
 
     pub(crate) fn record_definition_expression_type(&mut self, span: Span, ty: InferType) {
@@ -9746,6 +11221,34 @@ impl InferContext {
 
     pub(crate) fn definition_array_lengths(&self) -> &HashSet<Span> {
         &self.definition_array_lengths
+    }
+
+    /// Record that the call at `span` calls `method` of a callable aspect (metel-core#2136).
+    pub(crate) fn record_definition_callable_call(&mut self, span: Span, method: &'static str) {
+        self.definition_callable_calls.insert(span, method);
+    }
+
+    pub(crate) fn definition_callable_calls(&self) -> &HashMap<Span, &'static str> {
+        &self.definition_callable_calls
+    }
+
+    /// What literal, if any, the still-unsolved `var` stands for under `solved`: `Some(true)` for an
+    /// integer literal, `Some(false)` for a float literal, `None` for any other variable.
+    #[must_use]
+    pub(crate) fn unsolved_literal_kind(
+        &self,
+        solved: &Substitution,
+        var: TypeVar,
+    ) -> Option<bool> {
+        let reaches =
+            |literal: &TypeVar| solved.apply(&InferType::Var(*literal)) == InferType::Var(var);
+        if self.integer_literal_vars.iter().any(reaches) {
+            Some(true)
+        } else if self.float_literal_vars.iter().any(reaches) {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn record_definition_static_path(&mut self, span: &Span, owner: &str, member: &str) {
@@ -9953,6 +11456,18 @@ impl InferContext {
         self.callee_params.get(span).cloned()
     }
 
+    pub(super) fn set_callee_defaults(
+        &mut self,
+        callee_defaults: HashMap<Span, std::rc::Rc<[bool]>>,
+    ) {
+        self.callee_defaults = std::rc::Rc::new(callee_defaults);
+    }
+
+    /// Which parameters of the function the reference at `span` resolves to declare a default.
+    pub(super) fn callee_defaults_at(&self, span: &Span) -> Option<std::rc::Rc<[bool]>> {
+        self.callee_defaults.get(span).cloned()
+    }
+
     pub(super) fn retain_definition_snapshot(&mut self, span: &Span) -> Result<(), MetelError> {
         if !self.definition_snapshot_sites.contains(span) {
             return Ok(());
@@ -9995,6 +11510,80 @@ impl InferContext {
     #[must_use]
     pub fn closure_param_types(&self) -> &HashMap<Span, InferType> {
         &self.closure_param_types
+    }
+
+    /// Set the held callable whose `call_mut` receiver write counts as `var` evidence, returning the previous
+    /// one.
+    pub(super) fn set_implicit_callable_receiver(
+        &mut self,
+        name: Option<String>,
+    ) -> Option<String> {
+        std::mem::replace(&mut self.implicit_callable_receiver, name)
+    }
+
+    pub(super) fn record_closure_capability_reason(
+        &mut self,
+        span: Span,
+        name: String,
+        once: bool,
+    ) {
+        self.closure_capability_reasons.insert(span, (name, once));
+    }
+
+    pub(super) fn record_call_ident_argument(&mut self, call: Span, ident: Span) {
+        self.call_ident_arguments.push((call, ident));
+    }
+
+    /// The names passed as arguments of the call at `call`.
+    pub(super) fn call_ident_arguments_of<'a>(
+        &'a self,
+        call: &'a Span,
+    ) -> impl Iterator<Item = &'a Span> {
+        self.call_ident_arguments
+            .iter()
+            .filter(move |(at, _)| at == call)
+            .map(|(_, ident)| ident)
+    }
+
+    pub(super) fn record_let_literal(&mut self, declaration: Span, name: String, literal: Span) {
+        self.let_literals.push((declaration, name, literal));
+    }
+
+    /// The binding declared at `declaration` when it holds a literal whose capability was inferred: its
+    /// name, the capture that decided it, and whether that is `once`.
+    pub(super) fn inferred_capability_of_let(
+        &self,
+        declaration: &Span,
+    ) -> Option<(&str, &str, bool)> {
+        let (_, name, literal) = self
+            .let_literals
+            .iter()
+            .find(|(span, ..)| span == declaration)?;
+        let (capture, once) = self.closure_capability_reasons.get(literal)?;
+        Some((name.as_str(), capture.as_str(), *once))
+    }
+
+    /// The capture that decided the capability of the closure literal at `literal`, and whether it is `once`.
+    pub(super) fn capability_reason_of_literal(&self, literal: &Span) -> Option<(&str, bool)> {
+        self.closure_capability_reasons
+            .get(literal)
+            .map(|(capture, once)| (capture.as_str(), *once))
+    }
+
+    pub(super) fn let_literal_declarations(&self) -> impl Iterator<Item = &Span> {
+        self.let_literals.iter().map(|(span, ..)| span)
+    }
+
+    pub(super) fn record_closure_inferred_once(&mut self, span: Span) {
+        self.closure_inferred_once.insert(span);
+    }
+
+    pub(super) fn closure_capability_reasons(&self) -> &HashMap<Span, (String, bool)> {
+        &self.closure_capability_reasons
+    }
+
+    pub(super) fn closure_inferred_once(&self) -> &std::collections::HashSet<Span> {
+        &self.closure_inferred_once
     }
 
     #[must_use]
@@ -10090,11 +11679,6 @@ pub struct TypeCtx {
     /// belong to, which is how a reconstructed body's references (resolved to a binding by the
     /// identity pass) find them.
     pub scheme_ids: HashMap<crate::identity::BindingId, TypeScheme>,
-    /// The overload table of the module where the closure was defined (its own
-    /// overloaded functions and its imports, including the prelude's `assert`). A
-    /// reconstructed generic body resolves overloaded callees through it, so a name is
-    /// looked up from the definition site and never from the caller's scope.
-    pub overloads: Rc<OverloadTable>,
     /// Accumulated type-definition registry (structs, enums, aspects, methods) visible
     /// from the module where the closure was defined.
     pub registry: TypeDefinitionRegistry,
@@ -10179,6 +11763,7 @@ mod symbolic_narrowing_tests {
             Type::Reference(Box::new(Type::Array(Box::new(witness)))),
             Type::Residual {
                 brand: "Witness".into(),
+                args: vec![],
                 fields: vec![],
             },
         ];
@@ -10261,7 +11846,6 @@ mod registry_identity_tests {
             vec![field("retries")],
             vec!["alpha".to_string()],
             Visibility::Public,
-            false,
         );
         reg.register_struct_fields(
             beta,
@@ -10269,7 +11853,6 @@ mod registry_identity_tests {
             vec![field("timeout")],
             vec!["beta".to_string()],
             Visibility::Public,
-            false,
         );
 
         let alpha_fields = reg.struct_fields_by_id(alpha).expect("alpha Config");
@@ -10293,7 +11876,6 @@ mod registry_identity_tests {
         name: &str,
         decl_at: usize,
         fields: &[&str],
-        is_record: bool,
     ) {
         let fields = fields
             .iter()
@@ -10308,7 +11890,6 @@ mod registry_identity_tests {
             fields,
             vec!["m".to_string()],
             Visibility::Public,
-            is_record,
             at(decl_at),
         );
     }
@@ -10318,8 +11899,8 @@ mod registry_identity_tests {
     #[test]
     fn an_archived_local_type_is_found_by_where_it_was_declared() {
         let mut reg = TypeDefinitionRegistry::new();
-        register_local(&mut reg, "P", 10, &["x"], true);
-        register_local(&mut reg, "P", 20, &["x"], true);
+        register_local(&mut reg, "P", 10, &["x"]);
+        register_local(&mut reg, "P", 20, &["x"]);
         let (first, second) = match reg.archived_local_type_ids("P") {
             [first, second] => (*first, *second),
             other => panic!("expected two archived types, got {other:?}"),
@@ -10349,8 +11930,8 @@ mod registry_identity_tests {
         // The case #1553's field-span lookup could not decide: nothing to compare but the type itself,
         // and a record with no fields is `Copy` while a struct with none is not.
         let mut reg = TypeDefinitionRegistry::new();
-        register_local(&mut reg, "E", 10, &[], true);
-        register_local(&mut reg, "E", 20, &[], false);
+        register_local(&mut reg, "E", 10, &[]);
+        register_local(&mut reg, "E", 20, &[]);
         let (record, strukt) = match reg.archived_local_type_ids("E") {
             [first, second] => (*first, *second),
             other => panic!("expected two archived types, got {other:?}"),
@@ -10371,8 +11952,8 @@ mod registry_identity_tests {
         // The same declaration registered again (a second pass over a body) matches both entries, so
         // neither is chosen and construction falls back to name and field names.
         let mut reg = TypeDefinitionRegistry::new();
-        register_local(&mut reg, "P", 10, &["x"], true);
-        register_local(&mut reg, "P", 10, &["x"], true);
+        register_local(&mut reg, "P", 10, &["x"]);
+        register_local(&mut reg, "P", 10, &["x"]);
         assert_eq!(reg.archived_local_type_id_declared_at("P", &at(10)), None);
     }
 
@@ -10381,10 +11962,10 @@ mod registry_identity_tests {
     fn closing_a_scope_restores_the_type_it_shadowed() {
         let mut reg = TypeDefinitionRegistry::new();
         reg.push_struct_scope();
-        register_local(&mut reg, "P", 10, &["x"], false);
+        register_local(&mut reg, "P", 10, &["x"]);
         let outer = reg.type_id_for_decl_name("P").unwrap();
         reg.push_struct_scope();
-        register_local(&mut reg, "P", 20, &["y"], false);
+        register_local(&mut reg, "P", 20, &["y"]);
         let inner = reg.type_id_for_decl_name("P").unwrap();
         assert_ne!(inner, outer);
         reg.pop_struct_scope();
@@ -10397,11 +11978,11 @@ mod registry_identity_tests {
     fn a_name_declared_twice_in_one_scope_unwinds_to_the_enclosing_scope() {
         let mut reg = TypeDefinitionRegistry::new();
         reg.push_struct_scope();
-        register_local(&mut reg, "P", 10, &["x"], false);
+        register_local(&mut reg, "P", 10, &["x"]);
         let outer = reg.type_id_for_decl_name("P").unwrap();
         reg.push_struct_scope();
-        register_local(&mut reg, "P", 20, &["y"], false);
-        register_local(&mut reg, "P", 30, &["z"], false);
+        register_local(&mut reg, "P", 20, &["y"]);
+        register_local(&mut reg, "P", 30, &["z"]);
         reg.pop_struct_scope();
         assert_eq!(reg.type_id_for_decl_name("P"), Some(outer));
     }
@@ -10428,7 +12009,6 @@ mod registry_identity_tests {
             vec![field("pad"), field("fd")],
             vec!["a".to_string()],
             Visibility::Public,
-            true,
             Span::new(0, 1, "decl.mtl"),
         );
 
@@ -10439,7 +12019,6 @@ mod registry_identity_tests {
             vec![field("name"), field("fd")],
             vec!["b".to_string()],
             Visibility::Public,
-            true,
             Span::new(0, 1, "decl.mtl"),
         );
 
@@ -10450,7 +12029,6 @@ mod registry_identity_tests {
             vec![field("label"), field("fd")],
             vec!["c".to_string()],
             Visibility::Public,
-            true,
             Span::new(0, 1, "decl.mtl"),
         );
 
@@ -10482,7 +12060,6 @@ mod registry_identity_tests {
             vec![field("retries")],
             vec!["alpha".to_string()],
             Visibility::Public,
-            false,
         );
 
         let mut reg = TypeDefinitionRegistry::new();
@@ -10492,7 +12069,6 @@ mod registry_identity_tests {
             vec![field("timeout")],
             vec!["beta".to_string()],
             Visibility::Public,
-            false,
         );
         reg.merge_from(&base);
 
@@ -10516,7 +12092,6 @@ mod registry_identity_tests {
             vec![field("x")],
             vec!["m".to_string()],
             Visibility::Private,
-            false,
             Span::new(0, 1, "decl.mtl"),
         );
         // Reachable by bare name inside the scope, via the strict resolver.
@@ -10582,4 +12157,77 @@ mod registry_identity_tests {
         assert_eq!(reg.declared_type_name(alpha), Some("Mode"));
         assert_eq!(reg.declared_type_name(beta), Some("Mode"));
     }
+}
+
+thread_local! {
+    /// RFC-0253: the private fields of other modules' structs, hidden from the module being
+    /// checked; set by [`with_hidden_fields`].
+    static HIDDEN_FIELDS: std::cell::RefCell<HashMap<String, std::collections::HashSet<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Run `f` (checking one module) with `hidden` elided from every residual a diagnostic prints:
+/// a residual the checker inferred shows `Box<T>.{ .label, … }`, not another module's private
+/// fields. A written residual never names one (that is `T0009`), so only inferred ones change.
+pub(crate) fn with_hidden_fields<T>(
+    hidden: HashMap<String, std::collections::HashSet<String>>,
+    f: impl FnOnce() -> T,
+) -> T {
+    let previous = HIDDEN_FIELDS.with(|h| h.replace(hidden));
+    let result = f();
+    HIDDEN_FIELDS.with(|h| *h.borrow_mut() = previous);
+    result
+}
+
+/// Whether `field` of `brand` is hidden from the module being checked.
+pub(crate) fn field_hidden(brand: &str, field: &str) -> bool {
+    HIDDEN_FIELDS.with(|h| {
+        h.borrow()
+            .get(brand)
+            .is_some_and(|fields| fields.contains(field))
+    })
+}
+
+/// `<A, B>` after a residual's brand (RFC-0253); nothing for a non-generic brand.
+fn write_type_args<T: std::fmt::Display>(
+    f: &mut std::fmt::Formatter<'_>,
+    args: &[T],
+) -> std::fmt::Result {
+    if args.is_empty() {
+        return Ok(());
+    }
+    write!(f, "<")?;
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        write!(f, "{arg}")?;
+    }
+    write!(f, ">")
+}
+
+/// A residual's `.{ a: T, … }`, with the fields hidden from the module being checked elided.
+fn write_residual_fields(
+    f: &mut std::fmt::Formatter<'_>,
+    brand: &str,
+    fields: &[(String, InferType)],
+) -> std::fmt::Result {
+    write!(f, ".{{ ")?;
+    let mut elided = false;
+    let mut first = true;
+    for (name, ty) in fields {
+        if field_hidden(brand, name) {
+            elided = true;
+            continue;
+        }
+        if !first {
+            write!(f, ", ")?;
+        }
+        first = false;
+        write!(f, "{name}: {ty}")?;
+    }
+    if elided {
+        write!(f, "{}…", if first { "" } else { ", " })?;
+    }
+    write!(f, " }}")
 }

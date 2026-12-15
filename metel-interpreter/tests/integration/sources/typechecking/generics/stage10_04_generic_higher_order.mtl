@@ -1,13 +1,13 @@
 // Positive: generic functions that accept function-typed parameters.
 
 // Single type param: f maps T to T.
-fun apply<T>(f: |T| -> T, x: T) -> T { f(x) }
+fun apply<T>(f: fun(T): T, x: T) -> T { f(x) }
 
 // Two type params: f maps A to B.
-fun transform<A, B>(f: |A| -> B, x: A) -> B { f(x) }
+fun transform<A, B>(f: fun(A): B, x: A) -> B { f(x) }
 
 // Three-step pipeline: g(f(x)).
-fun pipe<A, B, C>(f: |A| -> B, g: |B| -> C, x: A) -> C { g(f(x)) }
+fun pipe<A, B, C>(f: fun(A): B, g: fun(B): C, x: A) -> C { g(f(x)) }
 
 fun use_ho() -> i64 {
     let doubled: i64 := apply(|n: i64| -> i64 { n * 2 }, 5);

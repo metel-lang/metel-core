@@ -1,0 +1,47 @@
+aspect Read { fun read(&self) -> i64; }
+struct Number { n: i64 }
+extend Number: Read { fun read(&self) -> i64 { self.n } }
+
+struct Box<T> { value: T }
+extend<T: Read> Box<T> {
+    fun independent<T>(self, value: T) -> (Self, i64, T) where T: Copy {
+        let own: T := value;
+        let number := self.value.read();
+        let receiver: Self := self;
+        (receiver, number, own)
+    }
+}
+
+struct Request<..R> { data: .{ R } }
+extend<..Row, ..Rest> Request<Row> where Row = ..{ .host: String, Rest } {
+    fun independent<..Row>(self, value: Request<Row>) -> (Self, String, Request<Row>) {
+        let host := self.data.host.clone();
+        let own: Request<Row> := value;
+        (self, host, own)
+    }
+    fun plain<Row>(self, value: Row) -> (Self, Row) { (self, value) }
+}
+extend<T> [T] {
+    fun with_argument<T>(self, value: T) -> (Self, T) { (self, value) }
+}
+
+fun main() {
+    let box := Box(value = Number(n = 11));
+    let result := box.independent::<boolean>(true);
+    assert(result.0.value.n == 11);
+    assert(result.1 == 11);
+    assert(result.2);
+
+    let request := Request(data = .{ .host = "a" });
+    let other := Request(data = .{ .flag = true });
+    let result := request.independent(other);
+    assert(result.1 == "a");
+    assert(result.2.data.flag);
+    let pair := result.0.plain(5);
+    assert(pair.0.data.host == "a");
+    assert(pair.1 == 5);
+
+    let pair := [1, 2].with_argument(true);
+    assert(pair.0[0] == 1);
+    assert(pair.1);
+}

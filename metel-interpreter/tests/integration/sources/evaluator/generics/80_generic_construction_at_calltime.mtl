@@ -6,9 +6,9 @@ fun identity<T>(x: T) -> T { x }
 
 fun first<A, B>(a: A, _b: B) -> A { a }
 
-fun swap_apply<T, U>(x: T, f: |T| -> U) -> U { f(x) }
+fun swap_apply<T, U>(x: T, f: fun(T): U) -> U { f(x) }
 
-fun add_all<T>(a: T, b: T, c: T, combine: |T, T| -> T) -> T {
+fun add_all<T>(a: T, b: T, c: T, combine: fun(T, T): T) -> T {
     combine(combine(a, b), c)
 }
 

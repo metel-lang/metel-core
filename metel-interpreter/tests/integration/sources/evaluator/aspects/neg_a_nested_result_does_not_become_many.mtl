@@ -1,0 +1,9 @@
+// metel-core#2159: a result widens only in the direction of the outer conversion: a `once` result is not a
+// function that may be called many times.
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun make() -> once fun(i64): i64 { inc }
+
+fun main() {
+    let m: fun(): fun(i64): i64 := make;
+}

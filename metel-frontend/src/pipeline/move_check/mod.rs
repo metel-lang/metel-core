@@ -1,10 +1,8 @@
-use std::collections::HashSet;
-
-use crate::data::ast::{ReceiverKind, Span};
+use crate::data::ast::{CaptureSpec, ReceiverKind, Span};
 use crate::data::error::{InternalErrorCode, MetelError, TypeErrorCode};
 use crate::data::typed_ast::{
-    FunBody, MethodDispatch, TypedBlock, TypedDecl, TypedExpr, TypedForInit, TypedModule,
-    TypedModuleGraph, TypedPattern, TypedPlace, TypedStmt,
+    CallOrder, FunBody, MethodDispatch, TypedBlock, TypedDecl, TypedExpr, TypedForInit,
+    TypedModule, TypedModuleGraph, TypedPattern, TypedPlace, TypedStmt,
 };
 use crate::data::types::Type;
 use crate::pipeline::type_checking::type_engine::{
@@ -48,6 +46,17 @@ pub enum MoveViolationKind {
     BorrowedArrayElementMove,
     MovedMutReferenceWithoutReborrow,
     MoveOutOfReference,
+    /// RFC-0254: a non-`Copy` field moved out of a declared, row-bounded type parameter.
+    MoveOutOfBoundedParameter,
+    /// Closures legality-8: a value moved out of a capture of a closure that is not `once`.
+    ConsumedCaptureWithoutOnce,
+    /// Closures legality-25: a write, or an exclusive reborrow, through a capture held by `[&x]`.
+    WriteThroughSharedCapture,
+    /// Closures legality-25: a write to a by-value capture of a closure that is neither `var` nor `once`.
+    WriteToCaptureWithoutVar,
+    /// Closures legality-2: a closure without a capture list captures a value the analysis decided is not
+    /// `Copy`. Construction reports it for a non-generic body; this is the same error for a generic one.
+    ImplicitCaptureNotCopy,
 }
 
 /// Whether a whole-value use of `root`, at a *narrowed* type `ty` (a
@@ -114,9 +123,17 @@ pub struct MoveCheckReport {
 }
 
 #[derive(Clone, Copy)]
-struct GenericClosureMove<'a> {
-    owned_capture_types: &'a [(String, Type)],
+struct CaptureEntries<'a> {
+    specs: &'a [CaptureSpec],
+    types: &'a [Option<Type>],
+    /// RFC-0273: the typed initializer of each `name = expression` item, parallel to `specs` (empty when none).
+    inits: &'a [Option<TypedExpr>],
     span: &'a Span,
+}
+
+#[derive(Clone, Copy)]
+struct GenericClosureMove<'a> {
+    captures: CaptureEntries<'a>,
     definition: Option<&'a crate::data::typed_ast::TypedFunDecl>,
     is_function_alias: bool,
 }
@@ -205,6 +222,13 @@ impl MoveCheckReport {
 pub fn collect_graph_violations(graph: &TypedModuleGraph) -> MoveCheckReport {
     let mut checker = Checker::new(&graph.type_registry);
     for module in &graph.modules {
+        for decl in &module.decls {
+            if let TypedDecl::Fun(fun) = decl {
+                checker.note_function_item(fun);
+            }
+        }
+    }
+    for module in &graph.modules {
         checker.check_module(module);
     }
     checker.report
@@ -215,6 +239,13 @@ pub fn collect_graph_violations(graph: &TypedModuleGraph) -> MoveCheckReport {
 #[must_use]
 pub fn undecided_ownership_type(reason: &str) -> Option<&str> {
     abstract_bodies::undecided_type(reason)
+}
+
+/// Whether an unchecked body's `reason` is a function value flowing to a type that asks for less of the
+/// capability chain than it needs, which `check_graph` reports as a type error (closures legality-18).
+#[must_use]
+pub fn is_capability_mismatch(reason: &str) -> bool {
+    reason.contains(crate::data::abstract_body::CAPABILITY_MISMATCH)
 }
 
 /// Run the move checker and convert the first violation into a user-facing type error.
@@ -229,15 +260,39 @@ pub fn undecided_ownership_type(reason: &str) -> Option<&str> {
 // arch-implements: ["arch.move-check.requirement-1"]
 pub fn check_graph(graph: &TypedModuleGraph) -> Result<(), MetelError> {
     let report = collect_graph_violations(graph);
-    if let Some(violation) = report
-        .violations
-        .into_iter()
-        .find(|violation| !is_embedded_std_span(&violation.use_span))
-    {
+    if let Some(violation) = report.violations.into_iter().next() {
         let span = violation.use_span.clone();
+        let code = match violation.kind {
+            MoveViolationKind::ConsumedCaptureWithoutOnce => TypeErrorCode::T0027,
+            MoveViolationKind::ImplicitCaptureNotCopy => TypeErrorCode::T0026,
+            MoveViolationKind::WriteThroughSharedCapture
+            | MoveViolationKind::WriteToCaptureWithoutVar => TypeErrorCode::T0028,
+            _ => TypeErrorCode::T0019,
+        };
         return Err(MetelError::type_error(
-            TypeErrorCode::T0019,
+            code,
             violation_message(&violation),
+            &span,
+        ));
+    }
+    // A function value that needs more of the capability chain than the type it flows to gives (closures
+    // legality-18) is a type mismatch, found while the generic body was being retained.
+    if let Some((body, location, message)) =
+        report.unchecked_generic_bodies.iter().find_map(|body| {
+            let rest = body
+                .reason
+                .split_once(crate::data::abstract_body::CAPABILITY_MISMATCH)?
+                .1;
+            let (line, rest) = rest.split_once(':')?;
+            let (column, message) = rest.split_once(':')?;
+            Some((body, (line.parse().ok()?, column.parse().ok()?), message))
+        })
+    {
+        let mut span = body.span.clone();
+        (span.line, span.col) = location;
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0001,
+            message.to_string(),
             &span,
         ));
     }
@@ -278,6 +333,10 @@ use crate::ownership::flow_state::{FlowState, MoveCause, MoveRecord};
 struct Checker<'a> {
     registry: &'a TypeDefinitionRegistry,
     report: MoveCheckReport,
+    /// The identities of every named function: top-level ones from every module up front, nested ones as
+    /// their declaration is walked. Reading one makes a new function value and moves nothing, whatever
+    /// slot the value flows to (RFC-0232 rule 4, metel-core#2365).
+    function_items: std::collections::HashSet<crate::identity::BindingId>,
     /// One frame per enclosing loop body currently being walked, innermost last.
     loop_frames: Vec<LoopFrame>,
 }
@@ -318,7 +377,19 @@ impl<'a> Checker<'a> {
         Self {
             registry,
             report: MoveCheckReport::default(),
+            function_items: std::collections::HashSet::new(),
             loop_frames: Vec::new(),
+        }
+    }
+
+    fn note_function_item(&mut self, fun: &crate::data::typed_ast::TypedFunDecl) {
+        if let Some(id) = fun.def_id {
+            self.function_items
+                .insert(crate::identity::BindingId::Global(id));
+        }
+        if let Some(id) = fun.local_id {
+            self.function_items
+                .insert(crate::identity::BindingId::Local(id));
         }
     }
 
@@ -355,6 +426,7 @@ impl<'a> Checker<'a> {
                 state.bind_typed(&mut_decl.name, mut_decl.value.ty());
             }
             TypedDecl::Fun(fun) => {
+                self.note_function_item(fun);
                 state.bind(&fun.name);
                 match &fun.body {
                     FunBody::Typed(body) => {
@@ -654,12 +726,23 @@ impl<'a> Checker<'a> {
                 self.observe_expr(left, current_module, state);
                 self.observe_expr(right, current_module, state);
             }
-            TypedExpr::UnaryOp(_, inner, ..) => self.observe_expr(inner, current_module, state),
+            TypedExpr::UnaryOp(op, inner, ..) => {
+                if matches!(op, crate::data::ast::UnaryOp::RefMut) {
+                    self.check_write_through_shared_capture(inner, state);
+                }
+                self.observe_expr(inner, current_module, state);
+            }
             // `init`'s value is moved into the fresh cell the temporary reference
             // wraps, the same as RepeatArray's element or a struct field's value —
             // it is not itself a place being read, so it's consumed, not observed.
             TypedExpr::RefTemp { init, .. } => self.consume_expr(init, current_module, state),
-            TypedExpr::Assign { target, value, .. } => {
+            TypedExpr::Assign {
+                target,
+                value,
+                span,
+                ..
+            } => {
+                self.check_write_to_assignment_target(target, (span, value.ty()), state);
                 // The right-hand side runs first, and the target's own sub-expressions (an index,
                 // the object of a projection) only if it completes, as the interpreter does
                 // (metel-core#1431).
@@ -671,20 +754,26 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            TypedExpr::Call { callee, args, .. } => {
-                self.observe_call_expr(callee, args, current_module, state);
+            TypedExpr::Call {
+                callee,
+                args,
+                order,
+                ..
+            } => {
+                self.observe_call_expr(callee, args, order, current_module, state);
             }
             TypedExpr::MethodCall {
                 receiver,
                 method,
                 args,
                 dispatch,
+                order,
                 ..
             } => {
                 self.observe_method_call_expr(
                     receiver,
                     method,
-                    args,
+                    (args, order),
                     dispatch,
                     current_module,
                     state,
@@ -718,29 +807,43 @@ impl<'a> Checker<'a> {
             ),
             TypedExpr::Loop { body, .. } => self.observe_loop_expr(body, current_module, state),
             TypedExpr::Closure {
+                captures,
+                capture_entry_types,
+                capture_inits,
+                call_multiplicity,
+                call_mutation,
                 params,
                 body,
-                owned_capture_types,
                 span,
                 ..
             } => self.observe_closure_expr(
-                params,
-                body,
-                owned_capture_types,
-                span,
+                (*call_multiplicity, *call_mutation),
+                (params, body),
+                CaptureEntries {
+                    specs: captures,
+                    types: capture_entry_types,
+                    inits: capture_inits,
+                    span,
+                },
                 current_module,
                 state,
             ),
             TypedExpr::GenericClosure {
-                owned_capture_types,
+                captures,
+                capture_entry_types,
+                capture_inits,
                 span,
                 definition,
                 is_function_alias,
                 ..
             } => self.observe_generic_closure_expr(
                 GenericClosureMove {
-                    owned_capture_types,
-                    span,
+                    captures: CaptureEntries {
+                        specs: captures,
+                        types: capture_entry_types,
+                        inits: capture_inits,
+                        span,
+                    },
                     definition: definition.as_deref(),
                     is_function_alias: *is_function_alias,
                 },
@@ -829,9 +932,22 @@ impl<'a> Checker<'a> {
         &mut self,
         callee: &TypedExpr,
         args: &[TypedExpr],
+        order: &CallOrder,
         current_module: &[String],
         state: &mut FlowState,
     ) {
+        let parameters = function_param_types(callee.ty());
+        if order.input_first() {
+            self.observe_call_arg(
+                &args[0],
+                parameters.and_then(|types| types.first()),
+                current_module,
+                state,
+            );
+            if state.diverged {
+                return;
+            }
+        }
         if matches!(
             callee.ty(),
             Type::Fun(_, _, crate::data::types::CallMultiplicity::Once, ..)
@@ -840,46 +956,167 @@ impl<'a> Checker<'a> {
             // when the body returns early.
             self.consume_expr(callee, current_module, state);
         } else {
+            // Calling a `var` function writes the callable, which a `[&f]` capture cannot authorize. Through
+            // a by-value capture it is `var` evidence, and the closure's own capability is judged where the
+            // literal is built (legality-30).
+            if matches!(
+                callee.ty(),
+                Type::Fun(_, _, _, _, crate::data::types::CallMutation::Mutating)
+            ) {
+                self.check_write_through_shared_capture_only(callee, state);
+            }
             self.observe_expr(callee, current_module, state);
         }
-        self.observe_call_args(
-            args,
-            function_param_types(callee.ty()),
-            current_module,
-            state,
-        );
+        self.observe_remaining_call_args(args, order, parameters, current_module, state);
     }
 
     fn observe_method_call_expr(
         &mut self,
         receiver: &TypedExpr,
         method: &str,
-        args: &[TypedExpr],
+        (args, order): (&[TypedExpr], &CallOrder),
         dispatch: &MethodDispatch,
         current_module: &[String],
         state: &mut FlowState,
     ) {
+        let parameters = self.method_param_types(receiver.ty(), method, current_module, dispatch);
+        let parameters = parameters.as_deref();
+        if order.input_first() {
+            self.observe_call_arg(
+                &args[0],
+                parameters.and_then(|types| types.first()),
+                current_module,
+                state,
+            );
+            if state.diverged {
+                return;
+            }
+        }
         self.consume_method_receiver(receiver, method, dispatch, current_module, state);
-        let param_types = self.method_param_types(receiver.ty(), method, current_module, dispatch);
-        self.observe_call_args(args, param_types.as_deref(), current_module, state);
+        if self.is_callable_aspect_method(receiver.ty(), method, dispatch, current_module)
+            && let [
+                TypedExpr::RecordLiteral {
+                    fields,
+                    spread: None,
+                    ty: Type::Record(row),
+                    ..
+                },
+            ] = args
+        {
+            // RFC-0161 (metel-core#2136): the row of a callable aspect's method stands for the
+            // arguments of the call `e(args)`, so each is checked against its position in the row as
+            // an argument is against its parameter: an `&var` one is reborrowed, not moved.
+            for (label, value) in fields {
+                let position = row.iter().find(|(name, _)| name == label).map(|(_, ty)| ty);
+                self.observe_call_arg(value, position, current_module, state);
+            }
+            return;
+        }
+        self.observe_remaining_call_args(args, order, parameters, current_module, state);
     }
 
-    fn observe_call_args(
+    /// Whether `method` on a receiver of `receiver_ty` is the method of a callable aspect
+    /// (RFC-0161): dispatched through one, or named after one the receiver's type implements.
+    fn is_callable_aspect_method(
+        &self,
+        receiver_ty: &Type,
+        method: &str,
+        dispatch: &MethodDispatch,
+        current_module: &[String],
+    ) -> bool {
+        if let MethodDispatch::Aspect { aspect_id } = dispatch {
+            return crate::identity::symbols::is_callable_aspect(*aspect_id);
+        }
+        let aspect = match method {
+            "call" => "Call",
+            "call_mut" => "CallMut",
+            "call_once" => "CallOnce",
+            _ => return false,
+        };
+        self.registry
+            .resolve_type_id(current_module, aspect)
+            .is_some_and(crate::identity::symbols::is_callable_aspect)
+            && self.registry.type_satisfies_aspect(
+                current_module,
+                peel_type_references(receiver_ty),
+                aspect,
+            )
+    }
+
+    fn observe_remaining_call_args(
         &mut self,
         args: &[TypedExpr],
+        order: &CallOrder,
         param_types: Option<&[Type]>,
         current_module: &[String],
         state: &mut FlowState,
     ) {
-        for (index, arg) in args.iter().enumerate() {
-            let reborrow = param_types
-                .and_then(|params| params.get(index))
-                .is_some_and(|param_ty| is_reborrow(arg, param_ty));
-            if reborrow {
-                self.observe_expr(arg, current_module, state);
-            } else {
-                self.consume_expr(arg, current_module, state);
+        for index in order.remaining_indices(args.len()) {
+            if order.input_first() && state.diverged {
+                break;
             }
+            self.observe_call_arg(
+                &args[index],
+                param_types.and_then(|params| params.get(index)),
+                current_module,
+                state,
+            );
+        }
+    }
+
+    /// An exclusive use of a place whose root is a `[&x]` capture: the capture cannot authorize it
+    /// at any capability, because writing needs `[&var x]` (closures legality-25).
+    fn check_write_through_shared_capture(&mut self, expr: &TypedExpr, state: &FlowState) {
+        let Some(place) = place_from_expr(expr) else {
+            return;
+        };
+        if state.is_shared_ref_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                expr.span().clone(),
+                type_bucket(expr.ty()),
+                MoveViolationKind::WriteThroughSharedCapture,
+            );
+        } else if state.is_reading_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                expr.span().clone(),
+                type_bucket(expr.ty()),
+                MoveViolationKind::WriteToCaptureWithoutVar,
+            );
+        }
+    }
+
+    /// A write that only a `[&x]` capture refuses: a by-value capture's permission is its closure's.
+    fn check_write_through_shared_capture_only(&mut self, expr: &TypedExpr, state: &FlowState) {
+        let Some(place) = place_from_expr(expr) else {
+            return;
+        };
+        if state.is_shared_ref_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                expr.span().clone(),
+                type_bucket(expr.ty()),
+                MoveViolationKind::WriteThroughSharedCapture,
+            );
+        }
+    }
+
+    fn observe_call_arg(
+        &mut self,
+        arg: &TypedExpr,
+        parameter: Option<&Type>,
+        current_module: &[String],
+        state: &mut FlowState,
+    ) {
+        if parameter.is_some_and(|ty| is_reborrow(arg, ty)) {
+            self.check_write_through_shared_capture(arg, state);
+            self.observe_expr(arg, current_module, state);
+        } else if parameter.is_some_and(|ty| is_shared_reborrow(arg, ty)) {
+            // An `&var` value passed where `&` is asked for is read through, not given away.
+            self.observe_expr(arg, current_module, state);
+        } else {
+            self.consume_expr(arg, current_module, state);
         }
     }
 
@@ -966,29 +1203,48 @@ impl<'a> Checker<'a> {
 
     fn observe_closure_expr(
         &mut self,
-        params: &[crate::data::ast::Param],
-        body: &TypedBlock,
-        owned_capture_types: &[(String, Type)],
-        span: &Span,
+        (call_multiplicity, call_mutation): (
+            crate::data::types::CallMultiplicity,
+            crate::data::types::CallMutation,
+        ),
+        (params, body): (&[crate::data::ast::Param], &TypedBlock),
+        captures: CaptureEntries<'_>,
         current_module: &[String],
         state: &mut FlowState,
     ) {
-        self.capture_owned_closure(owned_capture_types, span, state);
-        self.capture_closure(
-            body,
-            params.iter().map(|param| param.name.as_str()),
-            owned_capture_types,
-            span,
-            state,
-        );
         let mut closure_state = FlowState::default();
         closure_state.push_scope();
-        for captured in collect_free_roots_from_typed_block(body, &HashSet::new()) {
-            closure_state.bind(&captured.name);
+        for capture in captures.specs {
+            let name = match capture {
+                CaptureSpec::Owned { name, .. }
+                | CaptureSpec::Init { name, .. }
+                | CaptureSpec::Clone { name, .. }
+                | CaptureSpec::SharedRef { name, .. }
+                | CaptureSpec::MutRef { name, .. } => name,
+            };
+            // An introduced name is no binding of the enclosing scope, so there is no moved state to inherit.
+            if !matches!(capture, CaptureSpec::Init { .. }) {
+                closure_state.inherit_capture_moves(state, name);
+            }
+            let by_value = matches!(
+                capture,
+                CaptureSpec::Owned { .. } | CaptureSpec::Init { .. } | CaptureSpec::Clone { .. }
+            );
+            if by_value && call_multiplicity != crate::data::types::CallMultiplicity::Once {
+                closure_state.mark_reusable_capture(name);
+                if call_mutation != crate::data::types::CallMutation::Mutating {
+                    closure_state.mark_reading_capture(name);
+                }
+            }
+            if !by_value {
+                closure_state
+                    .mark_borrowed_capture(name, matches!(capture, CaptureSpec::MutRef { .. }));
+            }
         }
         for param in params {
             closure_state.bind(&param.name);
         }
+        self.observe_capture_entries(captures, current_module, state);
         self.check_block(body, current_module, &mut closure_state);
         closure_state.pop_scope();
     }
@@ -1000,12 +1256,11 @@ impl<'a> Checker<'a> {
         state: &mut FlowState,
     ) {
         let GenericClosureMove {
-            owned_capture_types,
-            span,
+            captures,
             definition,
             is_function_alias,
         } = closure;
-        self.capture_owned_closure(owned_capture_types, span, state);
+        self.observe_capture_entries(captures, current_module, state);
         // `let alias = generic_fn;` introduces no body: the function's own is analysed
         // where it is declared.
         if is_function_alias {
@@ -1014,7 +1269,7 @@ impl<'a> Checker<'a> {
         match definition {
             Some(definition) => self.analyze_generic_definition(definition, current_module),
             None => self.record_skipped_generic_body(
-                span,
+                captures.span,
                 "let-polymorphic closure has no retained abstract definition",
             ),
         }
@@ -1031,6 +1286,11 @@ impl<'a> Checker<'a> {
         state: &mut FlowState,
         cause: MoveCause,
     ) {
+        if let TypedExpr::Ident(_, Some(binding), _, _) = expr
+            && self.function_items.contains(binding)
+        {
+            return;
+        }
         if let Some(place) = place_from_expr(expr) {
             let root_ty = state
                 .binding_type(place.root())
@@ -1071,7 +1331,7 @@ impl<'a> Checker<'a> {
         // A tuple or array literal takes ownership of its elements, so building
         // one *consumes* them. `observe_expr`'s arm only reads them, which let a
         // banned move slip past every guard `consume_place` applies —
-        // `(h.name, 1)` out of a `Drop` type, `(xs[0], 1)` out of an array —
+        // `(h.name, 1)` out of a `Deinit` type, `(xs[0], 1)` out of an array —
         // and also lost the move itself, so the element stayed usable
         // afterwards. Record and struct literals already consumed their fields;
         // these two were the outliers.
@@ -1106,6 +1366,33 @@ impl<'a> Checker<'a> {
     /// What must still hold is that the write can be *reached*: `p.f = v`
     /// requires a valid `p`, and `*p = v` a valid `p`, both handled by the
     /// per-variant recursion below.
+    /// An assignment through a by-value capture of a closure that may not write it (legality-25).
+    fn check_write_to_assignment_target(
+        &mut self,
+        target: &TypedPlace,
+        (span, ty): (&Span, &Type),
+        state: &FlowState,
+    ) {
+        let Some(place) = from_typed_place(target) else {
+            return;
+        };
+        if state.is_shared_ref_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                span.clone(),
+                type_bucket(ty),
+                MoveViolationKind::WriteThroughSharedCapture,
+            );
+        } else if state.is_reading_capture(&place) {
+            self.report_illegal_move(
+                &place,
+                span.clone(),
+                type_bucket(ty),
+                MoveViolationKind::WriteToCaptureWithoutVar,
+            );
+        }
+    }
+
     fn observe_assignment_target(
         &mut self,
         typed_place: &TypedPlace,
@@ -1206,7 +1493,11 @@ impl<'a> Checker<'a> {
                     MoveCause::ByValueReceiver,
                 );
             }
-            Some(ReceiverKind::Ref | ReceiverKind::RefMut) | None => {
+            Some(ReceiverKind::Ref) | None => {
+                self.observe_expr(receiver, current_module, state);
+            }
+            Some(ReceiverKind::RefMut) => {
+                self.check_write_through_shared_capture(receiver, state);
                 self.observe_expr(receiver, current_module, state);
             }
         }
@@ -1243,7 +1534,7 @@ impl<'a> Checker<'a> {
     /// borrows. Rejected outright rather than recorded as a move — this is not
     /// about *prior* move history, so under `--move-check` the value is never
     /// legally observed even once, the same as `illegal_move_kind`'s other
-    /// unconditional bans (an array element, a partial move of a `Drop`
+    /// unconditional bans (an array element, a partial move of a `Deinit`
     /// type).
     ///
     /// The receiver is still observed first, so a non-identifier receiver
@@ -1297,11 +1588,11 @@ impl<'a> Checker<'a> {
     ) {
         if let Some(place) = place_from_expr(scrutinee) {
             // The *root's* type, not the scrutinee's. `illegal_move_kind` walks
-            // the projection chain from the root looking for a `Drop` ancestor,
+            // the projection chain from the root looking for a `Deinit` ancestor,
             // so handing it `h.name`'s type for the place `h.name` starts the
             // walk one level too deep and never sees `Handle`. The array-element
             // rule is purely syntactic on projections and so survived that,
-            // which is why only the `Drop` half was reachable through a pattern.
+            // which is why only the `Deinit` half was reachable through a pattern.
             let root_ty = root_place_ty_from_expr(scrutinee).unwrap_or_else(|| scrutinee.ty());
             self.apply_pattern_place_move(
                 pattern,
@@ -1555,62 +1846,48 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn capture_owned_closure(
+    fn observe_capture_entries(
         &mut self,
-        owned_capture_types: &[(String, Type)],
-        span: &Span,
+        captures: CaptureEntries<'_>,
+        current_module: &[String],
         state: &mut FlowState,
     ) {
-        // Explicit owned captures initialize the environment even if unused or
-        // shadowed in the body, or if generic body reconstruction is skipped.
-        for (name, ty) in owned_capture_types {
-            let place = Place::new(name.clone());
-            let root_ty = state
-                .binding_type(name)
-                .cloned()
-                .unwrap_or_else(|| ty.clone());
-            self.consume_place_with_narrowed_type(
-                PlaceConsumption {
-                    place: &place,
-                    root_ty: &root_ty,
-                    narrowed_whole_ty: Some(ty),
-                    use_span: span,
-                    current_module: &[],
-                    cause: MoveCause::Other,
-                },
-                state,
-            );
-        }
-    }
-
-    fn capture_closure<'names>(
-        &mut self,
-        body: &TypedBlock,
-        params: impl Iterator<Item = &'names str>,
-        owned_capture_types: &[(String, Type)],
-        span: &Span,
-        state: &mut FlowState,
-    ) {
-        let mut locals: HashSet<String> = params.map(ToOwned::to_owned).collect();
-        let captures = collect_free_roots_from_typed_block(body, &locals);
-        for capture in captures {
-            let CapturedRoot { name, ty } = capture;
-            if owned_capture_types.iter().any(|(owned, _)| owned == &name) {
+        for (index, (capture, ty)) in captures.specs.iter().zip(captures.types).enumerate() {
+            // RFC-0273: the initializer is ordinary enclosing code, observed at its own position in the list.
+            if matches!(capture, CaptureSpec::Init { .. }) {
+                if let Some(Some(init)) = captures.inits.get(index) {
+                    self.consume_expr(init, current_module, state);
+                }
                 continue;
             }
-            locals.insert(name.clone());
-            let capture_place = Place::new(name.clone());
-            let Some(capture_ty) = ty.or_else(|| state.binding_type(&name).cloned()) else {
-                continue;
+            let Some(ty) = ty else { continue };
+            let (name, owned) = match capture {
+                CaptureSpec::Init { .. } => continue,
+                CaptureSpec::Owned { name, .. } => (name, true),
+                CaptureSpec::Clone { name, .. }
+                | CaptureSpec::SharedRef { name, .. }
+                | CaptureSpec::MutRef { name, .. } => (name, false),
             };
-            self.consume_place(
-                &capture_place,
-                &capture_ty,
-                span,
-                &[],
-                state,
-                MoveCause::Other,
-            );
+            let place = Place::new(name.clone());
+            if owned {
+                let root_ty = state
+                    .binding_type(name)
+                    .cloned()
+                    .unwrap_or_else(|| ty.clone());
+                self.consume_place_with_narrowed_type(
+                    PlaceConsumption {
+                        place: &place,
+                        root_ty: &root_ty,
+                        narrowed_whole_ty: Some(ty),
+                        use_span: captures.span,
+                        current_module,
+                        cause: MoveCause::Other,
+                    },
+                    state,
+                );
+            } else {
+                self.check_place_use_before_move(&place, captures.span, state, Some(ty));
+            }
         }
     }
 
@@ -1662,6 +1939,18 @@ impl<'a> Checker<'a> {
             );
             return;
         }
+        if state.is_borrowed_capture(place)
+            && !matches!(place_ty, Type::Reference(_) | Type::MutReference(_))
+            && !self.is_copy(current_module, place_ty)
+        {
+            self.report_illegal_move(
+                place,
+                use_span.clone(),
+                type_bucket(place_ty),
+                MoveViolationKind::MoveOutOfReference,
+            );
+            return;
+        }
         if let Some(kind) = self.illegal_move_kind(place, root_ty, place_ty, current_module) {
             self.report_illegal_move(place, use_span.clone(), type_bucket(place_ty), kind);
             return;
@@ -1672,13 +1961,24 @@ impl<'a> Checker<'a> {
         // is not flagged as a partial-move violation (metel-core#950).
         self.check_place_use_before_move(place, use_span, state, narrowed_whole_ty);
 
+        let empty_remainder = place.projections().is_empty()
+            && matches!(place_ty, Type::Residual { fields, .. } if fields.is_empty())
+            && !self.is_copy(current_module, root_ty);
+        if state.is_reusable_capture(place)
+            && (empty_remainder || !self.is_copy(current_module, place_ty))
+        {
+            self.report_illegal_move(
+                place,
+                use_span.clone(),
+                type_bucket(place_ty),
+                MoveViolationKind::ConsumedCaptureWithoutOnce,
+            );
+        }
+
         // A branded residual with no remaining fields still represents the
         // consumed remainder of a non-Copy nominal value. Its empty field set
         // must not erase the move from the binding's flow state.
-        if place.projections().is_empty()
-            && matches!(place_ty, Type::Residual { fields, .. } if fields.is_empty())
-            && !self.is_copy(current_module, root_ty)
-        {
+        if empty_remainder {
             state.record_move(place.clone(), use_span.clone(), cause, type_bucket(root_ty));
             return;
         }
@@ -1810,18 +2110,20 @@ impl<'a> Checker<'a> {
     fn record_skipped_generic_body(&mut self, span: &Span, reason: impl Into<String>) {
         let reason = reason.into();
         let undecided = abstract_bodies::undecided_type(&reason).map(str::to_owned);
+        // A body of the embedded std is held to the same rule as a user's (metel-core#2345): one that cannot
+        // be analysed fails the run. The two counts only split the totals for reporting.
         if is_embedded_std_span(span) {
             self.report.skipped_generic_bodies_embedded_std += 1;
         } else {
             self.report.skipped_generic_bodies_user += 1;
-            self.report
-                .unchecked_generic_bodies
-                .push(UncheckedGenericBody {
-                    span: span.clone(),
-                    reason,
-                    undecided,
-                });
         }
+        self.report
+            .unchecked_generic_bodies
+            .push(UncheckedGenericBody {
+                span: span.clone(),
+                reason,
+                undecided,
+            });
     }
 
     fn is_copy(&self, current_module: &[String], ty: &Type) -> bool {
@@ -1829,7 +2131,7 @@ impl<'a> Checker<'a> {
     }
 
     fn is_drop(&self, current_module: &[String], ty: &Type) -> bool {
-        self.type_satisfies_aspect(current_module, ty, "Drop")
+        self.type_satisfies_aspect(current_module, ty, "Deinit")
     }
 
     fn type_satisfies_aspect(
@@ -1996,6 +2298,11 @@ impl<'a> Checker<'a> {
                 .registry
                 .method_receiver_kind(current_module, name, method)
                 .cloned(),
+            Type::Dyn {
+                aspect, aspect_id, ..
+            } => self
+                .registry
+                .dyn_method_receiver_kind(current_module, aspect, *aspect_id, method),
             other => primitive_type_name(other).and_then(|name| {
                 self.registry
                     .method_receiver_kind(current_module, &name, method)
@@ -2132,14 +2439,24 @@ fn infer_to_type(ty: &crate::pipeline::type_checking::type_engine::InferType) ->
             args.iter().map(infer_to_type).collect::<Option<Vec<_>>>()?,
             crate::data::types::NominalId::NONE,
         )),
-        InferType::Residual { brand, fields } => Some(Type::Residual {
+        InferType::Residual {
+            brand,
+            args,
+            fields,
+        } => Some(Type::Residual {
             brand: brand.clone(),
+            args: args.iter().map(infer_to_type).collect::<Option<Vec<_>>>()?,
             fields: fields
                 .iter()
                 .map(|(name, ty)| infer_to_type(ty).map(|ty| (name.clone(), ty)))
                 .collect::<Option<Vec<_>>>()?,
         }),
-        InferType::Dyn { aspect, type_args } => Some(Type::Dyn {
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => Some(Type::Dyn {
+            aspect_id: *aspect_id,
             aspect: aspect.clone(),
             type_args: type_args
                 .iter()
@@ -2152,6 +2469,10 @@ fn infer_to_type(ty: &crate::pipeline::type_checking::type_engine::InferType) ->
 
 fn is_reborrow(expr: &TypedExpr, param_ty: &Type) -> bool {
     matches!(expr.ty(), Type::MutReference(_)) && matches!(param_ty, Type::MutReference(_))
+}
+
+fn is_shared_reborrow(expr: &TypedExpr, param_ty: &Type) -> bool {
+    matches!(expr.ty(), Type::MutReference(_)) && matches!(param_ty, Type::Reference(_))
 }
 
 fn peel_type_references(ty: &Type) -> &Type {
@@ -2218,312 +2539,6 @@ fn primitive_type_name(ty: &Type) -> Option<String> {
     }
 }
 
-fn collect_free_roots_from_typed_block(
-    block: &TypedBlock,
-    initial_locals: &HashSet<String>,
-) -> Vec<CapturedRoot> {
-    let mut collector = FreeRootCollector {
-        scope_stack: vec![initial_locals.clone()],
-        captures: Vec::new(),
-        seen: HashSet::new(),
-    };
-    collector.block(block);
-    collector.captures
-}
-
-#[derive(Debug, Clone)]
-struct CapturedRoot {
-    name: String,
-    ty: Option<Type>,
-}
-
-struct FreeRootCollector {
-    scope_stack: Vec<HashSet<String>>,
-    captures: Vec<CapturedRoot>,
-    seen: HashSet<String>,
-}
-
-impl FreeRootCollector {
-    fn block(&mut self, block: &TypedBlock) {
-        self.scope_stack.push(HashSet::new());
-        for decl in &block.stmts {
-            self.decl(decl);
-        }
-        if let Some(tail) = &block.tail {
-            self.expr(tail);
-        }
-        self.scope_stack.pop();
-    }
-
-    fn decl(&mut self, decl: &TypedDecl) {
-        match decl {
-            TypedDecl::Let(let_decl) => {
-                self.expr(&let_decl.value);
-                self.bind(&let_decl.name);
-            }
-            TypedDecl::LetPattern { pattern, value, .. } => {
-                self.expr(value);
-                if let TypedPattern::Record {
-                    fields,
-                    nested,
-                    rest_binding,
-                    ..
-                } = pattern
-                {
-                    for (name, _) in fields {
-                        self.bind(name);
-                    }
-                    let mut sub_names = HashSet::new();
-                    for (_, sub_pattern) in nested {
-                        bind_pattern_names(sub_pattern, &mut sub_names);
-                    }
-                    for name in &sub_names {
-                        self.bind(name);
-                    }
-                    if let Some((name, _)) = rest_binding {
-                        self.bind(name);
-                    }
-                }
-            }
-            TypedDecl::Mut(mut_decl) => {
-                self.expr(&mut_decl.value);
-                self.bind(&mut_decl.name);
-            }
-            TypedDecl::Fun(fun) => {
-                self.bind(&fun.name);
-            }
-            TypedDecl::Stmt(stmt) => self.stmt(stmt),
-            TypedDecl::Impl(_)
-            | TypedDecl::Struct(_)
-            | TypedDecl::Enum(_)
-            | TypedDecl::Aspect(_) => {}
-        }
-    }
-
-    fn stmt(&mut self, stmt: &TypedStmt) {
-        match stmt {
-            TypedStmt::Expr(expr) => self.expr(expr),
-            TypedStmt::While(while_stmt) => {
-                self.expr(&while_stmt.condition);
-                self.block(&while_stmt.body);
-            }
-            TypedStmt::For(for_stmt) => {
-                self.scope_stack.push(HashSet::new());
-                if let Some(init) = &for_stmt.init {
-                    match init {
-                        TypedForInit::Let(let_decl) => {
-                            self.expr(&let_decl.value);
-                            self.bind(&let_decl.name);
-                        }
-                        TypedForInit::Mut(mut_decl) => {
-                            self.expr(&mut_decl.value);
-                            self.bind(&mut_decl.name);
-                        }
-                        TypedForInit::Expr(expr) => self.expr(expr),
-                    }
-                }
-                if let Some(condition) = &for_stmt.condition {
-                    self.expr(condition);
-                }
-                if let Some(step) = &for_stmt.step {
-                    self.expr(step);
-                }
-                self.block(&for_stmt.body);
-                self.scope_stack.pop();
-            }
-            TypedStmt::ForIn(for_in) => {
-                self.expr(&for_in.iterable);
-                self.scope_stack.push(HashSet::new());
-                self.bind(&for_in.binding);
-                self.block(&for_in.body);
-                self.scope_stack.pop();
-            }
-        }
-    }
-
-    fn expr_record_literal(
-        &mut self,
-        fields: &[(String, TypedExpr)],
-        spread: Option<&(Box<TypedExpr>, usize)>,
-    ) {
-        let spread_index = spread.as_ref().map_or(usize::MAX, |(_, index)| *index);
-        for index in 0..=fields.len() {
-            if index == spread_index
-                && let Some((value, _)) = spread
-            {
-                self.expr(value);
-            }
-            if let Some((_, value)) = fields.get(index) {
-                self.expr(value);
-            }
-        }
-    }
-
-    fn expr(&mut self, expr: &TypedExpr) {
-        match expr {
-            TypedExpr::Ident(name, _, ty, _) => self.capture_if_free(name, ty),
-            TypedExpr::Array(items, ..) => {
-                for item in items {
-                    self.expr(item);
-                }
-            }
-            TypedExpr::RecordLiteral { fields, spread, .. } => {
-                self.expr_record_literal(fields, spread.as_ref());
-            }
-            TypedExpr::StructLiteral { fields, .. } => {
-                for (_, value) in fields {
-                    self.expr(value);
-                }
-            }
-            TypedExpr::RepeatArray(value, ..)
-            | TypedExpr::UnaryOp(_, value, ..)
-            | TypedExpr::Cast { expr: value, .. }
-            | TypedExpr::SingletonCoerce { inner: value, .. }
-            | TypedExpr::RowCoerce { inner: value, .. }
-            | TypedExpr::DynCoerce { inner: value, .. }
-            | TypedExpr::RefTemp { init: value, .. } => self.expr(value),
-            TypedExpr::BinOp(left, _, right, ..) => {
-                self.expr(left);
-                self.expr(right);
-            }
-            TypedExpr::Assign { target, value, .. } => {
-                self.place(target);
-                self.expr(value);
-            }
-            TypedExpr::Call { callee, args, .. } => {
-                self.expr(callee);
-                for arg in args {
-                    self.expr(arg);
-                }
-            }
-            TypedExpr::MethodCall { receiver, args, .. } => {
-                self.expr(receiver);
-                for arg in args {
-                    self.expr(arg);
-                }
-            }
-            TypedExpr::FieldAccess { object, .. } => {
-                self.expr(object);
-            }
-            TypedExpr::Index { object, index, .. } => {
-                self.expr(object);
-                self.expr(index);
-            }
-            TypedExpr::Match(m) => self.expr_match(m),
-            TypedExpr::If {
-                condition,
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                self.expr(condition);
-                self.block(then_branch);
-                if let Some(else_branch) = else_branch {
-                    self.block(else_branch);
-                }
-            }
-            TypedExpr::Loop { body, .. } => self.block(body),
-            TypedExpr::Closure { params, body, .. } => {
-                self.scope_stack.push(HashSet::new());
-                for param in params {
-                    self.bind(&param.name);
-                }
-                self.block(body);
-                self.scope_stack.pop();
-            }
-            TypedExpr::GenericClosure { params, .. } => {
-                self.scope_stack.push(HashSet::new());
-                for param in params {
-                    self.bind(&param.name);
-                }
-                self.scope_stack.pop();
-            }
-            TypedExpr::Return(ret) => {
-                if let Some(value) = &ret.value {
-                    self.expr(value);
-                }
-            }
-            TypedExpr::Break(brk) => {
-                if let Some(value) = &brk.value {
-                    self.expr(value);
-                }
-            }
-            TypedExpr::Literal(..) | TypedExpr::Path { .. } | TypedExpr::Continue(_) => {}
-        }
-    }
-
-    fn expr_match(&mut self, m: &crate::data::typed_ast::TypedMatchExpr) {
-        self.expr(&m.scrutinee);
-        for arm in &m.arms {
-            self.scope_stack.push(HashSet::new());
-            bind_pattern_names(
-                &arm.pattern,
-                self.scope_stack.last_mut().expect("scope exists"),
-            );
-            if let Some(guard) = &arm.guard {
-                self.expr(guard);
-            }
-            self.block(&arm.body);
-            self.scope_stack.pop();
-        }
-    }
-
-    fn place(&mut self, place: &TypedPlace) {
-        match place {
-            TypedPlace::Ident(name, _, _) => self.capture_free_name(name),
-            TypedPlace::Deref { object, .. } => self.expr(object),
-            TypedPlace::Field { object, .. } => {
-                self.place(object);
-            }
-            TypedPlace::Index { object, index, .. } => {
-                self.place(object);
-                self.expr(index);
-            }
-        }
-    }
-
-    fn bind(&mut self, name: &str) {
-        self.scope_stack
-            .last_mut()
-            .expect("scope exists")
-            .insert(name.to_string());
-    }
-
-    fn capture_if_free(&mut self, name: &str, ty: &Type) {
-        if self
-            .scope_stack
-            .iter()
-            .rev()
-            .any(|scope| scope.contains(name))
-        {
-            return;
-        }
-        if self.seen.insert(name.to_string()) {
-            self.captures.push(CapturedRoot {
-                name: name.to_string(),
-                ty: Some(ty.clone()),
-            });
-        }
-    }
-
-    fn capture_free_name(&mut self, name: &str) {
-        if self
-            .scope_stack
-            .iter()
-            .rev()
-            .any(|scope| scope.contains(name))
-        {
-            return;
-        }
-        if self.seen.insert(name.to_string()) {
-            self.captures.push(CapturedRoot {
-                name: name.to_string(),
-                ty: None,
-            });
-        }
-    }
-}
-
 fn violation_message(violation: &MoveViolation) -> String {
     match violation.kind {
         MoveViolationKind::UseAfterMove => format!(
@@ -2546,7 +2561,7 @@ fn violation_message(violation: &MoveViolation) -> String {
         // expression *is* the diagnostic's own span, so citing it again only
         // repeats the location the reader is already looking at.
         MoveViolationKind::PartialMoveOfDropType => format!(
-            "cannot partially move value `{}`: `{}` belongs to a `Drop` type",
+            "cannot partially move value `{}`: `{}` belongs to a `Deinit` type",
             violation.binding,
             format_place(&violation.use_place),
         ),
@@ -2570,6 +2585,29 @@ fn violation_message(violation: &MoveViolation) -> String {
         MoveViolationKind::MoveOutOfReference => format!(
             "cannot move `{}` out of a reference: a reference only grants access to the \
              value it points at, never ownership of it",
+            format_place(&violation.use_place),
+        ),
+        MoveViolationKind::WriteThroughSharedCapture => format!(
+            "`{}` is captured by shared reference; use `&var {}`",
+            violation.binding, violation.binding
+        ),
+        MoveViolationKind::WriteToCaptureWithoutVar => format!(
+            "closure writes captured `{0}`; write `var` (the closure then mutates its own copy), stop \
+             mutating it, or share it with `[&var {0}]`",
+            violation.binding
+        ),
+        MoveViolationKind::ConsumedCaptureWithoutOnce => format!(
+            "closure consumes captured `{}`; write `once`",
+            violation.binding
+        ),
+        MoveViolationKind::ImplicitCaptureNotCopy => format!(
+            "closure captures non-`Copy` `{}`; add a capture list",
+            violation.binding
+        ),
+        MoveViolationKind::MoveOutOfBoundedParameter => format!(
+            "cannot move `{}` out of a value of a bounded type parameter: its bounds grant \
+             reading, copying and shared borrows only; clone the field, or take an anonymous \
+             record through a row binder (`<..R>`) to own its fields",
             format_place(&violation.use_place),
         ),
     }
@@ -2608,44 +2646,6 @@ type RecordPatternEntries<'a> = (
     &'a [String],
     &'a [(String, TypedPattern)],
 );
-
-fn bind_pattern_names(pattern: &TypedPattern, into: &mut HashSet<String>) {
-    match pattern {
-        TypedPattern::Binding(name, _, _) => {
-            into.insert(name.clone());
-        }
-        TypedPattern::EnumVariant { fields, .. } | TypedPattern::Struct { fields, .. } => {
-            for (field, _id, _local) in fields {
-                into.insert(field.clone());
-            }
-        }
-        TypedPattern::Record {
-            fields,
-            nested,
-            rest_binding,
-            ..
-        } => {
-            for (field, _local) in fields {
-                into.insert(field.clone());
-            }
-            for (_, sub_pattern) in nested {
-                bind_pattern_names(sub_pattern, into);
-            }
-            if let Some((rest, _)) = rest_binding {
-                into.insert(rest.clone());
-            }
-        }
-        TypedPattern::Array { elems, rest, .. } => {
-            for item in elems {
-                bind_pattern_names(item, into);
-            }
-            if let Some((rest, _)) = rest {
-                into.insert(rest.clone());
-            }
-        }
-        TypedPattern::Wildcard(_) | TypedPattern::Literal(_, _) => {}
-    }
-}
 
 fn root_place_ty_from_expr(expr: &TypedExpr) -> Option<&Type> {
     match expr {

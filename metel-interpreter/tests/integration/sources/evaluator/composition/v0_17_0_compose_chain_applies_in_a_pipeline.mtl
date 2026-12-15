@@ -1,0 +1,7 @@
+fun inc(x: i64) -> i64 { x + 1 }
+fun dbl(x: i64) -> i64 { x * 2 }
+
+fun main() {
+    let f := inc >-> dbl;
+    assert((3 |> f()) == 8);
+}

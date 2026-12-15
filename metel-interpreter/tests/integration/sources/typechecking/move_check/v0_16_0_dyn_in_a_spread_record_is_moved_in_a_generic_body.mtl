@@ -1,0 +1,8 @@
+// v0.16.0 integration: record spread. The spread moves the `dyn` field, which is never `Copy` (RFC-0008)
+// (metel-core#2370).
+aspect Marker;
+fun reuse<T>(r: .{ .d: dyn Marker, .n: i64 }, other: T) {
+    let s := .{ ..r, .n = 1 };
+    let again := r; // ERROR[T0019]
+}
+fun main() {}

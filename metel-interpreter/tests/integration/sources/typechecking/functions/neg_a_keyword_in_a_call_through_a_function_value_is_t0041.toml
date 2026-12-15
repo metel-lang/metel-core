@@ -1,6 +1,6 @@
 [options]
 error = ["T0041"]
-spec = ["spec.functions.keyword-arguments.legality-3"]
+spec = ["spec.functions.keyword-arguments.legality-3", "spec.functions.callable-types.legality-2"]
 
 [expect]
 status = "typecheck_error"

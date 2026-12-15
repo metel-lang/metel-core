@@ -1,0 +1,25 @@
+struct Request<..R> { data: .{ R } }
+
+extend<..Row: !{ .tag }> Request<Row> where Row: .{ .host: String, .port: i64, .. } {
+    fun with_data(self, data: .{ Row }) -> Request<Row> { Request(data = data) }
+    fun get_data(&self, data: .{ Row }) -> .{ Row } { data }
+    fun tagged_port(&self, data: &.{ .tag: i64, Row }) -> i64 { data.port + data.tag }
+    fun bump(&self, data: &var .{ Row }) { data.port = data.port + 1; }
+    fun host<..Rest>(&self, data: &.{ Row }) -> String
+    where Row = ..{ .host: String, Rest } { data.host.clone() }
+    fun independent<..Other>(&self, data: .{ Other }) -> .{ Other } { data }
+}
+
+fun main() {
+    let request := Request(data = .{ .host = "a", .port = 1 });
+    let updated := request.with_data(.{ .port = 2, .host = "b" });
+    assert(updated.data.host == "b");
+    let row := updated.get_data(.{ .host = "c", .port = 3 });
+    assert(row.port == 3);
+    assert(updated.tagged_port(&.{ .tag = 4, .host = "d", .port = 5 }) == 9);
+    var row := .{ .host = "e", .port = 6 };
+    updated.bump(&var row);
+    assert(row.port == 7);
+    assert(updated.host(&row) == "e");
+    assert(updated.independent(.{ .flag = true }).flag);
+}

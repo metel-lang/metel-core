@@ -1,0 +1,7 @@
+fun a(n: i64) -> Option<i64> { Some(value = n) }
+fun b(n: i64) -> i64 { n }
+
+fun main() {
+    // Nothing wraps `b`'s result in `Some`, so the chain's result is not an `Option`.
+    let f := a? >-> b;
+}

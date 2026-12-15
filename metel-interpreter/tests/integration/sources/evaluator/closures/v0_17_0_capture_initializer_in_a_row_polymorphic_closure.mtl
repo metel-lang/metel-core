@@ -1,0 +1,8 @@
+// RFC-0273 legality-34: a closure that is generalized over a row variable keeps its initializer. The initializer is
+// evaluated once when the closure is created, and its type is what the body sees each time it is called.
+fun main() {
+    let k := 3;
+    let get := [bonus = k * 2] |r: .{ .id: i64, .. }| -> i64 { r.id + bonus };
+    assert(get(.{ .id = 1, .extra = true }) == 7);
+    assert(get(.{ .id = 2 }) == 8);
+}

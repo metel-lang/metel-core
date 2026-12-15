@@ -1,0 +1,10 @@
+struct Request<..R> { data: .{ R } }
+
+fun tag<..R: !{ .tag }>(request: Request<R>, data: &.{ .tag: i64, R }) -> i64 {
+    data.tag
+}
+
+fun main() {
+    let request := Request(data = .{ .host = "a" });
+    assert(tag(request, &.{ .tag = 1, .port = 80 }) == 1);
+}

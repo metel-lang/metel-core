@@ -1,21 +1,22 @@
 use super::super::closure_uses::{capture_name, capture_span, collect_closure_body_uses};
+use super::super::conversions::{AssocResolveCtx, type_expr_to_infer_by_identity};
 use super::{
-    AssignTarget, ConstructCtx, Expr, ForInit, GenericArgs, GenericScope, HashMap, InferType,
-    Literal, MetelError, MethodDispatch, Param, Span, Stmt, Substitution, Type, TypeErrorCode,
-    TypeVar, TypedBreakExpr, TypedExpr, TypedForInStmt, TypedForInit, TypedForStmt, TypedLetDecl,
-    TypedMutDecl, TypedReturnExpr, TypedStmt, TypedWhileStmt, UnaryOp,
+    AssignTarget, ConstructCtx, Expr, ForInit, GenericArgs, GenericMethodCall, GenericScope,
+    HashMap, InferType, Literal, MetelError, MethodDispatch, Param, Span, Stmt, Substitution, Type,
+    TypeErrorCode, TypeVar, TypedBreakExpr, TypedExpr, TypedForInStmt, TypedForInit, TypedForStmt,
+    TypedLetDecl, TypedMutDecl, TypedReturnExpr, TypedStmt, TypedWhileStmt, UnaryOp,
     assign_target_to_typed_place, block_result_type, builtin_pattern_method_expr,
     check_fun_call_aspect_arguments, check_fun_call_assoc_eq, check_fun_call_bounds,
     check_fun_call_neg_bounds, check_scheme_aspect_arguments, check_scheme_assoc_eq,
-    check_scheme_bounds, check_scheme_neg_bounds, check_type_does_not_satisfy_bound,
-    check_type_satisfies_bounds, construct_binop, construct_block, construct_call,
-    construct_enum_literal_ty, construct_match, construct_method_args, construct_propagate_error,
-    construct_unaryop, dispatch_for_resolved_method, find_loop_break_type, infer_type_to_type,
+    check_scheme_bounds, check_scheme_neg_bounds, check_type_aspect_arguments,
+    check_type_does_not_satisfy_bound, check_type_satisfies_bounds, construct_binop,
+    construct_block, construct_call, construct_enum_literal_ty, construct_match,
+    construct_method_args, construct_propagate_error, construct_unaryop,
+    dispatch_for_resolved_method, find_loop_break_type, infer_type_to_type,
     instantiate_scheme_for_call, maybe_dyn_coerce, maybe_fn_move_coerce, maybe_singleton_coerce,
     merge_branch_types, peel_type_references, resolve_expected_enum, resolve_generic_method_call,
     resolve_unqualified_variant_expr, resolved_to_type, type_chain_provides_mut_access,
-    type_expr_to_infer_in_scope, type_to_infer, typed_place_ty, unify,
-    unqualified_variant_needs_annotation_error,
+    type_to_infer, typed_place_ty, unify, unqualified_variant_needs_annotation_error,
 };
 use crate::identity::TypeParamId;
 use crate::identity::symbols::SymbolId;
@@ -24,19 +25,19 @@ use crate::identity::symbols::SymbolId;
 fn verify_shared_capture_writes(
     capture_specs: &[crate::data::ast::CaptureSpec],
     writes: &std::collections::BTreeSet<String>,
-) -> Result<(), MetelError> {
+) {
     for capture in capture_specs {
         if let crate::data::ast::CaptureSpec::SharedRef { name, span } = capture
             && writes.contains(name)
         {
-            return Err(MetelError::type_error(
+            crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
                 TypeErrorCode::T0028,
                 super::super::closure_uses::shared_ref_write_message(name),
                 span,
             ));
+            return;
         }
     }
-    Ok(())
 }
 
 /// Legality-25, second half, after `once` verification (legality-19): a write to a by-value
@@ -45,15 +46,15 @@ fn verify_shared_capture_writes(
 /// (the set the `Copy` check walks).
 fn verify_var_for_capture_writes(
     capture_specs: &[crate::data::ast::CaptureSpec],
-    call_mutation: crate::data::types::CallMutation,
+    write_permitted: bool,
     listed: &std::collections::BTreeSet<String>,
     writes: &std::collections::BTreeSet<String>,
     use_site: &dyn Fn(&str) -> Span,
     span: &Span,
     ctx: &ConstructCtx,
-) -> Result<(), MetelError> {
-    if call_mutation == crate::data::types::CallMutation::Mutating {
-        return Ok(());
+) {
+    if write_permitted {
+        return;
     }
     for name in writes {
         let is_by_value_capture = if capture_specs.is_empty() {
@@ -62,14 +63,208 @@ fn verify_var_for_capture_writes(
             listed.contains(name)
         };
         if is_by_value_capture {
-            return Err(MetelError::type_error(
+            crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
                 TypeErrorCode::T0028,
                 super::super::closure_uses::var_required_message(name),
                 span,
             ));
+            return;
         }
     }
+}
+
+/// RFC-0273: the typed initializers of a capture list, parallel to it (`None` for an item that is not one). They are
+/// expressions of the enclosing scope, typed in the written order with no expected type, before the closure's own scope
+/// opens, so their moves stay in the enclosing flow.
+#[inline(never)]
+pub(super) fn construct_capture_inits(
+    captures: &[crate::data::ast::CaptureSpec],
+    asserts_copy: bool,
+    ctx: &mut ConstructCtx,
+) -> Result<Vec<Option<TypedExpr>>, MetelError> {
+    use crate::data::ast::CaptureSpec;
+    let mut inits: Vec<Option<TypedExpr>> = Vec::with_capacity(captures.len());
+    for capture in captures {
+        inits.push(match capture {
+            CaptureSpec::Init { value, .. } => {
+                let init = construct_expr(value, None, ctx)?;
+                // Closures dynamics-15: the initializer is consumed at its own position, so a partial move in it
+                // narrows the binding for the items after it, as a `let` would (metel-core#2406).
+                ctx.note_consumed(&init);
+                Some(init)
+            }
+            _ => None,
+        });
+    }
+    for (capture, init) in captures.iter().zip(&inits) {
+        // Closures legality-35: a reference into the environment of an enclosing closure cannot be captured, however it
+        // is held: `[&x]` is `T0030` directly (verify_capture_specs), and so is a local that holds one, or an
+        // initializer that is one.
+        let (name, span, held) = match (capture, init) {
+            (CaptureSpec::Init { name, span, .. }, Some(init)) => {
+                (name, span, ctx.refers_into_enclosing_environment(init))
+            }
+            (CaptureSpec::Owned { name, span }, _) => (
+                name,
+                span,
+                ctx.binding_id_at(span)
+                    .is_some_and(|binding| ctx.environment_references.contains(&binding)),
+            ),
+            _ => continue,
+        };
+        if held {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0030,
+                format!(
+                    "cannot capture `{name}`: it refers into an enclosing closure's environment"
+                ),
+                span,
+            ));
+        }
+        // `copy` asserts that every capture is `Copy` (RFC-0219), and an initializer's type is only known here.
+        if asserts_copy
+            && let (CaptureSpec::Init { name, span, .. }, Some(init)) = (capture, init)
+            && !ctx.registry.type_is_copy(ctx.current_module, init.ty())
+        {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0001,
+                format!(
+                    "this closure is written `copy`, but its capture `{name}` is not copyable: `{name}` has type `{}`, \
+                     which is not `Copy`. A `copy` closure's captures must all be `Copy`; drop `copy` to let the closure \
+                     be move-only",
+                    init.ty()
+                ),
+                span,
+            ));
+        }
+    }
+    Ok(inits)
+}
+
+/// The captures of a closure about to be constructed, sorted by how it holds them.
+fn called_captures_of(
+    captures: &[crate::data::ast::CaptureSpec],
+    ctx: &ConstructCtx,
+) -> super::CalledCaptures {
+    let mut called = super::CalledCaptures::default();
+    for capture in captures {
+        let Some(binding) = ctx.binding_id_at(capture_span(capture)) else {
+            continue;
+        };
+        match capture {
+            crate::data::ast::CaptureSpec::Owned { .. }
+            | crate::data::ast::CaptureSpec::Init { .. }
+            | crate::data::ast::CaptureSpec::Clone { .. } => called.by_value.insert(binding),
+            crate::data::ast::CaptureSpec::SharedRef { .. } => {
+                called.by_shared_reference.insert(binding)
+            }
+            crate::data::ast::CaptureSpec::MutRef { .. } => {
+                called.by_exclusive_reference.insert(binding)
+            }
+        };
+    }
+    called
+}
+
+/// Legality-8 and legality-25 for the captures a closure calls, `once` before `var`
+/// (legality-19).
+fn verify_called_captures(
+    called: &super::CalledCaptures,
+    call_multiplicity: crate::data::types::CallMultiplicity,
+    call_mutation: crate::data::types::CallMutation,
+    span: &Span,
+) -> Result<(), MetelError> {
+    if let Some(name) = &called.consumed_through_reference {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0019,
+            super::super::closure_uses::once_call_of_reference_capture_message(name),
+            span,
+        ));
+    }
+    if call_multiplicity != crate::data::types::CallMultiplicity::Once
+        && let Some(name) = &called.consumed
+    {
+        crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
+            TypeErrorCode::T0027,
+            super::super::closure_uses::once_required_message(name),
+            span,
+        ));
+        return Ok(());
+    }
+    if let Some(name) = &called.mutated_through_shared {
+        crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
+            TypeErrorCode::T0028,
+            super::super::closure_uses::shared_ref_write_message(name),
+            span,
+        ));
+        return Ok(());
+    }
+    if call_mutation != crate::data::types::CallMutation::Mutating
+        && call_multiplicity != crate::data::types::CallMultiplicity::Once
+        && let Some(name) = &called.mutated
+    {
+        crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
+            TypeErrorCode::T0028,
+            super::super::closure_uses::var_required_message(name),
+            span,
+        ));
+    }
     Ok(())
+}
+
+/// The names the closure holds by value, which are the ones a write needs permission for.
+fn by_value_capture_names(
+    capture_specs: &[crate::data::ast::CaptureSpec],
+) -> std::collections::BTreeSet<String> {
+    capture_specs
+        .iter()
+        .filter(|capture| {
+            matches!(
+                capture,
+                crate::data::ast::CaptureSpec::Owned { .. }
+                    | crate::data::ast::CaptureSpec::Init { .. }
+                    | crate::data::ast::CaptureSpec::Clone { .. }
+            )
+        })
+        .map(capture_name)
+        .map(str::to_string)
+        .collect()
+}
+
+/// A by-value use of an owned non-Copy capture (returned, bound, passed on) consumes the environment field,
+/// which makes the literal `once`. Where nothing infers that, the literal has to say so (legality-8).
+fn verify_consumed_captures_are_once(
+    capture_specs: &[crate::data::ast::CaptureSpec],
+    params: &[Param],
+    body: &crate::data::ast::Block,
+    span: &Span,
+    ctx: &ConstructCtx,
+) {
+    let mut consumed = Vec::new();
+    let mut consume_bound: std::collections::BTreeSet<String> =
+        params.iter().map(|param| param.name.clone()).collect();
+    super::super::closure_uses::collect_consumed_names(body, &mut consume_bound, &mut consumed);
+    let by_value = by_value_capture_names(capture_specs);
+    for used in &consumed {
+        // A bare `&var` argument is a reborrow, not a move of the capture (legality-31).
+        if used.bare_argument.is_some()
+            && matches!(ctx.consumed_type(used), Some(Type::MutReference(_)))
+        {
+            continue;
+        }
+        if by_value.contains(&used.name)
+            && ctx
+                .consumed_type(used)
+                .is_some_and(|ty| !ctx.registry.type_is_copy(ctx.current_module, &ty))
+        {
+            crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
+                TypeErrorCode::T0027,
+                super::super::closure_uses::once_required_message(&used.name),
+                span,
+            ));
+            return;
+        }
+    }
 }
 
 // arch-implements: ["arch.move-check.requirement-3"]
@@ -82,7 +277,7 @@ fn verify_closure_capture_list(
     span: &Span,
     ctx: &mut ConstructCtx,
 ) -> Result<Vec<crate::data::ast::CaptureSpec>, MetelError> {
-    verify_capture_specs(capture_specs, call_mutation, ctx)?;
+    verify_capture_specs(capture_specs, ctx)?;
     let mut bound: std::collections::BTreeSet<String> =
         params.iter().map(|param| param.name.clone()).collect();
     let mut reads = std::collections::BTreeSet::new();
@@ -113,10 +308,10 @@ fn verify_closure_capture_list(
             if !ctx.has_local_binding(&use_site(name)) {
                 continue;
             }
-            let Some(ty) = ctx.lookup_at(&use_site(name)) else {
+            let Some(ty) = ctx.capture_entry_type(&use_site(name)) else {
                 continue;
             };
-            if !ctx.registry.type_is_copy(ctx.current_module, ty) {
+            if !ctx.registry.type_is_copy(ctx.current_module, &ty) {
                 return Err(MetelError::type_error(
                     TypeErrorCode::T0026,
                     format!("closure captures non-`Copy` `{name}`; add a capture list"),
@@ -136,40 +331,31 @@ fn verify_closure_capture_list(
         }
     }
 
-    verify_shared_capture_writes(capture_specs, &writes)?;
+    verify_shared_capture_writes(capture_specs, &writes);
 
     // A by-value use of an owned non-Copy capture (returned, bound, passed on) consumes the
     // environment field. RFC-0134 requires that capability to be written as `once`; reads in
     // non-consuming positions stay many.
     if call_multiplicity != crate::data::types::CallMultiplicity::Once {
-        let mut consumed = Vec::new();
-        let mut consume_bound: std::collections::BTreeSet<String> =
-            params.iter().map(|param| param.name.clone()).collect();
-        super::super::closure_uses::collect_consumed_names(body, &mut consume_bound, &mut consumed);
-        for (name, use_span) in &consumed {
-            if capture_specs.iter().any(|capture| {
-                matches!(capture, crate::data::ast::CaptureSpec::Owned { name: captured, .. } if captured == name)
-            }) && ctx.lookup_at(use_span).is_some_and(|ty| {
-                !ctx.registry.type_is_copy(ctx.current_module, ty)
-            }) {
-                return Err(MetelError::type_error(
-                    TypeErrorCode::T0027,
-                    super::super::closure_uses::once_required_message(name),
-                    span,
-                ));
-            }
-        }
+        verify_consumed_captures_are_once(capture_specs, params, body, span, ctx);
     }
 
+    // A written `var` or `once`, or a `var` or `once` slot, permits a write to a by-value capture
+    // (legality-25): `once` is above `var` on the capability chain.
+    let write_permitted = call_mutation == crate::data::types::CallMutation::Mutating
+        || call_multiplicity == crate::data::types::CallMultiplicity::Once;
+    // A write through a `[&var x]` capture is the capture's own business: only a by-value capture
+    // needs the permission.
+    let by_value_listed = by_value_capture_names(capture_specs);
     verify_var_for_capture_writes(
         capture_specs,
-        call_mutation,
-        &listed,
+        write_permitted,
+        &by_value_listed,
         &writes,
         &use_site,
         span,
         ctx,
-    )?;
+    );
 
     // An implicit (no `[...]` list) closure's free variables are, by the
     // Copy check above, all Copy-typed — materialize the genuinely *local*
@@ -207,7 +393,6 @@ fn verify_closure_capture_list(
 // arch-implements: ["arch.move-check.requirement-3"]
 fn verify_capture_specs(
     capture_specs: &[crate::data::ast::CaptureSpec],
-    call_mutation: crate::data::types::CallMutation,
     ctx: &ConstructCtx,
 ) -> Result<(), MetelError> {
     for capture in capture_specs {
@@ -223,13 +408,6 @@ fn verify_capture_specs(
                 return Err(MetelError::type_error(
                     TypeErrorCode::T0028,
                     format!("`{name}` must be a `var` binding for a `&var` capture"),
-                    span,
-                ));
-            }
-            if call_mutation != crate::data::types::CallMutation::Mutating {
-                return Err(MetelError::type_error(
-                    TypeErrorCode::T0028,
-                    "a `&var` capture makes this closure `var`; write the `var` qualifier: `[...] var |...| { ... }`",
                     span,
                 ));
             }
@@ -422,18 +600,318 @@ pub(super) fn construct_stmt(stmt: &Stmt, ctx: &mut ConstructCtx) -> Result<Type
     }
 }
 
-// Exhaustive match over every AST/type-system variant; splitting it up would
-// scatter one coherent dispatch table across many small functions with no
-// real gain in clarity.
-#[allow(clippy::too_many_lines)]
 // arch-implements: ["arch.type-construction.requirement-6"]
 pub(super) fn construct_expr(
     expr: &Expr,
     expected_ty: Option<&Type>,
     ctx: &mut ConstructCtx,
 ) -> Result<TypedExpr, MetelError> {
+    let typed = construct_expr_with_input(expr, expected_ty, ctx)?;
+    super::calls::note_captured_receiver(&typed, ctx);
+    Ok(typed)
+}
+
+/// A closure literal (closures legality-1 to -36, RFC-0273). Out of line: it is the largest arm of `construct_expr`, and
+/// expressions nest through it, so keeping it in that function's own frame made every level of nesting cost more stack.
+// clippy-allow: one literal, one capability and capture analysis; splitting it would scatter that single flow.
+#[allow(clippy::too_many_lines)]
+#[inline(never)]
+fn construct_closure_expr(
+    expr: &Expr,
+    expected_ty: Option<&Type>,
+    ctx: &mut ConstructCtx,
+) -> Result<TypedExpr, MetelError> {
+    let Expr::Closure {
+        captures,
+        call_multiplicity,
+        call_mutation,
+        asserts_copy,
+        params,
+        return_type,
+        body,
+        span,
+    } = expr
+    else {
+        return Err(MetelError::internal(
+            "construct_closure_expr: not a closure",
+        ));
+    };
+    if *asserts_copy && let Some(err) = super::closure_copy_assertion_error(captures, ctx) {
+        return Err(err);
+    }
+    let (effective_multiplicity, effective_mutation) = match expected_ty {
+        Some(Type::Fun(_, _, expected_multiplicity, _, expected_mutation)) => {
+            (*expected_multiplicity, *expected_mutation)
+        }
+        _ if ctx.resolved_facts.closure_is_inferred_once(span) => {
+            (crate::data::types::CallMultiplicity::Once, *call_mutation)
+        }
+        _ if ctx.resolved_facts.closure_is_inferred_var(span) => (
+            *call_multiplicity,
+            crate::data::types::CallMutation::Mutating,
+        ),
+        _ => (*call_multiplicity, *call_mutation),
+    };
+    // A literal that consumes its environment is `once` whatever slot it fills (legality-8): a slot
+    // that asks for less is an error naming the capture, not a silent narrowing.
+    if let Some(Type::Fun(..)) = expected_ty
+        && effective_multiplicity != crate::data::types::CallMultiplicity::Once
+        && let Some(name) = ctx.resolved_facts.closure_once_reason(span)
+    {
+        crate::pipeline::type_checking::defer_capability_diagnostic(MetelError::type_error(
+            TypeErrorCode::T0027,
+            super::super::closure_uses::once_required_message(name),
+            span,
+        ));
+    }
+    // A `[&var x]` capture writes through the capture, which is `var` evidence (legality-25). A
+    // slot that asks for less than `var` is an error naming the capture; with no slot the literal
+    // is `var` without writing it.
+    let exclusive_capture = captures
+        .iter()
+        .find(|capture| matches!(capture, crate::data::ast::CaptureSpec::MutRef { .. }));
+    if let Some(capture) = exclusive_capture
+        && let Some(Type::Fun(..)) = expected_ty
+        && effective_mutation != crate::data::types::CallMutation::Mutating
+        && effective_multiplicity != crate::data::types::CallMultiplicity::Once
+    {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0028,
+            "a `&var` capture makes this closure `var`, and the slot it fills asks for less: \
+                     take it by `[&var ...]` into a `var` or `once` function type, or capture by value",
+            capture_span(capture),
+        ));
+    }
+    let type_mutation = if exclusive_capture.is_some() {
+        crate::data::types::CallMutation::Mutating
+    } else {
+        effective_mutation
+    };
+    // For an implicit (no `[...]` list) closure, this also
+    // materializes the body's free Copy-typed variables as
+    // `CaptureSpec::Clone` entries, each resolvable to its enclosing
+    // binding's `LocalId` (metel-core#1096) — `captures` itself
+    // stays empty (the AST, and every other reader of it, is
+    // unaffected); only the typed IR built below sees the
+    // materialized list.
+    let effective_captures = verify_closure_capture_list(
+        captures,
+        effective_multiplicity,
+        effective_mutation,
+        params,
+        body,
+        span,
+        ctx,
+    )?;
+    let capture_inits = construct_capture_inits(captures, *asserts_copy, ctx)?;
+    let param_types: Vec<Type> = params
+                .iter()
+                .map(|p| {
+                    p.type_ann.as_ref().map_or_else(
+                        || {
+                            // Pass 1 solved this parameter from the expected function type
+                            // or the body (metel-core#1624).
+                            ctx.resolved_facts
+                                .closure_param_type(&p.span)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    MetelError::type_error(
+                                        TypeErrorCode::T0002,
+                                        format!(
+                                            "closure parameter `{}` has no determined type; \
+                                             add an annotation or give the closure an expected function type",
+                                            p.name
+                                        ),
+                                        &p.span,
+                                    )
+                                })
+                        },
+                        |ann| {
+                            resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, &p.span)
+                        },
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+    // The return type Pass 1 solved, else the written annotation. Reconstructing a generic body at a call
+    // carries no Pass 1 facts, so an unannotated closure's return type is then read off its body
+    // (metel-core#2085): defaulting to `()` typed `let r := g();` as `()` and `r + 1` failed as I0010.
+    let known_ret = if let Some(inferred) = ctx.resolved_facts.closure_return_type(span) {
+        Some(inferred.clone())
+    } else {
+        return_type
+            .as_ref()
+            .map(|ann| resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, span))
+            .transpose()?
+    };
+    let use_multiplicity =
+        if captures
+            .iter()
+            .zip(&capture_inits)
+            .all(|(capture, init)| match capture {
+                crate::data::ast::CaptureSpec::SharedRef { .. } => true,
+                crate::data::ast::CaptureSpec::MutRef { .. } => false,
+                crate::data::ast::CaptureSpec::Init { .. } => init
+                    .as_ref()
+                    .is_some_and(|init| ctx.registry.type_is_copy(ctx.current_module, init.ty())),
+                crate::data::ast::CaptureSpec::Owned { span, .. }
+                | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx
+                    .lookup_at(span)
+                    .is_some_and(|ty| ctx.registry.type_is_copy(ctx.current_module, ty)),
+            })
+        {
+            crate::data::types::UseMultiplicity::Copy
+        } else {
+            crate::data::types::UseMultiplicity::Move
+        };
+    let mut capture_entry_types = ctx.capture_entry_types(&effective_captures);
+    for (entry, init) in capture_entry_types.iter_mut().zip(&capture_inits) {
+        if let Some(init) = init {
+            *entry = Some(init.ty().clone());
+        }
+    }
+    // Construct with the entry row state. Writes and moves in the closure
+    // affect its environment when called, so they cannot escape this pass.
+    let entry_flow = ctx.flow.clone();
+    ctx.push_scope();
+    for (capture, init) in captures.iter().zip(&capture_inits) {
+        if let (crate::data::ast::CaptureSpec::Init { name, span, .. }, Some(init)) =
+            (capture, init)
+        {
+            ctx.bind(name, span, init.ty().clone());
+        }
+    }
+    let owned_captures = captures
+        .iter()
+        .filter_map(|capture| match capture {
+            crate::data::ast::CaptureSpec::Owned { span, .. }
+            | crate::data::ast::CaptureSpec::Init { span, .. }
+            | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx.binding_id_at(span),
+            crate::data::ast::CaptureSpec::SharedRef { .. }
+            | crate::data::ast::CaptureSpec::MutRef { .. } => None,
+        })
+        .collect();
+    let called = called_captures_of(&effective_captures, ctx);
+    ctx.enter_closure(owned_captures, called);
+    for (p, ty) in params.iter().zip(param_types.iter()) {
+        ctx.bind(&p.name, &p.span, ty.clone());
+    }
+    // Without this, unmentioned type params in variant literals (e.g. the
+    // E in Result::Ok inside a ()->Result<T,E>) have no hint and fail T0002.
+    let body_expected = known_ret.as_ref();
+    // Push the closure's own return type so an explicit `return` inside its
+    // body (constructed via `construct_stmt`'s `Stmt::Return` arm) compares
+    // against the closure's declared type, not whatever enclosing function's
+    // return type happened to be in scope (declared-type coercions
+    // such as dyn erasure and singleton coercion at `return` rely on this being
+    // correct).
+    let saved_return = ctx.push_return_type(known_ret.clone());
+    let saved_loop_depth = ctx.push_loop_depth_reset();
+    let typed_body = construct_block(body, body_expected, ctx)?;
+    let ret_ty = known_ret.unwrap_or_else(|| {
+        typed_body
+            .tail
+            .as_ref()
+            .map_or_else(Type::unit, |tail| tail.ty().clone())
+    });
+    ctx.pop_loop_depth(saved_loop_depth);
+    ctx.pop_return_type(saved_return);
+    let called = ctx.exit_closure();
+    ctx.pop_scope();
+    ctx.flow = entry_flow;
+    verify_called_captures(&called, effective_multiplicity, effective_mutation, span)?;
+    let ty = Type::Fun(
+        param_types,
+        Box::new(ret_ty),
+        effective_multiplicity,
+        use_multiplicity,
+        // `once var` is `once` (closures legality-29).
+        if effective_multiplicity == crate::data::types::CallMultiplicity::Once {
+            crate::data::types::CallMutation::Reading
+        } else {
+            type_mutation
+        },
+    );
+    Ok(TypedExpr::Closure {
+        capture_ids: ctx.capture_local_ids(&effective_captures),
+        capture_entry_types,
+        capture_inits,
+        captures: effective_captures,
+        call_multiplicity: effective_multiplicity,
+        call_mutation: effective_mutation,
+        params: params.clone(),
+        param_ids: ctx.param_local_ids(params),
+        return_type: return_type.clone(),
+        body: typed_body,
+        ty,
+        span: span.clone(),
+    })
+}
+
+/// Construct an expression, building a pipeline stage's input before the stage itself.
+fn construct_expr_with_input(
+    expr: &Expr,
+    expected_ty: Option<&Type>,
+    ctx: &mut ConstructCtx,
+) -> Result<TypedExpr, MetelError> {
+    if let Some((span, input)) = &ctx.prepared_pipeline_input
+        && span == expr.span()
+    {
+        return Ok(input.clone());
+    }
+    let Expr::MethodCall {
+        input_first: true,
+        args,
+        ..
+    } = expr
+    else {
+        return construct_expr_inner(expr, expected_ty, ctx);
+    };
+    let input = &args[0];
+    if ctx
+        .prepared_pipeline_input
+        .as_ref()
+        .is_some_and(|(span, _)| span == input.span())
+    {
+        // Keyword binding rebuilds the same call with the same input.
+        return construct_expr_inner(expr, expected_ty, ctx);
+    }
+    let hint = ctx
+        .resolved_facts
+        .definition_expression_types()
+        .get(input.span())
+        .and_then(|inferred| resolved_to_type(inferred, ctx.subst, input.span()).ok());
+    let typed_input = construct_expr(input, hint.as_ref(), ctx)?;
+    if !matches!(typed_input.ty(), Type::MutReference(_)) {
+        ctx.note_consumed(&typed_input);
+    }
+    let outer = ctx
+        .prepared_pipeline_input
+        .replace((input.span().clone(), typed_input));
+    let result = construct_expr_inner(expr, expected_ty, ctx);
+    ctx.prepared_pipeline_input = outer;
+    result
+}
+
+// Exhaustive match over every AST/type-system variant; splitting it up would
+// scatter one coherent dispatch table across many small functions with no
+// real gain in clarity.
+#[allow(clippy::too_many_lines)]
+fn construct_expr_inner(
+    expr: &Expr,
+    expected_ty: Option<&Type>,
+    ctx: &mut ConstructCtx,
+) -> Result<TypedExpr, MetelError> {
     match expr {
         Expr::Literal(lit, span) => ctx.construct_literal_expr(lit, expected_ty, span, false),
+        Expr::ParamAbsent { operand, span } => Ok(TypedExpr::UnaryOp(
+            crate::data::ast::UnaryOp::Absent,
+            Box::new(construct_expr(operand, None, ctx)?),
+            Type::Boolean,
+            span.clone(),
+        )),
+        Expr::UseDefaults(_) => Err(MetelError::internal(
+            "a call's final `..` reached construction unbound",
+        )),
         Expr::Ident(name, span) => {
             if let Some(ty) = ctx.lookup_at(span).cloned() {
                 // RFC-0137 slice 2 (metel-core#858): a binding with a field moved
@@ -445,30 +923,6 @@ pub(super) fn construct_expr(
                     ty,
                     span.clone(),
                 ));
-            }
-            if let Some(fields) = ctx.get_struct_fields(name)
-                && fields.is_empty()
-            {
-                let ty = if let Some(Type::Named(expected_name, ..)) = expected_ty {
-                    if expected_name == name {
-                        expected_ty.cloned().unwrap_or_else(|| {
-                            Type::Named(name.clone(), vec![], crate::data::types::NominalId::NONE)
-                        })
-                    } else {
-                        Type::Named(name.clone(), vec![], crate::data::types::NominalId::NONE)
-                    }
-                } else {
-                    Type::Named(name.clone(), vec![], crate::data::types::NominalId::NONE)
-                };
-                return Ok(TypedExpr::StructLiteral {
-                    path: vec![name.clone()],
-                    fields: vec![],
-                    ty,
-                    type_id: ctx.type_symbol_id(name),
-                    // A field-less *struct*, not an enum variant.
-                    variant_id: None,
-                    span: span.clone(),
-                });
             }
             if ctx.can_be_unqualified_variant(name) {
                 return resolve_unqualified_variant_expr(name, expected_ty, span, ctx);
@@ -591,11 +1045,16 @@ pub(super) fn construct_expr(
                     span,
                 ));
             }
-            Err(MetelError::type_error(
-                TypeErrorCode::T0003,
-                format!("undefined name `{name}`"),
-                span,
-            ))
+            let message = match ctx.get_struct_fields(name) {
+                Some(fields) => {
+                    crate::pipeline::type_checking::inference::expressions::struct_name_as_value(
+                        name,
+                        fields.is_empty(),
+                    )
+                }
+                None => format!("undefined name `{name}`"),
+            };
+            Err(MetelError::type_error(TypeErrorCode::T0003, message, span))
         }
         Expr::ResolvedPath {
             resolved,
@@ -623,7 +1082,7 @@ pub(super) fn construct_expr(
         }
         Expr::BinOp(lhs, op, rhs, span) => construct_binop(lhs, op, rhs, span, ctx),
         // RFC-0223: a keyword argument has the type of its value; the call that holds it binds it to
-        // a parameter (an overloaded call constructs its arguments as written to select a candidate).
+        // a parameter.
         Expr::NamedArg { value, .. } => construct_expr(value, expected_ty, ctx),
         Expr::UnaryOp(op, operand, span) => {
             // For negation, propagate expected_ty to the operand so `-100` in
@@ -656,7 +1115,12 @@ pub(super) fn construct_expr(
                         .find(|(expected_name, _)| expected_name == name)
                         .map(|(_, ty)| ty)
                 });
-                typed_fields.push((name.clone(), construct_expr(expr, hint, ctx)?));
+                let value = construct_expr(expr, hint, ctx)?;
+                let value = match hint {
+                    Some(hint) => maybe_dyn_coerce(hint, value, expr.span(), ctx)?,
+                    None => value,
+                };
+                typed_fields.push((name.clone(), value));
             }
             let typed_spread = spread
                 .as_ref()
@@ -778,7 +1242,8 @@ pub(super) fn construct_expr(
                 .iter()
                 .map(|e| construct_expr(e, None, ctx))
                 .collect::<Result<_, _>>()?;
-            let elem_ty = typed[0].ty().clone();
+            let elem_tys: Vec<Type> = typed.iter().map(|elem| elem.ty().clone()).collect();
+            let elem_ty = super::patterns::merge_branch_types(&elem_tys, span);
             // RFC-0053/RFC-0177: a literal owns its elements and retains its
             // statically known length. Coercion to `[T]` is inserted only when
             // an enclosing use site explicitly requires the view type.
@@ -819,39 +1284,59 @@ pub(super) fn construct_expr(
             type_args,
             args,
             span,
-        } if super::super::overload::callee_name(callee)
-            .is_some_and(|name| ctx.has_struct_named(name)) =>
-        {
-            // RFC-0100 sections 2/5/6 (metel-core#2199): a call whose callee names a struct
-            // constructs it instead of invoking a function -- checked ahead of the
-            // keyword-call arm below, which otherwise assumes any callee it sees is a function
-            // value with declared parameter names. `construct_call`'s own struct-construction
-            // branch binds positional/keyword arguments to the struct's field names directly,
-            // so the raw, unrewritten arguments pass straight through.
-            construct_call(callee, type_args, args, span, expected_ty, ctx)
+            input_first,
+        } if super::calls::construction_of(callee, ctx).is_some() => {
+            // RFC-0100 (metel-core#2199/#2201): a call that constructs is checked ahead of the
+            // keyword-call arm below, which assumes any callee it sees is a function value with
+            // declared parameter names. `construct_call` builds the brace literal it is
+            // equivalent to, so the raw, unrewritten arguments pass straight through.
+            construct_call(
+                callee,
+                type_args,
+                args,
+                span,
+                expected_ty,
+                ctx,
+                *input_first,
+            )
         }
         Expr::Call {
             callee,
             type_args,
             args,
             span,
+            input_first,
         } if super::super::keyword_binding::has_keyword(args)
-            && keyword_callee_is_defined(callee, ctx)
-            && !super::super::overload::callee_name(callee)
-                .is_some_and(|name| ctx.overloads.contains_key(name)) =>
+            && keyword_callee_is_defined(callee, ctx) =>
         {
             // RFC-0223: construct the ordinary positional call the keyword call is equivalent to.
             let names = ctx
                 .identity
                 .binding_spans
                 .get(callee.span())
-                .and_then(crate::identity::BindingId::as_global)
-                .and_then(|symbol| ctx.identity.binding_spans.callee_params(symbol));
+                .and_then(|binding| ctx.identity.binding_spans.callee_params(binding));
+            let defaults = ctx
+                .identity
+                .binding_spans
+                .get(callee.span())
+                .and_then(|binding| ctx.identity.binding_spans.callee_defaults(binding));
             let methods = ctx.identity.binding_spans.method_params();
             let positional = super::super::keyword_binding::positional_for_call(
-                callee, args, span, names, &methods,
+                callee, args, span, names, defaults, &methods,
             )?;
-            let call = construct_call(callee, type_args, &positional.args, span, expected_ty, ctx)?;
+            let callee = super::super::keyword_binding::callee_calling(
+                callee,
+                positional.companion.as_deref(),
+            );
+            let call = construct_call(
+                &callee,
+                type_args,
+                &positional.args,
+                span,
+                expected_ty,
+                ctx,
+                *input_first,
+            )?;
             if let TypedExpr::Call { args, .. } = &call {
                 for arg in args {
                     ctx.note_consumed(arg);
@@ -867,8 +1352,17 @@ pub(super) fn construct_expr(
             type_args,
             args,
             span,
+            input_first,
         } => {
-            let call = construct_call(callee, type_args, args, span, expected_ty, ctx)?;
+            let call = construct_call(
+                callee,
+                type_args,
+                args,
+                span,
+                expected_ty,
+                ctx,
+                *input_first,
+            )?;
             // RFC-0137 slice 2: a by-value argument that is a partial move of a
             // struct field narrows the base binding from here on.
             if let TypedExpr::Call { args, .. } = &call {
@@ -948,10 +1442,13 @@ pub(super) fn construct_expr(
                     // RFC-0078: prefer whichever branch's type isn't `!` — a
                     // diverging branch (e.g. a `return`-only `then`) must not mask
                     // the other branch's real type; only `!` if both diverge.
-                    let ty = merge_branch_types(&[
-                        block_result_type(&then_branch),
-                        block_result_type(&typed_else),
-                    ]);
+                    let ty = merge_branch_types(
+                        &[
+                            block_result_type(&then_branch),
+                            block_result_type(&typed_else),
+                        ],
+                        span,
+                    );
                     (Some(typed_else), ty)
                 }
                 None => (None, Type::unit()),
@@ -985,6 +1482,15 @@ pub(super) fn construct_expr(
                 },
                 _ => None,
             };
+            if matches!(target, AssignTarget::Deref { .. })
+                && matches!(value_hint, Some(Type::Dyn { .. }))
+            {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0006,
+                    "cannot replace the entire value through an erased borrow",
+                    span,
+                ));
+            }
             let typed_value = construct_expr(value, value_hint.as_ref(), ctx)?;
             // RFC-0008 §6: reassigning an existing `dyn Aspect` binding needs
             // the same coercion its original `let`/`var` got.
@@ -1110,6 +1616,7 @@ pub(super) fn construct_expr(
             type_args,
             args,
             span,
+            input_first,
         } if super::super::keyword_binding::has_keyword(args) => {
             // RFC-0223: construct the ordinary positional method call the keyword call is equivalent to.
             let methods = ctx.identity.binding_spans.method_params();
@@ -1134,8 +1641,9 @@ pub(super) fn construct_expr(
             )?;
             let call = construct_expr(
                 &Expr::MethodCall {
+                    input_first: *input_first,
                     receiver: receiver.clone(),
-                    method: method.clone(),
+                    method: positional.companion.unwrap_or_else(|| method.clone()),
                     type_args: type_args.clone(),
                     args: positional.args,
                     span: span.clone(),
@@ -1154,7 +1662,9 @@ pub(super) fn construct_expr(
             type_args,
             args,
             span,
+            input_first,
         } => {
+            let order = crate::data::typed_ast::CallOrder::from_input_first(*input_first);
             let typed_receiver = construct_expr(receiver, None, ctx)?;
             // Peel references before the builtin-pattern gate, matching what the
             // scheme-based path below already does and what
@@ -1192,7 +1702,11 @@ pub(super) fn construct_expr(
                 Some(
                     type_args
                         .iter()
-                        .map(|te| infer_type_to_type(&ctx.type_expr_to_infer_ctx(te), span))
+                        // A generic caller's own type parameter, solved through the rebuilt body's
+                        // substitution (`w.with::<U>()`, metel-core#2500).
+                        .map(|te| {
+                            resolved_to_type(&ctx.type_expr_to_infer_ctx(te), ctx.subst, span)
+                        })
                         .collect::<Result<_, _>>()?,
                 )
             };
@@ -1213,10 +1727,17 @@ pub(super) fn construct_expr(
                     ));
                 }
                 let receiver_type_args = [elem.as_ref().clone()];
-                let (method_fun_ty, typed_args, winning_aspect, _) = resolve_generic_method_call(
+                let GenericMethodCall {
+                    ty: method_fun_ty,
+                    args: typed_args,
+                    aspect: winning_aspect,
+                    type_arguments,
+                    ..
+                } = resolve_generic_method_call(
                     &candidates,
                     &receiver_type_args,
                     explicit_method_tys.as_deref(),
+                    expected_ty,
                     args,
                     method,
                     span,
@@ -1241,12 +1762,14 @@ pub(super) fn construct_expr(
                 };
                 let dispatch = dispatch_for_resolved_method(ctx, winning_aspect.as_deref());
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: typed_args,
                     ty: ret_ty,
                     impl_site: None,
                     dispatch,
+                    type_arguments,
                     span: span.clone(),
                 });
             }
@@ -1255,18 +1778,18 @@ pub(super) fn construct_expr(
             // so the clone is the copy the runtime performs. Inference has already rejected any other case.
             if method == "clone"
                 && args.is_empty()
-                && let residual @ Type::Residual { brand, .. } =
-                    peel_type_references(typed_receiver.ty())
-                && !ctx.registry.brand_is_record(ctx.current_module, brand)
+                && let residual @ Type::Residual { .. } = peel_type_references(typed_receiver.ty())
             {
                 let ty = residual.clone();
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: Vec::new(),
                     ty,
                     impl_site: None,
                     dispatch: MethodDispatch::Dynamic,
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -1291,8 +1814,10 @@ pub(super) fn construct_expr(
                     method,
                     args,
                     explicit_method_tys.as_deref(),
+                    expected_ty,
                     span,
                     ctx,
+                    order,
                 );
             }
 
@@ -1310,12 +1835,14 @@ pub(super) fn construct_expr(
                     .map(|a| construct_expr(a, None, ctx))
                     .collect::<Result<_, _>>()?;
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: typed_args,
                     ty: Type::Never,
                     impl_site: None,
                     dispatch: crate::data::typed_ast::MethodDispatch::Dynamic,
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -1330,26 +1857,50 @@ pub(super) fn construct_expr(
             // separate pass) resolves it to `Aspect { aspect_id }` by inspecting
             // the receiver's own `Type::Dyn`, the same way the concrete-struct
             // fast path below defers to elaboration too.
-            if let Type::Dyn { aspect, type_args } = peel_type_references(typed_receiver.ty()) {
+            if let Type::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } = peel_type_references(typed_receiver.ty())
+            {
                 let aspect = aspect.clone();
-                let type_args = type_args.clone();
-                let method_def = ctx
+                let (method_aspect, entry, method_def) = ctx
                     .registry
-                    .aspect_method_defs_in(ctx.current_module, &aspect)
-                    .and_then(|methods| methods.iter().find(|m| m.name == *method).cloned())
+                    .erased_aspect_method(ctx.current_module, &aspect, *aspect_id, method)
                     .ok_or_else(|| {
                         MetelError::type_error(
                             TypeErrorCode::T0003,
-                            format!("no method `{method}` on `dyn {aspect}`"),
+                            format!("no unambiguous method `{method}` on `dyn {aspect}`"),
                             span,
                         )
                     })?;
-
-                let aspect_generics = ctx
-                    .registry
-                    .aspect_generics_in(ctx.current_module, &aspect)
-                    .cloned()
-                    .unwrap_or_default();
+                if !method_def.generics.is_empty() {
+                    return Err(MetelError::type_error(
+                        TypeErrorCode::T0003,
+                        format!(
+                            "generic method `{method}` is excluded from `dyn {aspect}` dispatch"
+                        ),
+                        span,
+                    ));
+                }
+                let aspect_generics = entry.generics.len();
+                let type_args = if method_aspect == *aspect_id {
+                    type_args.clone()
+                } else {
+                    let root: Vec<_> = type_args.iter().map(type_to_infer).collect();
+                    ctx.registry
+                        .erased_super_arguments(
+                            ctx.current_module,
+                            &aspect,
+                            *aspect_id,
+                            &root,
+                            method_aspect,
+                        )
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|ty| infer_type_to_type(ty, span))
+                        .collect::<Result<Vec<_>, _>>()?
+                };
                 let mut local_subst = Substitution::new();
                 // The aspect's own parameters come first in the method's declared list; each
                 // takes the type argument at its position.
@@ -1358,10 +1909,7 @@ pub(super) fn construct_expr(
                     .identity
                     .binding_spans
                     .declared_type_params(&method_def.span);
-                for ((_, id), arg_ty) in declared
-                    .iter()
-                    .take(aspect_generics.len())
-                    .zip(type_args.iter())
+                for ((_, id), arg_ty) in declared.iter().take(aspect_generics).zip(type_args.iter())
                 {
                     let tv = ctx.type_var_gen.fresh();
                     generics_map.insert(*id, tv);
@@ -1373,6 +1921,12 @@ pub(super) fn construct_expr(
                     names: None,
                 };
 
+                let assoc_ctx = AssocResolveCtx {
+                    registry: ctx.registry,
+                    current_module: &entry.declaring_module,
+                    current_aspect: None,
+                    local_types: &[],
+                };
                 let declared_params: Vec<&Param> = method_def
                     .params
                     .iter()
@@ -1395,11 +1949,20 @@ pub(super) fn construct_expr(
                         .type_ann
                         .as_ref()
                         .map(|ann| {
-                            let infer_ty = type_expr_to_infer_in_scope(ann, generic_scope);
+                            let infer_ty = type_expr_to_infer_by_identity(
+                                ann,
+                                generic_scope,
+                                None,
+                                &assoc_ctx,
+                            );
                             resolved_to_type(&infer_ty, &local_subst, span)
                         })
                         .transpose()?;
-                    typed_args.push(construct_expr(arg_expr, expected.as_ref(), ctx)?);
+                    let typed = construct_expr(arg_expr, expected.as_ref(), ctx)?;
+                    typed_args.push(match expected {
+                        Some(expected) => maybe_dyn_coerce(&expected, typed, arg_expr.span(), ctx)?,
+                        None => typed,
+                    });
                 }
 
                 // No mutable-access guard here, unlike the array fast path
@@ -1412,19 +1975,24 @@ pub(super) fn construct_expr(
                 // nothing here.
                 let ret_ty = match &method_def.return_type {
                     Some(rt) => {
-                        let infer_ty = type_expr_to_infer_in_scope(rt, generic_scope);
+                        let infer_ty =
+                            type_expr_to_infer_by_identity(rt, generic_scope, None, &assoc_ctx);
                         resolved_to_type(&infer_ty, &local_subst, span)?
                     }
                     None => Type::unit(),
                 };
 
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: typed_args,
                     ty: ret_ty,
                     impl_site: None,
-                    dispatch: MethodDispatch::Dynamic,
+                    dispatch: method_aspect.map_or(MethodDispatch::Dynamic, |aspect_id| {
+                        MethodDispatch::Aspect { aspect_id }
+                    }),
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -1451,8 +2019,10 @@ pub(super) fn construct_expr(
                     method,
                     args,
                     explicit_method_tys.as_deref(),
+                    expected_ty,
                     span,
                     ctx,
+                    order,
                 );
             }
 
@@ -1466,12 +2036,43 @@ pub(super) fn construct_expr(
             {
                 let ty = outer.as_ref().clone();
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: Vec::new(),
                     ty,
                     impl_site: None,
                     dispatch: MethodDispatch::Dynamic,
+                    type_arguments: Vec::new(),
+                    span: span.clone(),
+                });
+            }
+
+            // A callable aspect's method on a function value (RFC-0161 section 3). Source programs reach
+            // this only when a generic body is rebuilt at run time with a function type for its bounded
+            // parameter; the definition was checked against the bound.
+            if let Type::Fun(params, ret, ..) = peel_type_references(typed_receiver.ty())
+                && let Some(aspect_id) = crate::identity::symbols::callable_aspect_of_method(method)
+                && let [argument] = args.as_slice()
+            {
+                let row = Type::Record(
+                    params
+                        .iter()
+                        .enumerate()
+                        .map(|(position, param)| (position.to_string(), param.clone()))
+                        .collect(),
+                );
+                let ty = ret.as_ref().clone();
+                let argument = construct_expr(argument, Some(&row), ctx)?;
+                return Ok(TypedExpr::MethodCall {
+                    order,
+                    receiver: Box::new(typed_receiver),
+                    method: method.clone(),
+                    args: vec![argument],
+                    ty,
+                    impl_site: None,
+                    dispatch: MethodDispatch::Aspect { aspect_id },
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -1490,7 +2091,7 @@ pub(super) fn construct_expr(
                         TypeErrorCode::T0003,
                         if matches!(provided, Type::Fun(..)) {
                             format!(
-                                "no method `clone` on `{provided}`: a function type implements no aspect, so it has no methods"
+                                "no method `clone` on `{provided}`: a function type is `Clone` only when it is `Copy`"
                             )
                         } else {
                             format!("no method `clone` on `{provided}`: it is not `Clone`")
@@ -1500,12 +2101,14 @@ pub(super) fn construct_expr(
                 }
                 let ty = provided.clone();
                 return Ok(TypedExpr::MethodCall {
+                    order,
                     receiver: Box::new(typed_receiver),
                     method: method.clone(),
                     args: Vec::new(),
                     ty,
                     impl_site: None,
                     dispatch: MethodDispatch::Dynamic,
+                    type_arguments: Vec::new(),
                     span: span.clone(),
                 });
             }
@@ -1526,11 +2129,12 @@ pub(super) fn construct_expr(
             // Resolve the method's function type and construct the arguments.
             // Two cases: a concrete method already in method_env (fast path), or a
             // polymorphic scheme on a generic struct/enum (slow path).
-            let (method_fun_ty, typed_args, dispatch, impl_site): (
+            let (method_fun_ty, typed_args, dispatch, impl_site, type_arguments): (
                 Type,
                 Vec<TypedExpr>,
                 MethodDispatch,
                 Option<Span>,
+                Vec<Type>,
             ) = if let Some(chosen) = chosen_aspect_method(
                 ctx,
                 &struct_name,
@@ -1541,7 +2145,13 @@ pub(super) fn construct_expr(
             )? {
                 let typed_args = construct_method_args(&chosen.ty, args, ctx)?;
                 let dispatch = dispatch_for_resolved_method(ctx, Some(&chosen.aspect));
-                (chosen.ty, typed_args, dispatch, Some(chosen.span))
+                (
+                    chosen.ty,
+                    typed_args,
+                    dispatch,
+                    Some(chosen.span),
+                    Vec::new(),
+                )
             } else if let Some(ty) = ctx
                 .concrete_method_with_id(&struct_name, struct_id, method.as_str())
                 .cloned()
@@ -1554,7 +2164,7 @@ pub(super) fn construct_expr(
                     ));
                 }
                 let typed_args = construct_method_args(&ty, args, ctx)?;
-                (ty, typed_args, MethodDispatch::Dynamic, None)
+                (ty, typed_args, MethodDispatch::Dynamic, None, Vec::new())
             } else {
                 // Slow path: method on a generic struct/enum — look up the polymorphic
                 // scheme(s) and instantiate against the receiver's concrete type
@@ -1578,10 +2188,33 @@ pub(super) fn construct_expr(
                         "no method `{method}` on `{struct_name}`"
                     )));
                 }
-                let (ty, typed_args, winning_aspect, winning_index) = resolve_generic_method_call(
+                let spans = match struct_id.or_else(|| ctx.written_type_id(&struct_name)) {
+                    Some(id) => ctx.registry.method_variant_spans_by_id(id, method).to_vec(),
+                    None => Vec::new(),
+                };
+                let witnessed = witnessed_generic_variants(
+                    ctx,
+                    &candidates,
+                    &spans,
+                    &typed_receiver.ty().clone(),
+                    &receiver_type_args,
+                    (&struct_name, method, span),
+                )?;
+                let (candidates, spans) = match witnessed {
+                    Some(kept) => kept,
+                    None => (candidates, spans),
+                };
+                let GenericMethodCall {
+                    ty,
+                    args: typed_args,
+                    aspect: winning_aspect,
+                    index: winning_index,
+                    type_arguments,
+                } = resolve_generic_method_call(
                     &candidates,
                     &receiver_type_args,
                     explicit_method_tys.as_deref(),
+                    expected_ty,
                     args,
                     method,
                     span,
@@ -1590,27 +2223,24 @@ pub(super) fn construct_expr(
                 let dispatch = dispatch_for_resolved_method(ctx, winning_aspect.as_deref());
                 // Several variants can provide one method name (inherent blocks told
                 // apart only by their bounds): record which one the type checker chose.
-                let impl_site = (candidates.len() > 1)
-                    .then(|| {
-                        ctx.registry
-                            .method_variant_spans_for(ctx.current_module, &struct_name, method)
-                            .get(winning_index)
-                            .cloned()
-                    })
+                let impl_site = (candidates.len() > 1 || spans.len() == 1)
+                    .then(|| spans.get(winning_index).cloned())
                     .flatten();
-                (ty, typed_args, dispatch, impl_site)
+                (ty, typed_args, dispatch, impl_site, type_arguments)
             };
             let ret_ty = match method_fun_ty {
                 Type::Fun(_, ret, ..) => *ret,
                 _ => return Err(MetelError::internal("method type is not a function")),
             };
             Ok(TypedExpr::MethodCall {
+                order,
                 receiver: Box::new(typed_receiver),
                 method: method.clone(),
                 args: typed_args,
                 ty: ret_ty,
                 impl_site,
                 dispatch,
+                type_arguments,
                 span: span.clone(),
             })
         }
@@ -1854,6 +2484,23 @@ pub(super) fn construct_expr(
                             )?;
                         }
                     }
+                    if let Some(arguments) =
+                        type_id.and_then(|id| ctx.registry.type_param_aspect_arguments_by_id(id))
+                    {
+                        let var_to_type: HashMap<TypeVar, Type> = type_params
+                            .iter()
+                            .copied()
+                            .zip(type_args.iter().cloned())
+                            .collect();
+                        check_type_aspect_arguments(
+                            type_name,
+                            arguments,
+                            &var_to_type,
+                            span,
+                            ctx.registry,
+                            ctx.current_module,
+                        )?;
+                    }
                     // T0012 negative bounds: check each resolved type arg does NOT
                     // implement the declared negative bounds (RFC-0072, issue #243).
                     if let Some(neg_param_bounds) =
@@ -1960,6 +2607,7 @@ pub(super) fn construct_expr(
                 // every named field is still in its current row.
                 Type::Residual {
                     brand,
+                    args: res_args,
                     fields: res_fields,
                 } => {
                     for field in fields {
@@ -1990,7 +2638,7 @@ pub(super) fn construct_expr(
                     }
                     (
                         brand.clone(),
-                        Vec::new(),
+                        res_args.clone(),
                         crate::data::types::NominalId::NONE,
                     )
                 }
@@ -2101,6 +2749,7 @@ pub(super) fn construct_expr(
                 record_ty.sort_by(|(a, _), (b, _)| a.cmp(b));
                 Type::Residual {
                     brand: struct_name.clone(),
+                    args: type_args.clone(),
                     fields: record_ty,
                 }
             };
@@ -2112,6 +2761,9 @@ pub(super) fn construct_expr(
             })
         }
         Expr::Path(segments, _, span) => {
+            if let Some(path) = construct_aspect_function_path(segments, span, ctx)? {
+                return Ok(path);
+            }
             // For 2-segment paths, try method_env first (static methods, enum variant constructors).
             if let [type_name, member_name] = segments.as_slice() {
                 // A `module::Type::member` path written in full names the type through its module
@@ -2128,6 +2780,7 @@ pub(super) fn construct_expr(
                         segments: segments.clone(),
                         type_id: qualified.or_else(|| ctx.type_symbol_id(type_name)),
                         variant_id: None,
+                        aspect: None,
                         ty,
                         span: span.clone(),
                     });
@@ -2182,6 +2835,7 @@ pub(super) fn construct_expr(
                         segments: segments.clone(),
                         type_id,
                         variant_id: ctx.variant_id_for(type_id, member_name),
+                        aspect: None,
                         ty,
                         span: span.clone(),
                     });
@@ -2192,153 +2846,7 @@ pub(super) fn construct_expr(
                 segments.join("::")
             )))
         }
-        Expr::Closure {
-            captures,
-            call_multiplicity,
-            call_mutation,
-            asserts_copy,
-            params,
-            return_type,
-            body,
-            span,
-        } => {
-            if *asserts_copy && let Some(err) = super::closure_copy_assertion_error(captures, ctx) {
-                return Err(err);
-            }
-            let (effective_multiplicity, effective_mutation) = match expected_ty {
-                Some(Type::Fun(_, _, expected_multiplicity, _, expected_mutation)) => {
-                    (*expected_multiplicity, *expected_mutation)
-                }
-                _ => (*call_multiplicity, *call_mutation),
-            };
-            // For an implicit (no `[...]` list) closure, this also
-            // materializes the body's free Copy-typed variables as
-            // `CaptureSpec::Clone` entries, each resolvable to its enclosing
-            // binding's `LocalId` (metel-core#1096) — `captures` itself
-            // stays empty (the AST, and every other reader of it, is
-            // unaffected); only the typed IR built below sees the
-            // materialized list.
-            let effective_captures = verify_closure_capture_list(
-                captures,
-                effective_multiplicity,
-                effective_mutation,
-                params,
-                body,
-                span,
-                ctx,
-            )?;
-            let param_types: Vec<Type> = params
-                .iter()
-                .map(|p| {
-                    p.type_ann.as_ref().map_or_else(
-                        || {
-                            // Pass 1 solved this parameter from the expected function type
-                            // or the body (metel-core#1624).
-                            ctx.resolved_facts
-                                .closure_param_type(&p.span)
-                                .cloned()
-                                .ok_or_else(|| {
-                                    MetelError::type_error(
-                                        TypeErrorCode::T0002,
-                                        format!(
-                                            "closure parameter `{}` has no determined type; \
-                                             add an annotation or give the closure an expected function type",
-                                            p.name
-                                        ),
-                                        &p.span,
-                                    )
-                                })
-                        },
-                        |ann| {
-                            resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, &p.span)
-                        },
-                    )
-                })
-                .collect::<Result<_, _>>()?;
-            // The return type Pass 1 solved, else the written annotation. Reconstructing a generic body at a call
-            // carries no Pass 1 facts, so an unannotated closure's return type is then read off its body
-            // (metel-core#2085): defaulting to `()` typed `let r := g();` as `()` and `r + 1` failed as I0010.
-            let known_ret = if let Some(inferred) = ctx.resolved_facts.closure_return_type(span) {
-                Some(inferred.clone())
-            } else {
-                return_type
-                    .as_ref()
-                    .map(|ann| resolved_to_type(&ctx.type_expr_to_infer_ctx(ann), ctx.subst, span))
-                    .transpose()?
-            };
-            let use_multiplicity = if captures.iter().all(|capture| match capture {
-                crate::data::ast::CaptureSpec::SharedRef { .. } => true,
-                crate::data::ast::CaptureSpec::MutRef { .. } => false,
-                crate::data::ast::CaptureSpec::Owned { span, .. }
-                | crate::data::ast::CaptureSpec::Clone { span, .. } => ctx
-                    .lookup_at(span)
-                    .is_some_and(|ty| ctx.registry.type_is_copy(ctx.current_module, ty)),
-            }) {
-                crate::data::types::UseMultiplicity::Copy
-            } else {
-                crate::data::types::UseMultiplicity::Move
-            };
-            let owned_capture_types = ctx.owned_capture_types(&effective_captures);
-            ctx.push_scope();
-            ctx.enter_closure(
-                captures
-                    .iter()
-                    .filter_map(|capture| match capture {
-                        crate::data::ast::CaptureSpec::Owned { span, .. }
-                        | crate::data::ast::CaptureSpec::Clone { span, .. } => {
-                            ctx.binding_id_at(span)
-                        }
-                        crate::data::ast::CaptureSpec::SharedRef { .. }
-                        | crate::data::ast::CaptureSpec::MutRef { .. } => None,
-                    })
-                    .collect(),
-            );
-            for (p, ty) in params.iter().zip(param_types.iter()) {
-                ctx.bind(&p.name, &p.span, ty.clone());
-            }
-            // Without this, unmentioned type params in variant literals (e.g. the
-            // E in Result::Ok inside a ()->Result<T,E>) have no hint and fail T0002.
-            let body_expected = known_ret.as_ref();
-            // Push the closure's own return type so an explicit `return` inside its
-            // body (constructed via `construct_stmt`'s `Stmt::Return` arm) compares
-            // against the closure's declared type, not whatever enclosing function's
-            // return type happened to be in scope (declared-type coercions
-            // such as dyn erasure and singleton coercion at `return` rely on this being
-            // correct).
-            let saved_return = ctx.push_return_type(known_ret.clone());
-            let saved_loop_depth = ctx.push_loop_depth_reset();
-            let typed_body = construct_block(body, body_expected, ctx)?;
-            let ret_ty = known_ret.unwrap_or_else(|| {
-                typed_body
-                    .tail
-                    .as_ref()
-                    .map_or_else(Type::unit, |tail| tail.ty().clone())
-            });
-            ctx.pop_loop_depth(saved_loop_depth);
-            ctx.pop_return_type(saved_return);
-            ctx.exit_closure();
-            ctx.pop_scope();
-            let ty = Type::Fun(
-                param_types,
-                Box::new(ret_ty),
-                effective_multiplicity,
-                use_multiplicity,
-                effective_mutation,
-            );
-            Ok(TypedExpr::Closure {
-                capture_ids: ctx.capture_local_ids(&effective_captures),
-                owned_capture_types,
-                captures: effective_captures,
-                call_multiplicity: effective_multiplicity,
-                call_mutation: effective_mutation,
-                params: params.clone(),
-                param_ids: ctx.param_local_ids(params),
-                return_type: return_type.clone(),
-                body: typed_body,
-                ty,
-                span: span.clone(),
-            })
-        }
+        Expr::Closure { .. } => construct_closure_expr(expr, expected_ty, ctx),
         Expr::Match(m) => construct_match(m, expected_ty, ctx),
         Expr::PropagateError { expr, span } => construct_propagate_error(expr, span, ctx),
         Expr::Ascribe { expr, ann, span } => {
@@ -2445,23 +2953,33 @@ pub(super) fn construct_expr(
 /// record reached through a record-target impl (RFC-0121 §3). Candidates are the
 /// record-target impls' schemes; each one's receiver var carries the impl's row
 /// condition, so `resolve_generic_method_call` keeps those the receiver satisfies.
+// clippy-allow: the method-call arm's own inputs, passed on unchanged as to `resolve_generic_method_call`
+#[allow(clippy::too_many_arguments)]
 fn construct_record_method_call(
     typed_receiver: TypedExpr,
     method: &str,
     args: &[Expr],
     explicit_method_tys: Option<&[Type]>,
+    expected_ty: Option<&Type>,
     span: &Span,
     ctx: &mut ConstructCtx,
+    order: crate::data::typed_ast::CallOrder,
 ) -> Result<TypedExpr, MetelError> {
-    let candidates = ctx
-        .registry
-        .record_method_scheme_variants_for(method)
-        .to_vec();
-    let receiver_type_args = [peel_type_references(typed_receiver.ty()).clone()];
-    let (method_fun_ty, typed_args, winning_aspect, _) = resolve_generic_method_call(
+    let receiver = peel_type_references(typed_receiver.ty()).clone();
+    let (candidates, spans) = record_candidates_for_witnesses(ctx, method, &receiver, span)?;
+    let several = ctx.registry.record_method_scheme_variants_for(method).len() > 1;
+    let receiver_type_args = [receiver];
+    let GenericMethodCall {
+        ty: method_fun_ty,
+        args: typed_args,
+        aspect: winning_aspect,
+        index: winning_index,
+        type_arguments,
+    } = resolve_generic_method_call(
         &candidates,
         &receiver_type_args,
         explicit_method_tys,
+        expected_ty,
         args,
         method,
         span,
@@ -2475,15 +2993,114 @@ fn construct_record_method_call(
         _ => return Err(MetelError::internal("record method type is not a function")),
     };
     let dispatch = dispatch_for_resolved_method(ctx, winning_aspect.as_deref());
+    // Several record-target impls can match one record: record which one was chosen, so the evaluator does
+    // not take the last one whose row condition holds (metel-core#2314).
+    let impl_site = several.then(|| spans.get(winning_index).cloned()).flatten();
     Ok(TypedExpr::MethodCall {
+        order,
         receiver: Box::new(typed_receiver),
         method: method.to_string(),
         args: typed_args,
         ty: ret_ty,
-        impl_site: None,
+        impl_site,
         dispatch,
+        type_arguments,
         span: span.clone(),
     })
+}
+
+/// The record-target candidates for `method`, with their declaration spans. Where the bounds of the body
+/// being built name this receiver's aspect at arguments (`F: Op<String>` with `F` this record), only the
+/// impls at those arguments are kept. Otherwise two impls of one aspect at different arguments that both
+/// match the record make the call ambiguous, as for a named type (metel-core#2314).
+fn record_candidates_for_witnesses(
+    ctx: &ConstructCtx,
+    method: &str,
+    receiver: &Type,
+    span: &Span,
+) -> Result<
+    (
+        Vec<crate::pipeline::type_checking::type_engine::ArrayMethodSchemeVariant>,
+        Vec<Span>,
+    ),
+    MetelError,
+> {
+    let all = ctx.registry.record_method_scheme_variants_for(method);
+    let spans = ctx.registry.record_method_definition_spans_for(method);
+    let named: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(index, (_, _, aspect))| {
+            let (Some(aspect), Some(arguments)) = (
+                aspect.as_ref(),
+                spans
+                    .get(*index)
+                    .and_then(|span| ctx.registry.record_method_aspect_arguments(span)),
+            ) else {
+                return false;
+            };
+            ctx.aspect_witnesses.iter().any(|witness| {
+                &witness.receiver == receiver
+                    && &witness.aspect == aspect
+                    && witness.arguments.as_slice() == arguments
+            })
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if named.is_empty() {
+        let receiver_infer = crate::pipeline::type_checking::type_engine::type_to_infer(receiver);
+        let applying: Vec<(&String, &[Type])> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, variant)| {
+                ctx.registry
+                    .record_variant_applies(ctx.current_module, &receiver_infer, variant)
+            })
+            .filter_map(|(index, (_, _, aspect))| {
+                Some((
+                    aspect.as_ref()?,
+                    ctx.registry
+                        .record_method_aspect_arguments(spans.get(index)?)?,
+                ))
+            })
+            .collect();
+        let mut competing: Vec<String> = Vec::new();
+        for (index, (aspect, arguments)) in applying.iter().enumerate() {
+            if applying[index + 1..]
+                .iter()
+                .any(|(other, other_arguments)| other == aspect && other_arguments != arguments)
+            {
+                for (other, other_arguments) in &applying {
+                    if other == aspect {
+                        let shown: Vec<String> =
+                            other_arguments.iter().map(ToString::to_string).collect();
+                        let written = format!("`{other}<{}>`", shown.join(", "));
+                        if !competing.contains(&written) {
+                            competing.push(written);
+                        }
+                    }
+                }
+            }
+        }
+        if !competing.is_empty() {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0013,
+                format!(
+                    "ambiguous method call: `{receiver}` implements {} and each provides `{method}`; call it through a bound that names the type arguments",
+                    competing.join(" and ")
+                ),
+                span,
+            ));
+        }
+        return Ok((all.to_vec(), spans.to_vec()));
+    }
+    Ok((
+        named.iter().map(|&index| all[index].clone()).collect(),
+        named
+            .iter()
+            .filter_map(|&index| spans.get(index).cloned())
+            .collect(),
+    ))
 }
 
 /// Evaluate a keyword call's arguments strictly as written (RFC-0223 dynamics-1), then call.
@@ -2492,11 +3109,20 @@ fn construct_record_method_call(
 /// written order is observable, each non-literal argument is bound to a temporary in written order and
 /// the call takes the temporaries, so no argument runs earlier or later than it was written. The typed
 /// AST has no block expression, so the temporaries sit in an always-taken `if` block.
-pub(super) fn in_written_order(call: TypedExpr, written_to_param: Option<&[usize]>) -> TypedExpr {
+pub(super) fn in_written_order(
+    mut call: TypedExpr,
+    written_to_param: Option<&[usize]>,
+) -> TypedExpr {
     use crate::data::typed_ast::{TypedBlock, TypedDecl, TypedLetDecl};
     let Some(written_to_param) = written_to_param else {
         return call;
     };
+    if let TypedExpr::Call { order, .. } | TypedExpr::MethodCall { order, .. } = &mut call
+        && order.input_first()
+    {
+        *order = crate::data::typed_ast::CallOrder::Pipeline(Some(written_to_param.to_vec()));
+        return call;
+    }
     let (args, ty, span) = match &call {
         TypedExpr::Call { args, ty, span, .. } | TypedExpr::MethodCall { args, ty, span, .. } => {
             (args.clone(), ty.clone(), span.clone())
@@ -2565,14 +3191,116 @@ fn keyword_argument_local(call_span: &Span, written: usize) -> crate::identity::
 // Keep RFC-0223 undefined-callee diagnostics independent of constructor syntax.
 fn keyword_callee_is_defined(callee: &Expr, ctx: &ConstructCtx) -> bool {
     match callee {
-        Expr::Ident(name, _) => {
+        Expr::Ident(..) => {
             ctx.binding_id_at(callee.span()).is_some()
                 || ctx.lookup_at(callee.span()).is_some()
                 || ctx.scheme_at(callee.span()).is_some()
-                || ctx.overloads.contains_key(name)
         }
         _ => true,
     }
+}
+
+type GenericMethodCandidate = (
+    crate::pipeline::type_checking::TypeScheme,
+    Vec<TypeVar>,
+    Option<String>,
+);
+
+/// The candidates a bound keeps, with their declaration spans.
+type WitnessedVariants = (Vec<GenericMethodCandidate>, Vec<Span>);
+
+/// RFC-0228 section 3 (#2488): the variants of a generic target's method that a call answers. In a
+/// generic body rebuilt for the receiver, a bound naming the receiver's aspect arguments keeps the
+/// variants of that identity. A call no bound speaks for, where impls of one aspect at different
+/// arguments both apply to the receiver, is `T0013`. `None` leaves the candidates as they are.
+fn witnessed_generic_variants(
+    ctx: &ConstructCtx,
+    candidates: &[GenericMethodCandidate],
+    spans: &[Span],
+    receiver: &Type,
+    receiver_type_args: &[Type],
+    (struct_name, method, span): (&str, &str, &Span),
+) -> Result<Option<WitnessedVariants>, MetelError> {
+    if candidates.len() < 2 || spans.len() != candidates.len() {
+        return Ok(None);
+    }
+    let receiver = peel_type_references(receiver);
+    let mut kept = (Vec::new(), Vec::new());
+    let mut applying: Vec<crate::pipeline::type_checking::type_engine::AspectMethodVariant> =
+        Vec::new();
+    for (candidate, declared) in candidates.iter().zip(spans) {
+        let (scheme, struct_tvars, Some(aspect)) = candidate else {
+            continue;
+        };
+        let Some(written) = ctx.registry.generic_method_aspect_arguments(declared) else {
+            continue;
+        };
+        let mut at_receiver = Substitution::new();
+        for (tv, ty) in struct_tvars.iter().zip(receiver_type_args) {
+            at_receiver.bind(*tv, type_to_infer(ty));
+        }
+        let Ok(arguments) = written
+            .iter()
+            .map(|argument| infer_type_to_type(&at_receiver.apply(argument), declared))
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            continue;
+        };
+        if ctx.aspect_witnesses.iter().any(|witness| {
+            &witness.receiver == receiver
+                && &witness.aspect == aspect
+                && witness.arguments == arguments
+        }) {
+            kept.0.push(candidate.clone());
+            kept.1.push(declared.clone());
+        }
+        // The impl applies to this receiver when its `self` type, at the receiver's arguments, is
+        // the receiver's type (`extend W<i64>` does not apply to a `W<String>`).
+        let applies = match &scheme.ty {
+            InferType::Fun(params, ..) => params.first().is_some_and(|this| {
+                let this = match this {
+                    InferType::Reference(inner) | InferType::MutReference(inner) => inner,
+                    other => other,
+                };
+                infer_type_to_type(&at_receiver.apply(this), declared)
+                    .is_ok_and(|this| &this == receiver)
+            }),
+            _ => false,
+        };
+        if applies
+            && !applying
+                .iter()
+                .any(|seen| &seen.aspect == aspect && seen.arguments == arguments)
+        {
+            applying.push(
+                crate::pipeline::type_checking::type_engine::AspectMethodVariant {
+                    aspect: aspect.clone(),
+                    arguments,
+                    ty: receiver.clone(),
+                    span: declared.clone(),
+                },
+            );
+        }
+    }
+    if !kept.0.is_empty() {
+        return Ok(Some(kept));
+    }
+    let competing = applying.iter().enumerate().any(|(index, variant)| {
+        applying[index + 1..]
+            .iter()
+            .any(|other| other.aspect == variant.aspect)
+    });
+    if competing {
+        return Err(
+            super::super::inference::expressions::ambiguous_aspect_method(
+                struct_name,
+                method,
+                &applying,
+                span,
+            ),
+        );
+    }
+    Ok(None)
 }
 
 /// The impl of an aspect that a method call answers when two impls of one aspect, for different type arguments,
@@ -2589,11 +3317,28 @@ fn chosen_aspect_method(
     let Some(owner) = struct_id.or_else(|| ctx.written_type_id(struct_name)) else {
         return Ok(None);
     };
+    let receiver = peel_type_references(receiver);
     let competing = ctx.registry.competing_aspect_methods(owner, method);
     if competing.is_empty() {
-        return Ok(None);
+        // A direct call finds an inherent method of this name first (metel-core#2478). In a
+        // generic body rebuilt for this receiver, a call through a bound that proves an aspect
+        // providing the method reaches the aspect's instead (metel-core#2479).
+        if !ctx.registry.has_inherent_method(owner, method) {
+            return Ok(None);
+        }
+        return Ok(ctx
+            .registry
+            .aspect_method_variants(owner, method)
+            .iter()
+            .find(|variant| {
+                ctx.aspect_witnesses.iter().any(|witness| {
+                    &witness.receiver == receiver
+                        && witness.aspect == variant.aspect
+                        && witness.arguments == variant.arguments
+                })
+            })
+            .cloned());
     }
-    let receiver = peel_type_references(receiver);
     competing
         .iter()
         .find(|variant| {
@@ -2613,4 +3358,204 @@ fn chosen_aspect_method(
                 span,
             )
         })
+}
+
+/// RFC-0282: what `T::f` or a default body's `Self::f` names, once `T` or `Self` is a concrete type.
+pub(super) struct AspectFunction {
+    pub(super) owner_name: String,
+    pub(super) type_id: crate::identity::symbols::SymbolId,
+    pub(super) aspect: Option<crate::data::typed_ast::AspectSelection>,
+    pub(super) member: String,
+    /// The implementation's own signature, when it has one that is not a scheme: a generic
+    /// implementing type's function is instantiated at its call instead.
+    pub(super) declared: Option<Type>,
+}
+
+/// RFC-0282: `T::f`, in a generic body rebuilt for the call's types, and a default body's `Self::f`
+/// (`[Self, "..as A", f]`), as the path to the function that the type's implementation of the
+/// declaring aspect supplies; never an inherent function of the same name. `None` for any other path.
+fn construct_aspect_function_path(
+    segments: &[String],
+    span: &Span,
+    ctx: &mut ConstructCtx,
+) -> Result<Option<TypedExpr>, MetelError> {
+    let Some(function) = resolve_aspect_function(segments, span, ctx)? else {
+        return Ok(None);
+    };
+    let ty = match function.declared {
+        Some(ty) => ty,
+        None => ctx
+            .concrete_method_with_id(
+                &function.owner_name,
+                Some(function.type_id),
+                &function.member,
+            )
+            .cloned()
+            .ok_or_else(|| {
+                MetelError::internal(format!(
+                    "no type for `{}::{}`",
+                    function.owner_name, function.member
+                ))
+            })?,
+    };
+    Ok(Some(TypedExpr::Path {
+        segments: vec![function.owner_name, function.member],
+        type_id: Some(function.type_id),
+        variant_id: None,
+        aspect: function.aspect,
+        ty,
+        span: span.clone(),
+    }))
+}
+
+/// See [`construct_aspect_function_path`]; `None` for a path that is not `T::f` or `[Self, "..as A", f]`.
+pub(super) fn resolve_aspect_function(
+    segments: &[String],
+    span: &Span,
+    ctx: &mut ConstructCtx,
+) -> Result<Option<AspectFunction>, MetelError> {
+    let module = ctx.current_module.to_vec();
+    let Some(ConstructionPathHead {
+        owner,
+        aspects,
+        member,
+        known,
+    }) = construction_path_head(segments, span, ctx)?
+    else {
+        return Ok(None);
+    };
+    let Some(declaring) = aspects.into_iter().find(|aspect| {
+        ctx.registry
+            .aspect_method_defs_in(&module, aspect)
+            .is_some_and(|defs| defs.iter().any(|def| def.name == member))
+    }) else {
+        return Err(MetelError::internal(format!(
+            "no aspect supplies `{}::{member}` for `{owner}`",
+            segments[0]
+        )));
+    };
+    // A primitive is found by its name, as the written path `i64::f` is.
+    let (owner_name, type_id) = match &owner {
+        Type::Named(name, _, crate::data::types::NominalId(Some(type_id))) => {
+            (name.clone(), Some(*type_id))
+        }
+        other => {
+            let name = other.to_string();
+            let type_id = ctx.type_symbol_id(&name);
+            (name, type_id)
+        }
+    };
+    let Some(type_id) = type_id else {
+        return Err(MetelError::internal(format!(
+            "`{}::{member}` through `{owner}`, which has no declaration identity",
+            segments[0]
+        )));
+    };
+    // The implementation's aspect arguments, when the bound or the implementation being built says
+    // which; a function a super-aspect declares is selected by its aspect alone.
+    let arguments: Option<Vec<Type>> = known
+        .iter()
+        .find(|(aspect, _)| *aspect == declaring)
+        .map(|(_, arguments)| arguments.clone());
+    let spelled = |arguments: &[Type]| {
+        arguments
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    let declared = ctx
+        .registry
+        .aspect_method_variants(type_id, &member)
+        .iter()
+        .find(|variant| {
+            variant.aspect == declaring
+                && arguments
+                    .as_ref()
+                    .is_none_or(|arguments| spelled(&variant.arguments) == spelled(arguments))
+        })
+        .map(|variant| variant.ty.clone());
+    let aspect = ctx
+        .registry
+        .resolve_type_id(&module, &declaring)
+        .map(|aspect_id| crate::data::typed_ast::AspectSelection {
+            aspect_id,
+            arguments: arguments.as_deref().map(spelled).unwrap_or_default(),
+        });
+    Ok(Some(AspectFunction {
+        owner_name,
+        type_id,
+        aspect,
+        member,
+        declared,
+    }))
+}
+
+/// What `T::f` or `[Self, "..as A", f]` is written through, once `T` or `Self` is concrete.
+struct ConstructionPathHead {
+    owner: Type,
+    /// Where `f` is looked for, in order, without repeats.
+    aspects: Vec<String>,
+    member: String,
+    /// The aspect arguments of the implementations a bound or the implementation being built
+    /// names, by aspect.
+    known: Vec<(String, Vec<Type>)>,
+}
+
+fn construction_path_head(
+    segments: &[String],
+    span: &Span,
+    ctx: &ConstructCtx,
+) -> Result<Option<ConstructionPathHead>, MetelError> {
+    let module = ctx.current_module;
+    let mut head =
+        if let Some((head, aspect, member)) = crate::data::ast::split_aspect_qualified(segments) {
+            let target = if head == "Self" {
+                ctx.current_self_type_name.clone()
+            } else {
+                Some(head.to_string())
+            };
+            let Some(target) = target else {
+                return Err(MetelError::internal(format!(
+                    "`Self::{member}` constructed outside an implementation"
+                )));
+            };
+            let owner = match super::super::inference::primitive_type_from_name(&target) {
+                Some(primitive) => primitive,
+                None => Type::Named(
+                    target.clone(),
+                    Vec::new(),
+                    crate::data::types::NominalId(ctx.type_symbol_id(&target)),
+                ),
+            };
+            let mut aspects = vec![aspect.to_string()];
+            aspects.extend(ctx.registry.aspect_super_closure(module, aspect));
+            ConstructionPathHead {
+                owner,
+                aspects,
+                member: member.to_string(),
+                known: ctx.impl_aspect.iter().cloned().collect(),
+            }
+        } else if let [head, member] = segments
+            && let Some(tv) = ctx.generic_param_names.get(head).copied()
+        {
+            let owner = resolved_to_type(&InferType::Var(tv), ctx.subst, span)?;
+            let mut aspects = Vec::new();
+            let mut known = Vec::new();
+            for witness in ctx.aspect_witnesses.iter().filter(|w| w.receiver == owner) {
+                aspects.push(witness.aspect.clone());
+                aspects.extend(ctx.registry.aspect_super_closure(module, &witness.aspect));
+                known.push((witness.aspect.clone(), witness.arguments.clone()));
+            }
+            ConstructionPathHead {
+                owner,
+                aspects,
+                member: member.clone(),
+                known,
+            }
+        } else {
+            return Ok(None);
+        };
+    let mut seen = std::collections::HashSet::new();
+    head.aspects.retain(|aspect| seen.insert(aspect.clone()));
+    Ok(Some(head))
 }

@@ -1,0 +1,11 @@
+// metel-core#2337: accepting this wrote an immutable `let`.
+struct Holder<T> { f: fun(T): () }
+
+fun write(x: &var i64) { *x = 5; }
+
+fun use_it(h: Holder<&i64>, x: &i64) { (h.f)(x) }
+
+fun main() {
+    let n := 0;
+    use_it(Holder(f = write), &n); // ERROR[T0001]
+}

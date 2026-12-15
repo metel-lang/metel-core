@@ -1,0 +1,8 @@
+// RFC-0254 (open-rows legality-6, -7): a struct is spreadable like a record; an owned spread
+// reaching every field converts it to an anonymous record, here replacing one field.
+struct W { v: i64 }
+fun main() {
+    let w := W(v = 1);
+    let m := .{ ..w, .v = 2 };
+    assert(m.v == 2);
+}

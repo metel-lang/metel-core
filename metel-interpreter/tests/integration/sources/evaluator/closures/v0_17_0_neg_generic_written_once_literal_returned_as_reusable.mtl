@@ -1,0 +1,6 @@
+// metel-core#2394: the example of the issue. `a` is `once`, so the literal that calls it is too, and it
+// cannot be returned as a reusable function.
+fun wrap<T>(a: once fun(i32): T) -> fun(i32): T {
+    [a] once |x: i32| -> T { a(x) }
+}
+fun main() {}

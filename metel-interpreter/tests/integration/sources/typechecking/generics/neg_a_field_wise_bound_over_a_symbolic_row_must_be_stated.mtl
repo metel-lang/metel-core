@@ -1,0 +1,5 @@
+// RFC-0254 (row-extraction legality-2): nothing is known of an unbounded `..U`; a field-wise bound over it
+// holds only when stated, never by default.
+fun log_fields<T>(x: T) -> i64 where ..T: Display { 1 }
+fun forgets<U>(x: U) -> i64 { log_fields(x) }
+fun main() {}

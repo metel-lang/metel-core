@@ -1,0 +1,11 @@
+// metel-core#2429: a generic body's match is checked for exhaustiveness at its definition, as a body
+// without type parameters is: `f` is never instantiated and is still T0008.
+enum Mode { On, Off }
+
+fun f<T>(m: Mode, unused: T) -> i64 {
+    match (m) {
+        Mode::On => 1,
+    }
+}
+
+fun main() { }

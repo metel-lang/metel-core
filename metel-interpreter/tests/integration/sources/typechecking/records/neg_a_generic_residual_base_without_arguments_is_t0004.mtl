@@ -1,0 +1,6 @@
+// RFC-0253 (narrowing legality-6): a residual base's type arguments are never inferred.
+struct Box<T> { pub value: T, pub label: String }
+
+fun take(v: Box.{ .value }) -> i64 { 0 }
+
+fun main() {}

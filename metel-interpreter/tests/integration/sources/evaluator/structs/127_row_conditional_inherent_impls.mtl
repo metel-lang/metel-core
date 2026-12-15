@@ -4,29 +4,29 @@
 // only for a receiver whose row satisfies it. Disjoint conditions may reuse a
 // method name; dispatch follows the receiver's own row.
 
-record Session<record R> { id: i64, data: .{ ..R } }
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
 
-extend<record R: .{ .token: String, .. }> Session<..R> {
+extend<..R: .{ .token: String, .. }> Session<R> {
     fun with_token(self) -> i64 { self.id }
     fun kind(self) -> i64 { 1 }
 }
 
-extend<record R: !{ .token }> Session<..R> {
+extend<..R: !{ .token }> Session<R> {
     fun send_data(self) -> i64 { self.id * 10 }
     fun kind(self) -> i64 { 2 }
 }
 
 // The impl may call its row generic anything: `Q`, not the struct's own `R`.
-extend<record Q: .{ .extra: i64, .. }> Session<..Q> {
+extend<..Q: .{ .extra: i64, .. }> Session<Q> {
     fun has_extra(self) -> i64 { 3 }
 }
 
 fun authed() -> Session<.{ .token: String }> {
-    Session { id = 1, data = .{ .token = "t" } }
+    Session(id = 1, data = .{ .token = "t" })
 }
 
 fun anon() -> Session<.{ .extra: i64 }> {
-    Session { id = 2, data = .{ .extra = 1 } }
+    Session(id = 2, data = .{ .extra = 1 })
 }
 
 fun main() {

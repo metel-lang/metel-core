@@ -1,0 +1,3 @@
+[options]
+move_check = true
+spec = ["spec.runtime.built-in-aspects.iterable-t.legality-1"]

@@ -1,0 +1,12 @@
+// RFC-0254 (row-extraction legality-1): a public field is part of the extracted row, so a
+// field-wise bound reaches it, through a reference too.
+struct Opaque {}
+
+pub struct Leaky { pub id: i64, pub inner: Opaque }
+
+fun log_fields<T>(x: &T) -> i64 where ..T: Display { 1 }
+
+fun main() {
+    let l := Leaky(id = 1, inner = Opaque());
+    log_fields(&l);
+}

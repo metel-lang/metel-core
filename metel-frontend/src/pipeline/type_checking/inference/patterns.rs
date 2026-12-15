@@ -47,6 +47,7 @@ pub(super) fn infer_match(
     let scrutinee_struct_name: Option<String> =
         scrutinee_named_ty.filter(|name| ctx.get_struct_fields(name).is_some());
     let result_var = ctx.fresh_var();
+    let mut arm_tys = Vec::with_capacity(m.arms.len());
     // metel-core#958: each arm's row-narrowing move state forks from the state
     // before the `match`, and the arms join afterward — so a later arm never
     // sees an earlier arm's partial move, and a move in any arm still narrows
@@ -76,13 +77,24 @@ pub(super) fn infer_match(
             ctx.add_constraint(g, InferType::bool(), arm.span.clone());
         }
         let arm_ty = infer_block(&arm.body, ctx, fun_generalizations)?;
-        ctx.add_constraint(arm_ty, result_var.clone(), arm.span.clone());
+        arm_tys.push((arm_ty, arm.span.clone()));
         ctx.pop_scope();
         joined_flow.union_from(ctx.flow_ref());
         any_arm = true;
     }
     if any_arm {
         *ctx.flow_mut() = joined_flow;
+    }
+    let sides: Vec<_> = arm_tys.iter().map(|(ty, _)| ty.clone()).collect();
+    if let Some(shared) = super::join_siblings(ctx, &sides)? {
+        ctx.add_constraint(result_var.clone(), shared.clone(), m.span.clone());
+        for (ty, span) in arm_tys {
+            ctx.add_expected_constraint(ty, shared.clone(), span);
+        }
+    } else {
+        for (ty, span) in arm_tys {
+            ctx.add_constraint(ty, result_var.clone(), span);
+        }
     }
     Ok(result_var)
 }
@@ -341,11 +353,32 @@ pub(super) fn infer_pattern(
                     }
                 }
             }
+            // RFC-0254 (row-bounds legality-7): a pattern against a declared type parameter reads
+            // it as a place: it ends in `..` even under a closed bound (an exact public row says
+            // nothing of private fields) and takes nothing out, so it binds no remainder.
+            let read_only = super::read_only_param(ctx, scrutinee_ty);
+            if let Some(param) = &read_only
+                && (rest_binding.is_some() || !*rest)
+            {
+                return Err(MetelError::type_error(
+                    TypeErrorCode::T0001,
+                    format!(
+                        "a record pattern against the type parameter `{param}` reads it in place: \
+                         end it with `..`{}",
+                        if rest_binding.is_some() {
+                            ", which binds nothing -- a remainder would take fields out of it"
+                        } else {
+                            ", even under a closed bound, whose row says nothing of private fields"
+                        }
+                    ),
+                    pat_span,
+                ));
+            }
             let remainder_ty = rest_binding
                 .as_ref()
                 .map(|_| infer_record_remainder(&named_fields, scrutinee_ty, pat_span, ctx))
                 .transpose()?;
-            // #646: an abstract, row-bounded generic type parameter (`<record T:
+            // #646: an abstract, row-bounded generic type parameter (`<T:
             // { x: f64, .. }>`) has no concrete field count for `unify`'s exact-match
             // `InferType::Record` arm to check against -- resolve it the same way
             // `resolve_row_bound_field` already does for field access, instead of
@@ -451,12 +484,18 @@ pub(super) fn infer_pattern(
                 if let (Some((rest_name, _)), Some(rest_ty)) = (rest_binding, remainder_ty) {
                     ctx.bind_mono(rest_name, rest_ty, mutable);
                 }
-            } else if *rest || matches!(&peeled, InferType::Named(..)) {
+            } else if *rest || matches!(&peeled, InferType::Named(..) | InferType::Residual { .. })
+            {
                 let record_fields = match &peeled {
                     InferType::Record(record_fields) => record_fields.clone(),
-                    InferType::Named(name, args, _) => {
-                        nominal_record_fields(name, args, pat_span, ctx)?
+                    InferType::Named(name, args, nominal) => {
+                        nominal_record_fields(name, args, nominal, pat_span, ctx)?
                     }
+                    InferType::Residual {
+                        brand,
+                        args,
+                        fields,
+                    } => residual_pattern_fields(brand, args, fields, pat_span, ctx)?,
                     _ => {
                         return Err(MetelError::type_error(
                             TypeErrorCode::T0012,
@@ -581,7 +620,33 @@ fn infer_record_remainder(
         InferType::Record(facts.fields.clone())
     };
     ctx.record_definition_record_shape(span.clone(), shape);
-    build_remainder_type(fields, &solved, &facts, span, ctx)
+    let remainder = build_remainder_type(fields, &solved, &facts, span, ctx)?;
+    // RFC-0243 (metel-core#2138): the rest of a struct, or of a residual of one, keeps the brand: a
+    // residual of its type.
+    Ok(match (&solved, remainder) {
+        (
+            InferType::Named(brand, args, _) | InferType::Residual { brand, args, .. },
+            InferType::Record(fields),
+        ) => InferType::Residual {
+            brand: brand.clone(),
+            args: args.clone(),
+            fields,
+        },
+        (_, remainder) => remainder,
+    })
+}
+
+/// The fields a record pattern sees on a residual: its present fields, under the same access rule
+/// as for the whole struct ([`nominal_record_fields`]).
+pub(super) fn residual_pattern_fields(
+    brand: &str,
+    args: &[InferType],
+    fields: &[(String, InferType)],
+    span: &Span,
+    ctx: &InferContext,
+) -> Result<Vec<(String, InferType)>, MetelError> {
+    nominal_record_fields(brand, args, &crate::data::types::NominalId::NONE, span, ctx)?;
+    Ok(fields.to_vec())
 }
 
 struct CollectedRemainderFacts {
@@ -599,9 +664,14 @@ fn collect_remainder_facts(
     let mut tail = None;
     let mut saw_decomposition = false;
     let mut current = match solved {
-        InferType::Named(name, args, _) => {
-            InferType::Record(nominal_record_fields(name, args, span, ctx)?)
+        InferType::Named(name, args, nominal) => {
+            InferType::Record(nominal_record_fields(name, args, nominal, span, ctx)?)
         }
+        InferType::Residual {
+            brand,
+            args,
+            fields,
+        } => InferType::Record(residual_pattern_fields(brand, args, fields, span, ctx)?),
         other => other.clone(),
     };
     let mut visited = std::collections::HashSet::new();
@@ -777,46 +847,221 @@ fn build_remainder_type(
     })
 }
 
-pub(super) fn nominal_record_fields(
+/// RFC-0254 (open-rows legality-6, -7): a struct value spread is shorthand for the field accesses it
+/// stands for, written where it is: it reaches every field field access reaches there (all of them
+/// inside the declaring module, the public ones elsewhere). A borrowed source keeps its value (its
+/// reached fields are copied; the caller checks they are `Copy`). An owned source has its reached
+/// fields moved, so it must reach every one, and the value is consumed with its brand forgotten:
+/// the explicit conversion to an anonymous record. An owned spread of a `Deinit` type would break up
+/// a value its destructor needs, and is rejected.
+pub(super) fn struct_spread_fields(
     name: &str,
     args: &[InferType],
+    nominal_id: Option<crate::identity::symbols::SymbolId>,
+    through_reference: bool,
     span: &Span,
     ctx: &InferContext,
 ) -> Result<Vec<(String, InferType)>, MetelError> {
-    use crate::pipeline::type_checking::type_engine::VisibleTypeKind;
+    let declared: Vec<String> = nominal_id
+        .and_then(|id| ctx.registry().struct_fields_by_id(id))
+        .or_else(|| ctx.get_struct_fields(name))
+        .map(|fields| fields.iter().map(|f| f.name.clone()).collect())
+        .ok_or_else(|| {
+            MetelError::type_error(
+                TypeErrorCode::T0012,
+                format!("cannot determine the fields of `{name}`"),
+                span,
+            )
+        })?;
+    let mut reached = Vec::new();
+    let mut left_behind = Vec::new();
+    let mut type_params = None;
+    for field in &declared {
+        let (entry, declaring_module, visibility, params) =
+            super::resolve_struct_field_by_identity(ctx, nominal_id, name, field, span)?;
+        type_params = type_params.or(params);
+        if super::check_field_visibility(
+            &entry,
+            name,
+            ctx.current_module_path(),
+            declaring_module.as_ref(),
+            visibility.as_ref(),
+            span,
+            "spread",
+        )
+        .is_ok()
+        {
+            reached.push((entry.name.clone(), entry.ty.clone()));
+        } else {
+            left_behind.push(entry.name.clone());
+        }
+    }
+    if !through_reference {
+        if let Some(field) = left_behind.first() {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0009,
+                format!(
+                    "spreading an owned `{name}` here would leave its private field `{field}` behind; \
+                     spread a borrow, `.{{ ..&value }}`, to copy the fields reachable here"
+                ),
+                span,
+            ));
+        }
+        let ty = InferType::Named(
+            name.to_string(),
+            args.to_vec(),
+            crate::data::types::NominalId::NONE,
+        );
+        if ctx.registry().infer_type_satisfies_aspect(
+            ctx.current_module_path(),
+            &ty,
+            "Deinit",
+            &ctx.current_aspect_assumptions(),
+        ) {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0012,
+                format!(
+                    "cannot spread an owned `{name}`: it implements `Deinit`, whose destructor needs \
+                     the whole value; spread a borrow, `.{{ ..&value }}`, to copy its fields"
+                ),
+                span,
+            ));
+        }
+    }
+    let mut subst = super::Substitution::new();
+    for (param, arg) in type_params.unwrap_or_default().iter().zip(args) {
+        subst.bind(*param, arg.clone());
+    }
+    let mut fields: Vec<(String, InferType)> = reached
+        .into_iter()
+        .map(|(label, ty)| (label, subst.apply(&ty)))
+        .collect();
+    fields.sort_by(|(left, _), (right, _)| crate::data::types::label_cmp(left, right));
+    Ok(fields)
+}
 
-    if ctx
-        .registry()
-        .visible_type_kind(ctx.current_module_path(), name)
-        != Some(VisibleTypeKind::Record)
-    {
+/// RFC-0254 (open-rows legality-6, -7): a residual's spread reaches its present fields that field
+/// access reaches here; an owned one must reach them all, as for a whole struct.
+pub(super) fn residual_spread_fields(
+    brand: &str,
+    fields: Vec<(String, InferType)>,
+    through_reference: bool,
+    span: &Span,
+    ctx: &InferContext,
+) -> Result<Vec<(String, InferType)>, MetelError> {
+    let mut reached = Vec::new();
+    for (label, ty) in fields {
+        let visible = match super::resolve_struct_field_by_identity(ctx, None, brand, &label, span)
+        {
+            Ok((entry, declaring_module, visibility, _)) => super::check_field_visibility(
+                &entry,
+                brand,
+                ctx.current_module_path(),
+                declaring_module.as_ref(),
+                visibility.as_ref(),
+                span,
+                "spread",
+            )
+            .is_ok(),
+            // A record brand (or one this module cannot name) keeps its present fields.
+            Err(_) => true,
+        };
+        if visible {
+            reached.push((label, ty));
+        } else if !through_reference {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0009,
+                format!(
+                    "spreading an owned `{brand}` here would leave its private field `{label}` \
+                     behind; spread a borrow, `.{{ ..&value }}`, to copy the fields reachable here"
+                ),
+                span,
+            ));
+        }
+    }
+    Ok(reached)
+}
+
+/// A field of `brand` that a projection tail's row does not name and that field access cannot
+/// reach here: what makes the tail opaque (RFC-0253, open-rows legality-8).
+pub(super) fn hidden_remaining_field(
+    brand: &str,
+    row: &crate::pipeline::type_checking::type_engine::RowConstraint,
+    span: &Span,
+    ctx: &InferContext,
+) -> Option<String> {
+    let declared: Vec<String> = ctx
+        .get_struct_fields(brand)?
+        .iter()
+        .map(|f| f.name.clone())
+        .collect();
+    declared.into_iter().find(|field| {
+        !row.fields.iter().any(|named| named.label == *field)
+            && super::resolve_struct_field_by_identity(ctx, None, brand, field, span).is_ok_and(
+                |(entry, declaring_module, visibility, _)| {
+                    super::check_field_visibility(
+                        &entry,
+                        brand,
+                        ctx.current_module_path(),
+                        declaring_module.as_ref(),
+                        visibility.as_ref(),
+                        span,
+                        "spread",
+                    )
+                    .is_err()
+                },
+            )
+    })
+}
+
+pub(super) fn nominal_record_fields(
+    name: &str,
+    args: &[InferType],
+    nominal: &crate::data::types::NominalId,
+    span: &Span,
+    ctx: &InferContext,
+) -> Result<Vec<(String, InferType)>, MetelError> {
+    // RFC-0243 (metel-core#2138): a record pattern decomposes a struct where every one of its
+    // fields is accessible, all of them inside the declaring module and the public ones elsewhere.
+    // The struct is found by the value's own identity first: its name need not be in scope here
+    // (a value returned from another module), and a block-local type is not found by name.
+    let registry = ctx.registry();
+    let id = nominal
+        .get()
+        .filter(|id| registry.struct_fields_by_id(*id).is_some())
+        .or_else(|| {
+            registry
+                .projection_struct_fields(ctx.current_module_path(), name)
+                .map(|(id, _, _)| id)
+        });
+    let Some((id, fields)) = id.and_then(|id| Some((id, registry.struct_fields_by_id(id)?))) else {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
             format!(
-                "`{name}` is not a nominal `record`; only anonymous records and `record`s can be decomposed"
+                "`{name}` is not a struct; a record pattern decomposes only anonymous records and structs"
+            ),
+            span,
+        ));
+    };
+    let home = registry
+        .struct_declaring_module_by_id(id)
+        .is_none_or(|home| home.as_slice() == ctx.current_module_path());
+    if !home
+        && let Some(field) = fields
+            .iter()
+            .find(|field| field.visibility != crate::data::ast::Visibility::Public)
+    {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0009,
+            format!(
+                "cannot decompose `{name}` outside its module: its field `{}` is private",
+                field.name
             ),
             span,
         ));
     }
-    let fields = ctx.get_struct_fields(name).ok_or_else(|| {
-        MetelError::type_error(
-            TypeErrorCode::T0012,
-            format!("cannot determine fields of nominal record `{name}`"),
-            span,
-        )
-    })?;
-    if fields
-        .iter()
-        .any(|field| field.visibility != crate::data::ast::Visibility::Public)
-    {
-        return Err(MetelError::type_error(
-            TypeErrorCode::T0012,
-            format!("cannot decompose nominal record `{name}` because not all fields are public"),
-            span,
-        ));
-    }
-    let params = ctx
-        .get_struct_type_params(name)
+    let params = registry
+        .struct_type_params_by_id(id)
         .cloned()
         .unwrap_or_default();
     let mut subst = super::Substitution::new();
@@ -824,20 +1069,16 @@ pub(super) fn nominal_record_fields(
         subst.bind(*param, arg.clone());
     }
     let assumptions = ctx.current_aspect_assumptions();
-    let ty = InferType::Named(
-        name.to_string(),
-        args.to_vec(),
-        crate::data::types::NominalId::NONE,
-    );
+    let ty = InferType::Named(name.to_string(), args.to_vec(), nominal.clone());
     if ctx.registry().infer_type_satisfies_aspect(
         ctx.current_module_path(),
         &ty,
-        "Drop",
+        "Deinit",
         &assumptions,
     ) {
         return Err(MetelError::type_error(
             TypeErrorCode::T0012,
-            format!("cannot decompose nominal record `{name}` because it implements `Drop`"),
+            format!("cannot decompose `{name}` because it implements `Deinit`"),
             span,
         ));
     }
@@ -893,7 +1134,7 @@ pub(super) fn peel_all_references(ty: &InferType) -> InferType {
 }
 
 /// Resolve `field` against `tv`'s row bound(s), for an abstract, row-bounded generic
-/// type parameter (`<record T: { x: f64, .. }>`) — the read and write sides of field
+/// type parameter (`<T: { x: f64, .. }>`) — the read and write sides of field
 /// access share this exact lookup, mirroring how `MethodCall`'s slow path resolves a
 /// method against an aspect bound instead of a concrete receiver type.
 ///
@@ -924,7 +1165,16 @@ pub(super) fn resolve_row_bound_field(
     // way an ordinary row-bounded generic parameter's does.
     if let Some((brand, row)) = ctx.projection_tail_constraint_for_type_var(tv) {
         return Some(if row.fields.iter().any(|f| f.label == *field) {
-            Ok(InferType::Var(ctx.fresh_row_field_var(tv, field)))
+            let var = ctx.fresh_row_field_var(tv, field);
+            // The anchor declares the field's type: a field of a non-generic brand has that type
+            // now, so a method call on it finds its receiver (metel-core#2238).
+            if let Ok((entry, _, _, params)) =
+                super::resolve_struct_field_by_identity(ctx, None, &brand, field, span)
+                && params.as_ref().is_none_or(Vec::is_empty)
+            {
+                ctx.add_constraint(InferType::Var(var), entry.ty, span.clone());
+            }
+            Ok(InferType::Var(var))
         } else {
             Err(MetelError::type_error(
                 TypeErrorCode::T0003,

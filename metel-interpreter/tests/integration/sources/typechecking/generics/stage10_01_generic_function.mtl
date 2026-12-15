@@ -2,7 +2,7 @@
 
 fun id<T>(x: T) -> T { x }
 fun swap<A, B>(a: A, b: B) -> (B, A) { (b, a) }
-fun apply<T>(f: |T| -> T, x: T) -> T { f(x) }
+fun apply<T>(f: fun(T): T, x: T) -> T { f(x) }
 
 fun use_generics() -> i64 {
     let n: i64 := id(42);

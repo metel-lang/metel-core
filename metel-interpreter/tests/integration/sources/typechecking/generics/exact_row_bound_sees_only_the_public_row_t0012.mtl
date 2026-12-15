@@ -1,0 +1,12 @@
+// RFC-0243 (metel-core#2138): an exact bound constrains the public row only. `Session`'s private
+// `user` does not count against `.{ .token: String }`, but `Wide`'s public `extra` does.
+
+struct Session { pub token: String, user: String }
+struct Wide { pub token: String, pub extra: i64 }
+
+fun only_token<T: .{ .token: String }>(v: &T) -> i64 { 1 }
+
+fun main() {
+    assert(only_token(&Session(token = "t".to_string(), user = "u".to_string())) == 1);
+    only_token(&Wide(token = "t".to_string(), extra = 1)); // ERROR[T0012]
+}

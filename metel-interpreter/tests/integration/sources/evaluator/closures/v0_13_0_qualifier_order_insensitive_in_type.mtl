@@ -3,7 +3,7 @@
 // `once var (T) -> U` denote the identical type. (The closure *literal* prefix
 // order stays fixed -- legality-23.)
 //
-fun apply_it(f: var once |String| -> String) -> String {
+fun apply_it(f: var once fun(String): String) -> String {
     f("x")
 }
 

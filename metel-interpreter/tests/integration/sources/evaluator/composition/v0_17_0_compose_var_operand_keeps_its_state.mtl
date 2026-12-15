@@ -1,0 +1,9 @@
+fun id(n: i64) -> i64 { n }
+
+fun main() {
+    var total := 0;
+    let add := [&var total] |x: i64| { total += x; total };
+    var counted := id >-> add;
+    assert(counted(1) == 1);
+    assert(counted(1) == 2);
+}

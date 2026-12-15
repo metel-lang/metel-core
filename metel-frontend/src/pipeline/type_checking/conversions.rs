@@ -57,6 +57,7 @@ fn unresolved_record_projection_type(path: &[String], fields: &[String]) -> Infe
 
 fn resolve_record_projection_type(
     path: &[String],
+    args: Vec<InferType>,
     fields: &[String],
     self_ty_name: Option<&str>,
     assoc_ctx: Option<&AssocResolveCtx<'_>>,
@@ -84,6 +85,13 @@ fn resolve_record_projection_type(
         return unresolved_record_projection_type(path, fields);
     };
 
+    // RFC-0253: field types are the declaration's after substituting the base's arguments.
+    let mut subst = Substitution::new();
+    if let Some(params) = ctx.registry.struct_type_params_by_id(struct_id) {
+        for (&param, arg) in params.iter().zip(&args) {
+            subst.bind(param, arg.clone());
+        }
+    }
     let mut projected = Vec::with_capacity(fields.len());
     for field_name in fields {
         // Deliberately not `filter_map`: a label the struct does not have must not be
@@ -91,7 +99,7 @@ fn resolve_record_projection_type(
         let Some(entry) = raw_fields.iter().find(|entry| entry.name == *field_name) else {
             return unresolved_record_projection_type(path, fields);
         };
-        projected.push((field_name.clone(), entry.ty.clone()));
+        projected.push((field_name.clone(), subst.apply(&entry.ty)));
     }
     // RFC-0137 (metel-core#857): a projection off a real struct is branded, not a bare
     // Record -- that's the entire point (Self.{ fd } must reject an unrelated anonymous
@@ -106,7 +114,7 @@ fn resolve_record_projection_type(
         // preserves (see the comment above referencing this pairing).
         return InferType::Named(
             struct_name.to_string(),
-            vec![],
+            args,
             crate::data::types::NominalId::some(struct_id),
         );
     }
@@ -116,6 +124,7 @@ fn resolve_record_projection_type(
     projected.sort_by(|(a, _), (b, _)| a.cmp(b));
     InferType::Residual {
         brand: struct_name.to_string(),
+        args,
         fields: projected,
     }
 }
@@ -440,8 +449,14 @@ fn type_expr_to_infer_in_context(
                 crate::data::types::NominalId::NONE,
             )
         }
-        TypeExpr::RecordProjection { path, fields, .. } => {
-            resolve_record_projection_type(path, fields, self_ty_name, assoc_ctx)
+        TypeExpr::RecordProjection {
+            path, args, fields, ..
+        } => {
+            let args = args
+                .iter()
+                .map(|a| type_expr_to_infer_in_context(a, generics, self_ty_name, assoc_ctx))
+                .collect();
+            resolve_record_projection_type(path, args, fields, self_ty_name, assoc_ctx)
         }
         // RFC-0180: `Req<..{ host: String, ..R }>` -- the row a literal spells lowers
         // exactly as the same record type written without the `..`.
@@ -452,11 +467,30 @@ fn type_expr_to_infer_in_context(
         // `ImplAspect` is. `bound` is always a `named_type` (parser guarantees this
         // via `dyn_type = { "dyn" ~ named_type }`), so its name is the principal
         // aspect and its args are the aspect's own type arguments.
-        TypeExpr::DynAspect { bound, .. } => {
+        TypeExpr::DynAspect { bound, markers, .. } => {
             let TypeExpr::Named(aspect, args, _) = bound.as_ref() else {
                 unreachable!("dyn_type grammar only ever produces a named_type bound")
             };
             // An aspect imported `as Alias` names the declared aspect (metel-core#1223).
+            let aspect_id =
+                assoc_ctx.and_then(|ctx| ctx.registry.resolve_type_id(ctx.current_module, aspect));
+            let type_args: Vec<_> = args
+                .iter()
+                .map(|a| type_expr_to_infer_in_context(a, generics, self_ty_name, assoc_ctx))
+                .collect();
+            // RFC-0232 rule 1: a callable object over a written row is the written function type.
+            let copy = markers.iter().any(|marker| {
+                matches!(marker, TypeExpr::Named(name, marker_args, _)
+                    if marker_args.is_empty()
+                        && assoc_ctx.is_some_and(|ctx| ctx.registry.is_copy_aspect(ctx.current_module, name)))
+            });
+            if let Some(fun) = aspect_id.and_then(|id| {
+                crate::pipeline::type_checking::type_engine::object_function_type(
+                    id, &type_args, copy,
+                )
+            }) {
+                return fun;
+            }
             let aspect = assoc_ctx
                 .and_then(|ctx| {
                     ctx.registry
@@ -464,11 +498,9 @@ fn type_expr_to_infer_in_context(
                 })
                 .unwrap_or_else(|| aspect.clone());
             InferType::Dyn {
+                aspect_id,
                 aspect,
-                type_args: args
-                    .iter()
-                    .map(|a| type_expr_to_infer_in_context(a, generics, self_ty_name, assoc_ctx))
-                    .collect(),
+                type_args,
             }
         }
         // RFC-0121: a top-level function parameter uses its dedicated path in
@@ -555,29 +587,37 @@ fn type_expr_to_infer_in_context(
                  type_expr_to_infer; it is grammar-restricted to fun_decl_param"
             )
         }
-        // RFC-0121 item 2 (metel-core#1310), representation-only slice:
-        // `Session<..R>`. Unlike `OpenRecord`/`OpenRecordProjection`, this
-        // variant is reachable in *any* type-argument position, not just
-        // `fun_decl_param` -- `projections::check` is relied on to reject
-        // every occurrence before inference runs (it walks every
-        // type-bearing annotation program-wide), but this function is
-        // otherwise infallible by signature, so a placeholder rather than a
-        // panic is the safe fallback if that invariant is ever wrong.
-        // RFC-0121 item 2: a row variable passed as a generic argument
-        // (`Session<..R>`) *is* that row-kinded generic's type var -- a row
-        // argument is an ordinary (closed) record type once bound, so
-        // substitution, unification and field resolution need nothing new.
-        // An anonymous `..` (or a name not in scope) stays a placeholder;
-        // `projections::check` rejects both before inference runs.
+        // A bare binder is already a row. A written `..T` instead defers extraction
+        // until T is known. An anonymous `..` stays a placeholder until freshened.
         TypeExpr::RowArg(tail) => generics.and_then(|g| g.var_for_tail(tail)).map_or_else(
-            || {
-                InferType::Named(
+            || match &tail.var {
+                // RFC-0254 (row-extraction legality-1): `..Point` is the row of the type's public
+                // fields, extracted once the type is known (metel-core#2472).
+                Some(name) if !tail.bare => {
+                    let view = InferType::RowView(Box::new(type_expr_to_infer_in_context(
+                        &TypeExpr::Named(name.clone(), vec![], tail.span.clone().into()),
+                        generics,
+                        self_ty_name,
+                        assoc_ctx,
+                    )));
+                    assoc_ctx.map_or(view.clone(), |ctx| {
+                        ctx.registry.resolve_row_views(ctx.current_module, &view)
+                    })
+                }
+                _ => InferType::Named(
                     ANONYMOUS_ROW_PLACEHOLDER.to_string(),
                     vec![],
                     crate::data::types::NominalId::NONE,
-                )
+                ),
             },
-            |tv| InferType::RowView(Box::new(InferType::Var(tv))),
+            |tv| {
+                let variable = InferType::Var(tv);
+                if tail.bare {
+                    variable
+                } else {
+                    InferType::RowView(Box::new(variable))
+                }
+            },
         ),
     }
 }
@@ -608,7 +648,7 @@ pub(super) fn type_expr_to_infer_with_generics_and_self(
 /// Convert a source-level `TypeExpr` to an `InferType` for use during inference.
 // metel-core#1226: `pub(crate)`, not `pub(super)` -- move_check's symbolic
 // generic-body construction needs this to sample a concrete type for a
-// `<record T: { field: TypeExpr, .. }>` bound's typed fields.
+// `<T: { field: TypeExpr, .. }>` bound's typed fields.
 pub(crate) fn type_expr_to_infer(te: &TypeExpr) -> InferType {
     type_expr_to_infer_in_context(te, None, None, None)
 }
@@ -632,11 +672,6 @@ pub(super) fn type_expr_to_infer_with_assoc_ctx(
         self_ty_name,
         Some(assoc_ctx),
     )
-}
-
-/// Convert `te` with the parameters in `scope` and nothing else resolved from context.
-pub(super) fn type_expr_to_infer_in_scope(te: &TypeExpr, scope: GenericScope<'_>) -> InferType {
-    type_expr_to_infer_in_context(te, Some(scope), None, None)
 }
 
 /// As [`type_expr_to_infer_with_assoc_ctx`] with no generic parameter in scope.
@@ -732,14 +767,27 @@ pub(super) fn infer_type_to_type(ty: &InferType, span: &Span) -> Result<Type, Me
             let args = a?;
             Ok(Type::Named(name.clone(), args, id.clone()))
         }
-        InferType::Residual { brand, fields } => Ok(Type::Residual {
+        InferType::Residual {
+            brand,
+            args,
+            fields,
+        } => Ok(Type::Residual {
             brand: brand.clone(),
+            args: args
+                .iter()
+                .map(|a| infer_type_to_type(a, span))
+                .collect::<Result<_, _>>()?,
             fields: fields
                 .iter()
                 .map(|(name, ty)| Ok((name.clone(), infer_type_to_type(ty, span)?)))
                 .collect::<Result<Vec<_>, MetelError>>()?,
         }),
-        InferType::Dyn { aspect, type_args } => Ok(Type::Dyn {
+        InferType::Dyn {
+            aspect,
+            type_args,
+            aspect_id,
+        } => Ok(Type::Dyn {
+            aspect_id: *aspect_id,
             aspect: aspect.clone(),
             type_args: type_args
                 .iter()

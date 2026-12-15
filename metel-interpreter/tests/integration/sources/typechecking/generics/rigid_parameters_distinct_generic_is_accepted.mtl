@@ -7,7 +7,7 @@ fun count_down<T>(x: T, n: i64) -> T {
     return count_down(x, n - 1);
 }
 
-fun twice<T>(x: T, f: |T| -> T) -> T {
+fun twice<T>(x: T, f: fun(T): T) -> T {
     return f(f(x));
 }
 

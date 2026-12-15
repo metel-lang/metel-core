@@ -1,0 +1,8 @@
+// metel-core#2339: widening runs one way only, so an `Option` of a `once` function is not an `Option` of a
+// function that may be called many times.
+fun main() {
+    var n := 0;
+    let k: once var fun(): () := [&var n] once var || { n += 1; };
+    let o: Option<once var fun(): ()> := Option::Some(value = k);
+    let p: Option<fun(): ()> := o;
+}

@@ -1,0 +1,5 @@
+pub struct Tag { pub n: i64 }
+pub aspect Op<A> { fun op(&self, a: A) -> i64; }
+pub aspect Tagged requires Op<Tag> {}
+pub aspect Sub<A> requires Op<A> {}
+pub fun tagged<T: Tagged>(t: &T) -> i64 { t.op(Tag(n = 2)) }

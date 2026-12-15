@@ -1,20 +1,20 @@
 ---
 name: codex-delegate
-description: Delegate a well-scoped implementation task to the local Codex CLI (`codex exec`), monitor it periodically while it runs, then review its diff before committing. Use when the user asks to hand work to codex, delegate a bug fix to codex, or run codex on an issue.
+description: Delegate a well-scoped implementation task to Codex through the OpenAI Codex plugin (`/codex:rescue`), track the job, then review its diff before committing. Use when the user asks to hand work to codex, delegate a bug fix to codex, or run codex on an issue.
 user-invocable: true
 allowed-tools:
   - Read
   - Write
   - Edit
   - Bash
-  - Monitor
-  - TaskStop
+  - Agent
+  - AskUserQuestion
 ---
 
 # Delegating to Codex
 
-`codex` (OpenAI Codex CLI, `/home/vlad/.local/bin/codex`) is a *separate* agentic coder,
-not a Claude subagent — the `Agent` tool cannot reach it. Drive it with `codex exec`.
+Codex is a *separate* agentic coder. Reach it through the OpenAI Codex plugin
+(`codex@openai-codex`), whose runtime is `codex-companion.mjs`.
 
 Arguments passed: `$ARGUMENTS`
 
@@ -23,33 +23,49 @@ refactor, a migration across many files. Do not use it for design decisions, for
 touching an open language-design question, or for work you cannot state a pass/fail
 verification for.
 
+## Runtime facts
+
+| | |
+|---|---|
+| Commands | `~/.claude/plugins/cache/openai-codex/codex/1.0.6/commands/` |
+| Runtime script | `~/.claude/plugins/cache/openai-codex/codex/1.0.6/scripts/codex-companion.mjs` (`$COMPANION` below) |
+| Readiness | `/codex:setup` |
+| CLI | codex-cli 0.173.0, logged in with ChatGPT |
+
+The paths carry the plugin version; adjust them after an update.
+
+`/codex:status`, `/codex:result`, `/codex:cancel`, `/codex:review` and
+`/codex:adversarial-review` can only be typed by the user: the model cannot invoke them.
+When you need one yourself, run the same subcommand of `$COMPANION` with `Bash`.
+
+Jobs are recorded per repository root. For a worktree, pass `--cwd <absolute worktree path>`
+on every call; without it a call acts on the session's directory.
+
 ---
 
 ## 1. Preflight
 
 ```bash
-cd <repo-or-worktree-root>
-git status --short          # MUST be clean — you need a clean diff to review afterwards
-codex --version
-timeout 120 codex exec --sandbox read-only -C "$PWD" "Reply with exactly: READY"
+git -C <worktree> status --short                          # MUST be clean
+node "$COMPANION" setup --json --cwd <worktree>           # "ready": true
+node "$COMPANION" status --all --cwd <worktree>           # no running job
 ```
 
 A clean tree is not optional. The whole value of this workflow is reviewing exactly what
 Codex changed; uncommitted work of your own makes that impossible.
 
-**One at a time.** Two `codex exec` runs against the same worktree will collide — they
-edit overlapping files with no coordination. Queue them; write the second brief while the
-first runs.
+**One at a time.** Two runs against the same worktree will collide — they edit overlapping
+files with no coordination. Queue them; write the second brief while the first runs.
 
 ---
 
-## 2. Write the brief to a file
-
-Never pass a long prompt as an argv string — quoting will bite you. Write a markdown file
-and pipe it in.
+## 2. Write the brief
 
 The brief is the whole job. Codex starts cold: it has no idea what you have established
 in conversation, which decisions are deliberately open, or what "done" means here.
+
+Write it to a markdown file outside the worktree (the session scratchpad), so the tree
+stays clean and nothing is lost to shell quoting.
 
 ```markdown
 Fix bug #NNN in this Rust codebase (a language interpreter for the Metel language).
@@ -99,65 +115,46 @@ they are often a real second bug worth filing.
 
 ---
 
-## 3. Launch in the background, logging to a file
+## 3. Delegate with `/codex:rescue`
 
-```bash
-codex exec --sandbox workspace-write -C "$PWD" - \
-  < /path/to/brief.md > /path/to/codex.log 2>&1
+```
+/codex:rescue --fresh --background Pass --cwd <worktree> --prompt-file <brief.md> to the task command.
 ```
 
-with `run_in_background: true`.
+`/codex:rescue` runs the `codex:codex-rescue` agent (from the model: the `Agent` tool with
+`subagent_type: "codex:codex-rescue"` and the same text as the prompt; do not call it
+through `Skill`). The agent is a forwarder: it makes one call to
+`codex-companion.mjs task --write` and returns the output unchanged. `--write` gives Codex
+a `workspace-write` sandbox; without it the run is read-only. A short request can be written
+inline in place of `--prompt-file`.
 
-**Do not pipe the output through `tail`/`head`.** They buffer until the process exits, so
-the log stays empty for the whole run and you are blind. Redirect to a file.
+| Flag | Effect |
+|---|---|
+| `--background` | Run the agent in the background; you are notified when it finishes. Use for anything multi-step. |
+| `--wait` | Run in the foreground. For a small, bounded request. |
+| `--resume` | Continue the last Codex thread (`task --resume-last`). For a follow-up on the same work. |
+| `--fresh` | Start a new thread. Use for every new brief. |
+| `--model <name>` | Pick a model; `spark` means `gpt-5.3-codex-spark`. Leave unset unless the user asks. |
+| `--effort <level>` | `none`, `minimal`, `low`, `medium`, `high` or `xhigh`. Leave unset unless the user asks. |
 
-Sandbox modes: `workspace-write` is right. Never use
-`--dangerously-bypass-approvals-and-sandbox`.
+With neither `--resume` nor `--fresh`, the command asks which to use when a resumable thread
+exists. With neither `--background` nor `--wait`, it runs in the foreground.
 
-Use `$CLAUDE_JOB_DIR/tmp` for the brief and log when running as a background job.
+Ending the Claude session terminates the jobs it started. Do not end it with a run in flight.
 
 ---
 
-## 4. Monitor periodically (required)
+## 4. Track the job
 
-A background Bash job notifies you only at the *end*. Arm a Monitor so you get periodic
-progress instead of a silent multi-minute gap:
+| User types | You run | Does |
+|---|---|---|
+| `/codex:status [job-id]` | `node "$COMPANION" status [job-id] --cwd <worktree>` | Active and recent jobs, or one job in detail |
+| `/codex:result [job-id]` | `node "$COMPANION" result [job-id] --cwd <worktree>` | Final output of a finished job |
+| `/codex:cancel [job-id]` | `node "$COMPANION" cancel [job-id] --cwd <worktree>` | Stop an active job |
 
-```
-Monitor({
-  description: "codex progress on #NNN",
-  timeout_ms: 3600000,
-  persistent: false,
-  command: `
-    cd <root>
-    # `[c]odex` prevents the monitor from matching ITSELF: pgrep -f scans full command
-    # lines, and this script's own line contains the literal string "codex exec".
-    while pgrep -f "[c]odex exec" >/dev/null; do
-      echo "[$(date +%H:%M:%S)] files=$(git status --porcelain | wc -l) log=$(wc -l < codex.log) :: $(tail -400 codex.log | grep -Eio 'error\\[E[0-9]+\\]|test result:[^|]*|FAILED|panicked' | tail -1)"
-      sleep 120
-    done
-    echo "[$(date +%H:%M:%S)] codex exited; changed files: $(git status --porcelain | wc -l)"
-  `
-})
-```
-
-Points that matter:
-- **Poll ~120s.** Codex runs for many minutes; tighter polling is pure noise.
-- **The loop must exit** when the process is gone, and emit a final line — otherwise the
-  monitor sits armed after the work is done.
-- **Silence must not look like success.** Include failure signatures (`error[E…]`,
-  `FAILED`, `panicked`) in what you surface, not only progress.
-- **Scan the log's tail, not the whole file.** `grep <whole log> | tail -1` reports the
-  last match *ever*, so a compile error from ten minutes ago keeps being re-reported long
-  after Codex fixed it and moved on. `tail -400 | grep | tail -1` reflects recent activity.
-- **`files=` is the honest liveness signal**; `log=` is not. Codex dumps its full diff at
-  the end, which can add thousands of lines in one burst and look like frantic activity.
-
-Cheap manual check at any time — file churn is the best liveness signal:
-
-```bash
-git status --short && tail -c 400 codex.log
-```
+A background run notifies you when it ends, so do not poll in a loop. Check status when you
+have a reason to, and confirm on the first check that the job is listed under the worktree.
+File churn (`git -C <worktree> status --short`) shows what it has changed so far.
 
 ---
 
@@ -215,7 +212,24 @@ filed at all.
 
 ---
 
-## 6. Finish the work yourself
+## 6. A second opinion from Codex
+
+| Command | Use |
+|---|---|
+| `/codex:review [--wait\|--background] [--base <ref>] [--scope auto\|working-tree\|branch]` | Defect review of the working tree or a branch. Takes no focus text. |
+| `/codex:adversarial-review [same flags] [focus]` | Challenges the approach, its assumptions and design choices; the focus text steers it. |
+
+Both are **review-only** and return Codex's output verbatim: no fixes are applied, and none
+should be started from the same command. From the model, run
+`node "$COMPANION" review|adversarial-review ... --cwd <worktree>`, with `Bash`
+`run_in_background: true` for anything larger than a couple of files.
+
+A Codex review adds to §5; it does not replace reading the diff. Reproduce a finding before
+fixing it.
+
+---
+
+## 7. Finish the work yourself
 
 - **You** write the commit message, and it credits the delegation plainly
   (`The bulk of this change was delegated to a codex agent.`) along with anything you
@@ -231,14 +245,12 @@ filed at all.
 
 | Symptom | Cause |
 |---|---|
-| Log file empty for minutes | Output piped through `tail`/`head`. Redirect to a file. |
-| Two runs clobber each other | Concurrent `codex exec` on one worktree. Run sequentially. |
-| Cannot tell what changed | Tree was dirty at launch. Commit or stash first. |
+| Two runs clobber each other | Concurrent runs on one worktree. Run sequentially. |
+| Cannot tell what changed | Tree was dirty at launch. Commit first, or use a fresh worktree. |
+| `status` shows no job, or the wrong tree changed | `--cwd <worktree>` was missing from the delegation or the status call. |
+| The rescue agent returns nothing | The companion call failed or Codex is unavailable. Run `/codex:setup`. |
 | Codex "fixed" an open design question | Brief did not name it as off-limits. Always list them. |
 | Fixture added but tests nothing | Helper function never called from `main`. |
 | Green tests, broken composition | Review gap — see §5. Test what the fix newly enables. |
-| Codex says its build "went inert" | A release rebuild here takes minutes. Tell it so in the brief (§2), and confirm liveness yourself with `pgrep -af "cargo\|rustc"` before intervening. |
-| Monitor reports a stale error forever | Filter scanned the whole log instead of its tail (§4). |
-| Monitor reports "failed" ambiguously | Case-insensitive `FAILED` also matches cargo's benign `0 failed`. Check the log before reacting. |
-| Monitor keeps firing after Codex exits | `pgrep -f "codex exec"` matches the monitor's own command line. Use `[c]odex exec`, and `TaskStop` the monitor when done. |
+| Codex says its build "went inert" | A release rebuild here takes minutes. Tell it so in the brief (§2), and check the job with `status` before intervening. |
 | Codex reports clippy-only verification | Its sandboxed cargo could not return exit codes. Its work is then **entirely unverified** — run the full gate yourself before believing any of it. |

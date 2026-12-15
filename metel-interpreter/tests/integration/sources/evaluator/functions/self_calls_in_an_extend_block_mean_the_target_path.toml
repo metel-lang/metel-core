@@ -1,0 +1,7 @@
+[options]
+spec = [
+    "spec.functions.self-and-type-parameter-calls.legality-1",
+    "spec.functions.self-and-type-parameter-calls.legality-2",
+    "spec.functions.self-and-type-parameter-calls.legality-6",
+    "spec.functions.self-and-type-parameter-calls.legality-7",
+]

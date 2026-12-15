@@ -1,8 +1,8 @@
 [expect]
 status = "typecheck_error"
 code = "T0012"
-contains = "struct never satisfies a row bound"
+contains = "field `x` of `Point` is private"
 
 [options]
 error = ["T0012"]
-spec = ["spec.types.generics.row-bounds.legality-4"]
+spec = ["spec.types.generics.row-bounds.legality-4", "spec.types.generics.row-bounds.legality-10"]

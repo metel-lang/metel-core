@@ -1,0 +1,25 @@
+// metel-core#2394 (legality-8, legality-18): a literal over a capture of a generic type that it consumes
+// is `once` without writing it, and it fills a `once` return type, a `once` ascription and a `once`
+// parameter.
+fun by_literal<T>(x: T) -> once fun(): T {
+    [x] || { x }
+}
+fun by_binding<T>(x: T) -> once fun(): T {
+    let f := [x] || { x };
+    f
+}
+fun by_ascription<T>(x: T) -> T {
+    let f := [x] || { x };
+    let g: once fun(): T := f;
+    g()
+}
+fun run_once<T>(f: once fun(): T) -> T { f() }
+fun by_argument<T>(x: T) -> T {
+    run_once([x] || { x })
+}
+fun main() {
+    assert(by_literal(1)() == 1);
+    assert(by_binding("a".to_string())() == "a");
+    assert(by_ascription(3) == 3);
+    assert(by_argument("b".to_string()) == "b");
+}

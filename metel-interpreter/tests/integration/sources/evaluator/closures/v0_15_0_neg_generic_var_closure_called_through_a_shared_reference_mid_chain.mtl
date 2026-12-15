@@ -2,7 +2,7 @@
 // chain (a field that holds a `&`), not its root binding. Reported where the generic function is
 // written.
 struct Cell {
-    go: var || -> i64,
+    go: var fun(): i64,
 }
 
 struct Handle {

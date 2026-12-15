@@ -1,0 +1,9 @@
+[expect]
+status = "typecheck_error"
+code = "T0026"
+contains = "closure captures non-`Copy` `d`; add a capture list"
+
+[options]
+move_check = true
+error = ["T0026"]
+spec = ["spec.functions.closures.legality-6"]

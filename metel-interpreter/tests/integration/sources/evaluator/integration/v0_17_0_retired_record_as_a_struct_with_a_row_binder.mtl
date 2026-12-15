@@ -1,0 +1,23 @@
+// v0.17.0 integration: a retired `record` migrated to a struct with a row binder (RFC-0243, RFC-0208) x row bounds
+// over the interface row, row binders as nominal row arguments, field-wise constraints and tuples.
+//
+// `record Packet<record R> { id: i64, data: R }` is written as a struct with public fields and a row binder.
+struct Packet<..R> { pub id: i64, pub data: .{ R }, version: i64 }
+
+fun make<..R>(id: i64, data: .{ R }) -> Packet<R> { Packet(id = id, data = data, version = 1) }
+
+// A row bound sees `Packet`'s public row, `.id` and `.data`, never the private `.version`, here in its own module too.
+fun id_of<P: .{ .id: i64, .. }>(p: &P) -> i64 { p.id }
+
+// A binder bound on the packet's row reads a field of the data; a field-wise bound copies the data out twice.
+fun n_twice<..R: .{ .n: i64, .. }>(p: &Packet<R>) -> (.{ R }, .{ R }) where R: Copy { (p.data, p.data) }
+
+fun main() {
+    let p := make(1, .{ .n = 2, .on = true });
+    let (a, b) := n_twice(&p);
+    assert(id_of(&p) == 1 && a.n + b.n == 4);
+
+    // A tuple is a row too: the binder takes `.{ .0: i64, .1: String }`.
+    let t := make(2, (7, "seven".to_string()));
+    assert(id_of(&t) == 2 && t.data.0 == 7);
+}

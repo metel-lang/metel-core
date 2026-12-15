@@ -1,0 +1,41 @@
+struct Wrap<..R> { data: .{ R } }
+struct Tagged<..R: !{ .tag }> { data: .{ .tag: i64, R } }
+struct Pair<T, ..R> { item: T, wrapped: Wrap<R> }
+
+enum Payload<..R> { Data { value: .{ R } } }
+
+fun rewrap<..R>(w: Wrap<R>) -> Wrap<R> {
+    Wrap(data = w.data)
+}
+
+fun rewrap_tagged<..R: !{ .tag }>(w: Tagged<R>) -> Tagged<R> {
+    Tagged(data = w.data)
+}
+
+fun rewrap_nested<T, ..R>(p: Pair<T, R>) -> Pair<T, R> {
+    let wrapped := Wrap(data = p.wrapped.data);
+    Pair(item = p.item, wrapped = wrapped)
+}
+
+fun to_payload<..R>(w: Wrap<R>) -> Payload<R> {
+    Payload::Data(value = w.data)
+}
+
+fun main() {
+    assert(rewrap(Wrap(data = .{ .x = 1 })).data.x == 1);
+    let empty: Wrap<..{}> := rewrap(Wrap(data = .{}));
+    let empty_data: .{} := empty.data;
+
+    let tagged := rewrap_tagged(Tagged(data = .{ .tag = 2, .label = "done" }));
+    assert(tagged.data.tag == 2);
+    assert(tagged.data.label == "done");
+
+    let pair := rewrap_nested(Pair(item = true, wrapped = Wrap(data = .{ .label = "nested" })));
+    assert(pair.item);
+    assert(pair.wrapped.data.label == "nested");
+
+    let payload := to_payload(Wrap(data = .{ .label = "variant" }));
+    match (payload) {
+        Payload::Data { value } => { assert(value.label == "variant"); },
+    }
+}

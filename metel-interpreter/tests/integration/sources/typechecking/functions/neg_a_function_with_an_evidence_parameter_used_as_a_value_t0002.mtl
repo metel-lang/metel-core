@@ -1,0 +1,10 @@
+aspect Build { fun size() -> i64; }
+struct X { n: i64 }
+struct Y { s: String }
+extend X: Build { fun size() -> i64 { 7 } }
+extend Y: Build { fun size() -> i64 { 9 } }
+fun count<T: Build>() -> i64 { T::size() }
+fun apply(f: fun(): i64) -> i64 { f() }
+// `T` occurs in neither the parameters nor the result of `count`, so a use as a value, which writes no type
+// arguments, cannot name it; `|| count::<X>()` is the alternative.
+fun main() { assert(apply(count) == 7); }

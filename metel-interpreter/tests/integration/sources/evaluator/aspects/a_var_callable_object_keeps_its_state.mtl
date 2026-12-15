@@ -1,0 +1,19 @@
+copy struct Counter { count: i64 }
+
+extend Counter: CallOnce<.{}, i64> {
+    fun call_once(self, args: .{}) -> i64 { self.count }
+}
+
+extend Counter: CallMut<.{}, i64> {
+    fun call_mut(&var self, args: .{}) -> i64 {
+        self.count = self.count + 1;
+        self.count
+    }
+}
+
+fun main() {
+    var counter: var fun(): i64 := Counter(count = 0);
+    assert(counter() == 1);
+    assert(counter() == 2);
+    assert(counter() == 3);
+}

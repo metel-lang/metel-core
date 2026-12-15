@@ -1,0 +1,6 @@
+pub struct Square { pub side: i64 }
+
+extend Square {
+    pub fun new(side: i64) -> Square { Square(side = side) }
+    pub fun side(&self) -> i64 { self.side }
+}

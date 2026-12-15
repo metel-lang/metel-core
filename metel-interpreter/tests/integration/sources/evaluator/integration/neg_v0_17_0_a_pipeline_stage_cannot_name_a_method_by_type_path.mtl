@@ -1,0 +1,8 @@
+// v0.17.0 integration: pipelines (RFC-0204) x a type path names only an associated function (metel-core#2356).
+// A stage's written path is resolved by ordinary lookup, so a method named by type path is not a stage.
+
+struct Meter { pub n: i64 }
+extend Meter {
+    fun double(self) -> Meter { Meter(n = self.n * 2) }
+}
+fun main() { let m := Meter(n = 1) |> Meter::double(); }

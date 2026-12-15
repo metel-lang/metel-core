@@ -124,15 +124,21 @@ fun main() {}
     let negative = &forward.facts.as_ref().unwrap()[0].negative;
     assert!(matches!(&negative[0], AbstractBound::Aspect(aspect) if aspect.name == "Clone"));
     assert!(forward.facts.as_ref().unwrap()[0].positive.is_empty());
-    assert!(
-        find("nominal")
-            .abstract_signature
-            .as_ref()
-            .unwrap()
-            .facts
-            .is_none(),
-        "unresolved nominal identity cannot be complete facts"
-    );
+    // A nominal aspect argument is resolved in the declaring module, so the facts are complete (metel-core#2310).
+    let nominal = find("nominal").abstract_signature.as_ref().unwrap();
+    let AbstractBound::Aspect(sink) = &nominal
+        .facts
+        .as_ref()
+        .expect("a nominal aspect argument keeps its declaration")[0]
+        .positive[0]
+    else {
+        panic!("aspect grant")
+    };
+    assert!(matches!(
+        &sink.arguments[0],
+        AbstractType::Named { identity, .. }
+            if identity.0 == typed.graph.type_registry.resolve_type_id(&[], "Token")
+    ));
 }
 
 #[test]
@@ -143,12 +149,12 @@ fn abstract_signature_retains_row_equations_fieldwise_and_associated_equalities(
         r#"
 aspect Source { type Item; fun take(&self) -> Item; }
 fun extract<T: Source<Item = i64>>(value: &T) -> i64 { value.take() }
-fun strip<record R, record Rest>(value: .{ ..R }) -> .{ ..Rest }
-where R = .{ .token: String, ..Rest } {
+fun strip<..R, ..Rest>(value: .{ R }) -> .{ Rest }
+where R = .{ .token: String, Rest } {
     let .{ .token: _, ..rest } := value;
     rest
 }
-fun clone_row<record R>(value: &.{ ..R }) -> .{ ..R } where ..R: Clone { value.clone() }
+fun clone_row<..R>(value: &.{ R }) -> .{ R } where R: Clone { value.clone() }
 fun main() {}
 "#,
     )
@@ -193,7 +199,7 @@ fn abstract_body_retains_definition_types_and_binding_identities() {
         "abstract_body.mtl",
         r#"
 fun duplicate<T>(value: T) -> (T, T) { let first := value; (first, value) }
-fun forward<record R>(value: .{ ..R }) -> .{ ..R } { return value; }
+fun forward<..R>(value: .{ R }) -> .{ R } { return value; }
 fun selected<T: Clone>(value: &T) -> T { value.clone() }
 fun main() {}
 "#,
@@ -449,7 +455,7 @@ fn abstract_body_retains_open_record_construction_and_spread_position() {
     let typed = typecheck_source(
         "abstract_record_construction.mtl",
         r#"
-fun add_token<record R: !{.token}>(value: .{ ..R }, token: String) -> .{ .token: String, ..R } {
+fun add_token<..R: !{.token}>(value: .{ R }, token: String) -> .{ .token: String, R } {
     .{ ..value, .token = token }
 }
 fun main() {}
@@ -494,7 +500,7 @@ fn abstract_body_retains_nominal_construction_with_instantiated_identity() {
         "abstract_nominal_construction.mtl",
         r#"
 struct Packet<T> { payload: T }
-fun wrap<T>(value: T) -> Packet<T> { Packet { payload = value } }
+fun wrap<T>(value: T) -> Packet<T> { Packet(payload = value) }
 fun main() {}
 "#,
     )
@@ -614,7 +620,7 @@ fn abstract_signature_retains_closed_row_parameter_facts() {
     let typed = typecheck_source(
         "abstract_closed_row.mtl",
         r#"
-fun duplicate<record R: .{ .count: i64 }>(value: .{ ..R }) -> i64 {
+fun duplicate<..R: .{ .count: i64 }>(value: .{ R }) -> i64 {
     let first := value;
     let second := value;
     7
@@ -799,11 +805,11 @@ fun temporary<T>(value: T, other: i64) { read(&(value, other)); }
 fun first<T, U>(pair: (T, U)) -> T { pair.0 }
 fun read_first<T: Copy, U>(pair: &(T, U)) -> T { pair.0 }
 fun recursive<T>(value: T) -> T { recursive(value) }
-fun invoke_once<T>(f: once |T| -> T, value: T) -> T { f(value) }
-fun invoke_mut<T>(f: var |T| -> T, value: T) -> T { f(value) }
-fun pointer<T>(f: &|T| -> T, value: T) -> T { f(value) }
+fun invoke_once<T>(f: once fun(T): T, value: T) -> T { f(value) }
+fun invoke_mut<T>(f: var fun(T): T, value: T) -> T { f(value) }
+fun pointer<T>(f: &fun(T): T, value: T) -> T { f(value) }
 fun temp_call<T>(value: T) { read(&pass(value)); }
-fun shadow<T>(f: once |T| -> T, value: T) -> T { let recursive := f; recursive(value) }
+fun shadow<T>(f: once fun(T): T, value: T) -> T { let recursive := f; recursive(value) }
 fun main() {}
 "#,
     )
@@ -945,7 +951,7 @@ struct Box<T> { value: T }
 fun take<T>(box: Box<T>) -> T { box.value }
 fun peek<T: Copy>(box: &Box<T>) -> T { box.value }
 fun known<T>(value: .{ .token: String, .item: T }) -> String { value.token }
-fun granted<record R: .{ .token: String, .. }>(value: R) -> String { value.token }
+fun granted<R: .{ .token: String, .. }>(value: R) -> String { value.token }
 fun main() {}
 "#,
     )
@@ -1066,8 +1072,8 @@ fn owned_capture_type_is_snapshotted_before_body_restoration() {
         "capture_entry.mtl",
         r#"
 struct Pair { left: String, right: String }
-fun make() -> once var || -> Pair {
-    var pair := Pair { left = "old", right = "gone" };
+fun make() -> once var fun(): Pair {
+    var pair := Pair(left = "old", right = "gone");
     let left := pair.left;
     let right := pair.right;
     [pair] once var || -> Pair {
@@ -1094,7 +1100,7 @@ fun main() {}
         panic!("make has a typed body");
     };
     let TypedExpr::Closure {
-        owned_capture_types,
+        capture_entry_types,
         body,
         ..
     } = body.tail.as_deref().unwrap()
@@ -1102,7 +1108,7 @@ fun main() {}
         panic!("make returns a closure");
     };
     assert!(
-        matches!(&owned_capture_types[0].1, Type::Residual { fields, .. } if fields.is_empty())
+        matches!(&capture_entry_types[0], Some(Type::Residual { fields, .. }) if fields.is_empty())
     );
     assert!(
         matches!(body.tail.as_deref().unwrap().ty(), Type::Named(name, ..) if name.ends_with("Pair"))
@@ -1149,12 +1155,12 @@ fn an_annotation_naming_a_block_local_type_carries_its_declaration() {
     let typed = typecheck_source(
         "local_identity/main.mtl",
         "fun main() {
-            record Box<T> { v: T }
+            struct Box<T> { v: T }
             enum Mode { A, B }
             struct Plain { x: i64 }
-            let b: Box<i64> := Box { v = 1 };
+            let b: Box<i64> := Box(v = 1);
             let m: Mode := Mode::A;
-            let p: Plain := Plain { x = 1 };
+            let p: Plain := Plain(x = 1);
             let again_b := b;
             let again_m := m;
             let again_p := p;
@@ -1267,7 +1273,7 @@ fn std_declarations_have_the_same_symbol_id_in_every_program() {
         fun zzz() -> i64 { 2 }
         fun main() {}",
     );
-    for name in ["Copy", "Drop", "Clone"] {
+    for name in ["Copy", "Deinit", "Clone"] {
         let core = &["std", "core"][..];
         let (a, b) = (
             id(&bare, core, Namespace::Type, name),
@@ -1331,6 +1337,64 @@ fn typecheck_sources(root: &str, source: &str, files: &[(&str, &str)]) -> TypedF
     }
 }
 
+/// metel-core#2309: an `extend` parameter that only a bound mentions is not determined by a call, and
+/// must not be compared as a type of that name. Not a corpus fixture: the move check cannot analyse
+/// the method (metel-core#2310).
+#[test]
+fn an_impl_parameter_only_a_bound_mentions_is_left_undecided() {
+    typecheck_source(
+        "bounds_only.mtl",
+        "aspect Get<A> { fun get(&self) -> A; }\n\
+         aspect Run { fun run(&self) -> i64; }\n\
+         struct S {}\n\
+         extend S: Get<i64> { fun get(&self) -> i64 { 1 } }\n\
+         struct G<F> { f: F }\n\
+         extend<F, R> G<F>: Run where F: Get<R> { fun run(&self) -> i64 { 7 } }\n\
+         fun main() { assert(G(f = S()).run() == 7); }\n",
+    );
+}
+
+/// metel-core#2136: a conditional wrapper meets a super-aspect entry through its own conditional impl
+/// of the required aspect. Not a corpus fixture: the move check cannot analyse the method
+/// (metel-core#2310).
+#[test]
+fn a_conditional_wrapper_meets_a_super_aspect_entry_with_arguments() {
+    typecheck_source(
+        "wrapper.mtl",
+        "aspect Op<..Args, Ret> { fun op(&self, args: .{ Args }) -> Ret; }\n\
+         aspect Mut<..Args, Ret> requires Op<Args, Ret> {}\n\
+         struct S {}\n\
+         extend S: Op<.{ .0: i64 }, i64> { fun op(&self, args: .{ .0: i64 }) -> i64 { args.0 } }\n\
+         extend S: Mut<.{ .0: i64 }, i64> {}\n\
+         struct W<F> { f: F }\n\
+         extend<..A, R, F> W<F>: Op<A, R> where F: Op<A, R> { fun op(&self, args: .{ A }) -> R { self.f.op(args) } }\n\
+         extend<..A, R, F> W<F>: Mut<A, R> where F: Mut<A, R> {}\n\
+         fun apply<..A, R, F: Mut<A, R>>(f: &F, a: .{ A }) -> R { f.op(a) }\n\
+         fun main() { let r: i64 := apply(&W(f = S()), .{ .0 = 4 }); }\n",
+    );
+}
+
+/// metel-core#2136: a wrapper as capable as what it holds writes one conditional impl per callable aspect
+/// (RFC-0161 section 2), and is only as capable as what it holds. Not a corpus fixture: the move check
+/// cannot analyse the methods (metel-core#2310).
+#[test]
+fn a_conditional_wrapper_implements_the_callable_aspects() {
+    typecheck_source(
+        "logged.mtl",
+        "struct Offset {}\n\
+         extend Offset: Call<.{ .0: i64 }, i64> { fun call(&self, args: .{ .0: i64 }) -> i64 { args.0 } }\n\
+         extend Offset: CallMut<.{ .0: i64 }, i64> { fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { args.0 } }\n\
+         extend Offset: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { args.0 } }\n\
+         struct Logged<F> { inner: F }\n\
+         extend<..A, R, F> Logged<F>: CallOnce<A, R> where F: CallOnce<A, R> { fun call_once(self, args: .{ A }) -> R { self.inner.call_once(args) } }\n\
+         extend<..A, R, F> Logged<F>: CallMut<A, R> where F: CallMut<A, R> { fun call_mut(&var self, args: .{ A }) -> R { self.inner.call_mut(args) } }\n\
+         extend<..A, R, F> Logged<F>: Call<A, R> where F: Call<A, R> { fun call(&self, args: .{ A }) -> R { self.inner.call(args) } }\n\
+         fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }\n\
+         fun inc(x: i64) -> i64 { x }\n\
+         fun main() { let a := Offset(); let b := Logged(inner = a); let c := Logged(inner = b); let r: i64 := shared(&c, .{ .0 = 2 }); let f := Logged(inner = inc); let s: i64 := shared(&f, .{ .0 = 2 }); }\n",
+    );
+}
+
 // arch-verifies: ["arch.type-inference.requirement-3"]
 #[test]
 fn from_impl_lookup_runs_in_inference_not_construction() {
@@ -1375,7 +1439,7 @@ fn construct_generic_body_stamps_a_real_local_id() {
         normalized,
         members,
         allocation,
-        names,
+        names: _,
     } = typecheck_source(root, source);
 
     // The raw (untyped) declaration — `construct_generic_body` takes the
@@ -1420,7 +1484,6 @@ fn construct_generic_body_stamps_a_real_local_id() {
 
     let type_ctx = crate::pipeline::type_checking::type_engine::TypeCtx {
         scheme_ids: typed_module.scheme_ids.clone(),
-        overloads: Rc::clone(&typed_module.overloads),
         registry: typed_report.graph.type_registry.clone(),
         members: Rc::new(members),
         binding_spans: Rc::new(allocation.binding_spans),
@@ -1496,10 +1559,10 @@ fn propagate_error_desugar_shares_one_local_id_between_arms() {
     use crate::data::typed_ast::{FunBody, TypedExpr, TypedPattern};
 
     let root = "prop.mtl";
-    let source = "fun get_id() -> Result<i64, i64> { Result::Ok { value = 5 } }\n\
+    let source = "fun get_id() -> Result<i64, i64> { Result::Ok(value = 5) }\n\
                        fun use_it() -> Result<i64, i64> {\n\
                        \tlet v := get_id()?;\n\
-                       \tResult::Ok { value = v }\n\
+                       \tResult::Ok(value = v)\n\
                        }\n";
     let typed_report = typecheck_source(root, source).report;
 
@@ -1645,7 +1708,7 @@ fn implicit_copy_capture_carries_the_enclosing_local_id() {
     use crate::data::typed_ast::{FunBody, TypedExpr};
 
     let root = "implicit_capture.mtl";
-    let source = "fun make_adder(x: i64) -> |i64| -> i64 {\n\
+    let source = "fun make_adder(x: i64) -> fun(i64): i64 {\n\
                        \t|y: i64| -> i64 { x + y }\n\
                        }\n\
                        fun main() -> i64 {\n\
@@ -1933,7 +1996,7 @@ fn record_projection_base_carries_its_binding_id() {
                        \t}\n\
                        }\n\
                        fun main() -> i64 {\n\
-                       \tHandle { fd = 5 }.narrow()\n\
+                       \tHandle(fd = 5).narrow()\n\
                        }\n";
     let typed_report = typecheck_source(root, source).report;
 
@@ -2006,7 +2069,7 @@ fn toplevel_bare_statement_reference_carries_a_symbol_id() {
                        \t\tself.n\n\
                        \t}\n\
                        }\n\
-                       let w := Wrapper { n = 5 };\n\
+                       let w := Wrapper(n = 5);\n\
                        w.get();\n";
     let typed_report = typecheck_source(root, source).report;
 

@@ -1,0 +1,12 @@
+// metel-core#2237: projecting a value typed by an anchored open residual is not implemented yet. It is
+// reported as such, not as "annotation required" (T0002), which no annotation fixes.
+struct Handle { name: String, fd: i64 }
+
+fun fd_of<..R>(h: Handle.{ .name, R }) -> i64 {
+    let rest := h.{ .fd };
+    rest.fd
+}
+
+fun main() {
+    assert(fd_of(Handle(name = "a".to_string(), fd = 3)) == 3);
+}

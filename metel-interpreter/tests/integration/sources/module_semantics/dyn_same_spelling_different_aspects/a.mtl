@@ -1,0 +1,1 @@
+pub aspect Kind { fun get(&self) -> i64; }

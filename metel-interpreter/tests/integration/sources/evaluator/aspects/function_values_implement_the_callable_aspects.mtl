@@ -1,0 +1,42 @@
+// metel-core#2136: named functions and closures satisfy the callable aspects their qualifiers name, at the row of their parameters.
+fun consume<..A, R, F: CallOnce<A, R>>(f: F, a: .{ A }) -> R { f.call_once(a) }
+fun mutate<..A, R, F: CallMut<A, R>>(f: &var F, a: .{ A }) -> R { f.call_mut(a) }
+fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }
+fun inc(x: i64) -> i64 { x + 1 }
+fun add(x: i64, y: i64) -> i64 { x + y }
+fun nine() -> i64 { 9 }
+fun apply(g: fun(i64): i64) -> i64 {
+    let through_bound: i64 := shared(&g, .{ .0 = 1 });
+    through_bound + g(1)
+}
+fun pass<T>(g: fun(T): T, x: T) -> T { shared(&g, .{ .0 = x }) }
+fun make() -> fun(i64): i64 { |x: i64| { x * 2 } }
+struct Holder<F> { inner: F }
+aspect Run { fun run(&self) -> i64; }
+extend<F> Holder<F>: Run where F: Call<(), i64> { fun run(&self) -> i64 { shared(&self.inner, ()) } }
+fun main() {
+    let named: i64 := shared(&inc, .{ .0 = 1 });
+    assert(named == 2);
+    let two: i64 := shared(&add, (1, 2));
+    assert(two == 3);
+    let none: i64 := shared(&nine, ());
+    assert(none == 9);
+    let offset := 10;
+    let closure: i64 := shared(&|x: i64| { x + offset }, .{ .0 = 1 });
+    assert(closure == 11);
+    assert(apply(inc) == 4);
+    assert(pass(inc, 1) == 2);
+    let returned: i64 := shared(&make(), .{ .0 = 4 });
+    assert(returned == 8);
+    let functions := [inc, inc];
+    let element: i64 := shared(&functions[1], .{ .0 = 4 });
+    assert(element == 5);
+    var written := 1;
+    let unit: () := shared(&|x: &var i64| { *x = *x + 1; }, .{ .0 = &var written });
+    assert(written == 2);
+    let holder := Holder(inner = nine);
+    assert(holder.run() == 9);
+    let object: &dyn Run := &holder;
+    assert(object.run() == 9);
+    println("ok");
+}

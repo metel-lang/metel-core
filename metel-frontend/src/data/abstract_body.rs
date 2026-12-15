@@ -12,6 +12,11 @@ pub struct AbstractParameterId {
     pub index: usize,
 }
 
+/// Marks the reason of an abstract body that could not be built because a function value flows to a type that
+/// asks for less of the capability chain than it needs; the line and column of the value follow it
+/// (closures legality-18). The move check reports it as a type error.
+pub const CAPABILITY_MISMATCH: &str = "capability mismatch@";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AbstractType {
     /// The callable signature alone cannot describe environment ownership.
@@ -49,6 +54,7 @@ pub enum AbstractType {
     },
     Dyn {
         aspect: String,
+        aspect_id: Option<crate::identity::symbols::SymbolId>,
         arguments: Vec<Self>,
     },
 }
@@ -177,7 +183,14 @@ pub struct AbstractParameterFacts {
 #[derive(Debug, Clone)]
 pub enum AbstractBodyPreparation {
     Typed(AbstractBody),
-    Pending { reason: String },
+    Pending {
+        reason: String,
+    },
+    /// The body has a `match` that certainly misses a case: `T0008` at `span` (metel-core#2429). A
+    /// generic body is otherwise checked for exhaustiveness only when it is instantiated.
+    NonExhaustiveMatch {
+        span: crate::data::ast::Span,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -260,8 +273,10 @@ pub enum AbstractStatement {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbstractIterationMode {
+    /// A `[T]` loop binding: an element of a borrowed view.
     BorrowedArrayElement,
-    OwnedArrayElement,
+    /// Any other iterable: the binding owns the element `Iterable::next` yields.
+    OwnedElement,
 }
 
 #[derive(Debug, Clone)]
@@ -424,6 +439,7 @@ pub enum AbstractExprKind {
 
 #[derive(Debug, Clone)]
 pub struct AbstractMethodCall {
+    pub order: super::typed_ast::CallOrder,
     pub receiver: Box<AbstractExpr>,
     pub receiver_mode: AbstractReceiverMode,
     pub method: String,
@@ -463,6 +479,7 @@ pub enum AbstractFieldSelection {
 
 #[derive(Debug, Clone)]
 pub struct AbstractCall {
+    pub order: super::typed_ast::CallOrder,
     pub callee: Box<AbstractExpr>,
     /// The solved, instantiated contract, not the callee's polymorphic scheme.
     pub signature: AbstractType,
@@ -480,6 +497,9 @@ pub struct AbstractArgument {
 pub struct AbstractClosure {
     pub captures: Vec<AbstractCapture>,
     pub call: CallMultiplicity,
+    /// Whether the closure is used where a `once` function is expected, which it may take its
+    /// qualifier from. `call` stays as written.
+    pub used_once: bool,
     pub mutation: CallMutation,
     pub parameters: Vec<AbstractBinding>,
     pub body: AbstractBlock,
@@ -494,6 +514,8 @@ pub struct AbstractCapture {
     /// The captured value's type at closure entry, before the closure body can
     /// narrow or reassign the enclosing binding.
     pub ty: AbstractType,
+    /// RFC-0273: the initializer of a `name = expression` capture, an expression of the enclosing scope.
+    pub init: Option<Box<AbstractExpr>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

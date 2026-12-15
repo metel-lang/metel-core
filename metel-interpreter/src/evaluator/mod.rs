@@ -50,7 +50,7 @@ pub(super) fn attach_stack(err: MetelError) -> MetelError {
 }
 use crate::data::ast::Block;
 use crate::data::typed_ast::{
-    FunBody, MethodDispatch, RowGuard, TypedBlock, TypedDecl, TypedExpr, TypedForInit,
+    CallOrder, FunBody, MethodDispatch, RowGuard, TypedBlock, TypedDecl, TypedExpr, TypedForInit,
     TypedProgram, TypedStmt,
 };
 use crate::identity::symbols::SymbolId;
@@ -137,32 +137,40 @@ pub enum Value {
         root: Rc<RefCell<Value>>,
         path: Vec<PathSegment>,
     },
-    /// An aspect object (RFC-0008 `dyn Aspect`) — a fat pointer: a data pointer to
-    /// the concrete value plus a `(type_id, aspect_id)` pair standing in for the
-    /// vtable pointer (RFC-0008 slice 2's own design call: reuse
-    /// `RuntimeRegistry::get_aspect_method_by_id`'s existing `(type_id, aspect_id)`
-    /// lookup instead of a separately-generated vtable). `type_id` is present for
-    /// nominal values and absent for structural values; `concrete_type` retains
-    /// the latter's compile-time receiver shape for row/pattern dispatch. `aspect_id` is the
-    /// principal aspect the value was coerced to (§9 UQ1: at most one
-    /// method-bearing aspect). `aspect_name`/`type_args` duplicate what `aspect_id`
-    /// already identifies (same redundancy `Struct`/`Enum` already keep between
-    /// `name` and `type_id`) — needed so `value_to_type` can reconstruct
-    /// `Type::Dyn { aspect, type_args }` *without* unwrapping `data`: the whole
-    /// point of erasure is that a `dyn Aspect` value's static type must stay `dyn
-    /// Aspect`, never leak back out as the wrapped concrete type, including when a
-    /// generic function's body is reconstructed from a runtime argument (#286).
+    /// An erased payload and the method evidence chosen at coercion.
+    /// The public type survives reconstruction without exposing the payload type.
     DynAspect {
         data: Rc<RefCell<Value>>,
+        methods: Rc<HashMap<(SymbolId, String), RuntimeMethod>>,
         type_id: Option<SymbolId>,
-        concrete_type: crate::data::types::Type,
         aspect_id: SymbolId,
         aspect_name: String,
         type_args: Vec<crate::data::types::Type>,
     },
 }
 
+/// The reserved name of [`Value::absent`].
+const ABSENT: &str = "<absent>";
+
 impl Value {
+    /// RFC-0248: the value a call passes for a parameter it leaves to its default. The callee's
+    /// prologue replaces it before the body runs, so no other code observes it. Its names cannot be
+    /// written in source, so it never equals a user enum.
+    pub(crate) fn absent() -> Value {
+        Value::Enum {
+            name: ABSENT.to_string(),
+            type_id: None,
+            variant: ABSENT.to_string(),
+            variant_id: None,
+            fields: HashMap::new(),
+        }
+    }
+
+    /// Whether this is [`Value::absent`].
+    pub(crate) fn is_absent(&self) -> bool {
+        matches!(self, Value::Enum { name, type_id: None, variant, .. } if name == ABSENT && variant == ABSENT)
+    }
+
     /// The unit value `()`: the empty anonymous record (RFC-0231).
     #[must_use]
     pub fn unit() -> Value {
@@ -537,6 +545,7 @@ pub struct RuntimeRegistry {
     /// targets, and host-built values whose `type_id` was not threaded. Not a method
     /// lookup — it only maps a name to an id, which then keys `types`.
     type_ids: HashMap<String, SymbolId>,
+    erased_impl_methods: HashMap<Span, HashMap<String, RuntimeMethod>>,
     pattern_methods: HashMap<RuntimeTypePattern, HashMap<String, RuntimeMethod>>,
     /// Aspect-tagged methods for structural (pattern-dispatched) targets, e.g.
     /// `impl<T: Display> Display for T[]` -- mirrors `RuntimeTypeEntry::aspect_impls`,
@@ -550,13 +559,12 @@ pub struct RuntimeRegistry {
     /// wins entry.
     pattern_aspect_methods: HashMap<RuntimeTypePattern, Vec<RuntimeAspectImpl>>,
     /// Aspect impls whose target is a record type (`extend { x: f64 }: A`,
-    /// `extend<record R: { x, .. }> { ..R }: A`; RFC-0121 §3). One entry per `extend`
+    /// `extend<R: { x, .. }> { ..R }: A`; RFC-0121 §3). One entry per `extend`
     /// block, each carrying the row guard its receiver must satisfy -- unlike
     /// `pattern_aspect_methods`, two impls of one aspect with disjoint rows must stay
     /// separate candidates, picked by the receiver's own row.
     record_aspect_impls: Vec<RuntimeAspectImpl>,
-    /// Callables dispatched by stable `SymbolId` rather than by name — overloaded
-    /// free-function definitions (METEL-180) and ordinary top-level functions
+    /// Callables dispatched by stable `SymbolId` rather than by name: top-level functions
     /// (METEL-187), whose surface name cannot always identify a single definition.
     symbol_values: HashMap<SymbolId, Value>,
     /// Every top-level (module-level) `let`/`mut`'s `def_id` (ADR-0042), populated
@@ -799,6 +807,27 @@ impl RuntimeRegistry {
                 .cloned()
                 .filter(|m| m.receiver.is_some())
         };
+        let exact = |ai: &&RuntimeAspectImpl| {
+            ai.aspect_id == Some(aspect_id)
+                && ai.target_type_args.as_deref() == Some(receiver.names.as_slice())
+        };
+        let blanket = |ai: &&RuntimeAspectImpl| {
+            ai.aspect_id == Some(aspect_id)
+                && ai.target_type_args.is_none()
+                && row_guards_hold(&ai.row_guards, receiver)
+        };
+        // RFC-0228 section 3 (metel-core#2488): the impl the type checker chose through a bound's
+        // aspect arguments wins over a more specific impl of another identity (`extend<T> W<T>:
+        // Conv<i64>` beside `extend W<i64>: Conv<String>`), as long as it applies to the receiver.
+        if let Some(prefer) = receiver.prefer.as_ref()
+            && let Some(chosen) = aspect_impls
+                .iter()
+                .filter(|ai| exact(ai) || blanket(ai))
+                .filter_map(method_of)
+                .find(|m| m.decl_span.as_ref() == Some(prefer))
+        {
+            return Some(chosen);
+        }
         // See `get_inherent_method`: the preference only breaks ties within a matching tier.
         let pick = |tier: Vec<&RuntimeAspectImpl>| {
             receiver
@@ -811,27 +840,8 @@ impl RuntimeRegistry {
                 })
                 .or_else(|| tier.iter().rev().find_map(|ai| method_of(ai)))
         };
-        pick(
-            aspect_impls
-                .iter()
-                .filter(|ai| {
-                    ai.aspect_id == Some(aspect_id)
-                        && ai.target_type_args.as_deref() == Some(receiver.names.as_slice())
-                })
-                .collect(),
-        )
-        .or_else(|| {
-            pick(
-                aspect_impls
-                    .iter()
-                    .filter(|ai| {
-                        ai.aspect_id == Some(aspect_id)
-                            && ai.target_type_args.is_none()
-                            && row_guards_hold(&ai.row_guards, receiver)
-                    })
-                    .collect(),
-            )
-        })
+        pick(aspect_impls.iter().filter(exact).collect())
+            .or_else(|| pick(aspect_impls.iter().filter(blanket).collect()))
     }
 
     pub fn register_pattern_method(
@@ -967,6 +977,38 @@ impl RuntimeRegistry {
     #[must_use]
     pub fn get_type_value(&self, type_name: &str, name: &str) -> Option<Value> {
         self.get_type_value_by_id(self.type_id_for_name(type_name)?, name)
+    }
+
+    /// RFC-0282: the function without a receiver named `name` that the type's implementation of
+    /// `aspect_id` supplies, for `T::f` and a default body's `Self::f`; an inherent function of the
+    /// same name is not a candidate.
+    #[must_use]
+    pub fn get_aspect_value_by_id(
+        &self,
+        type_id: SymbolId,
+        aspect: &crate::data::typed_ast::AspectSelection,
+        name: &str,
+    ) -> Option<Value> {
+        let supplying: Vec<(&RuntimeAspectImpl, &RuntimeMethod)> = self
+            .types
+            .get(&type_id)?
+            .aspect_impls
+            .iter()
+            .filter(|aspect_impl| aspect_impl.aspect_id == Some(aspect.aspect_id))
+            .filter_map(|aspect_impl| {
+                let method = aspect_impl.methods.get(name)?;
+                method.receiver.is_none().then_some((aspect_impl, method))
+            })
+            .collect();
+        // The implementation for these aspect arguments; with none known, the only one there is.
+        let chosen = supplying
+            .iter()
+            .rev()
+            .find(|(aspect_impl, _)| aspect_impl.type_args == aspect.arguments)
+            .or_else(|| {
+                (aspect.arguments.is_empty() && supplying.len() == 1).then(|| &supplying[0])
+            })?;
+        Some(Value::Callable(chosen.1.body.clone()))
     }
 
     /// Identity-first counterpart of `get_type_value` (metel-core#1093): the
@@ -1218,9 +1260,8 @@ pub struct ClosureValue {
     /// installed in the id-indexed frame under this key. `None` where identity
     /// allocation had nothing to stamp.
     pub capture_ids: Vec<Option<LocalId>>,
-    /// Static capture types snapped at closure creation. Generic closure bodies
-    /// are reconstructed per call and need the lexical bindings' narrowed types.
-    pub capture_types: Vec<(String, Option<LocalId>, crate::data::types::Type)>,
+    /// Capture entry state retained for reconstruction of the generic body.
+    pub capture_types: Vec<crate::data::typed_ast::CaptureType>,
     pub params: Vec<Param>,
     /// Structural [`LocalId`] of each parameter binding, positionally aligned
     /// with `params` (metel-core#1052b). `None` where identity allocation had
@@ -1245,6 +1286,9 @@ pub struct ClosureValue {
     /// The concrete function type of this closure, if known. Used by `value_to_type` to
     /// recover the closure's parameter/return types when it is passed as a generic argument.
     pub fun_type: Option<crate::data::types::Type>,
+    /// For a value without a `fun_type`, such as a named function: the signature of the expression
+    /// that last read it. Only run-time typing uses it; how the value is copied does not depend on it.
+    pub read_signature: Option<crate::data::types::Type>,
 }
 
 /// Deep-clone a value so that arrays get independent copies.
@@ -1283,12 +1327,31 @@ fn deep_clone_value(v: Value) -> Value {
                 generic_method_scheme: closure.generic_method_scheme.clone(),
                 scheme_id: None,
                 fun_type: closure.fun_type.clone(),
+                read_signature: closure.read_signature.clone(),
             })))
         }
         Value::Array(rc) => {
             let cloned: Vec<Value> = rc.borrow().iter().cloned().map(deep_clone_value).collect();
             Value::Array(Rc::new(RefCell::new(cloned)))
         }
+        // An owned aspect object is copied with its hidden value, so a `copy var fun` that holds a
+        // user callable gets independent state (RFC-0232 rule 9). A borrowed one sits behind a
+        // reference and is not reached here: it keeps referring to its owner's value.
+        Value::DynAspect {
+            data,
+            methods,
+            type_id,
+            aspect_id,
+            aspect_name,
+            type_args,
+        } => Value::DynAspect {
+            data: Rc::new(RefCell::new(deep_clone_value(data.borrow().clone()))),
+            methods,
+            type_id,
+            aspect_id,
+            aspect_name,
+            type_args,
+        },
         Value::Record { fields, type_id } => Value::Record {
             fields: fields
                 .into_iter()
@@ -1464,11 +1527,140 @@ fn deref_value(value: &Value, span: &Span) -> Result<Option<Value>, MetelError> 
     Ok(Some(current))
 }
 
+fn pack_erased_value(
+    value: Value,
+    source_type: &crate::data::types::Type,
+    ty: &crate::data::types::Type,
+    aspect_id: SymbolId,
+    methods: &[crate::data::typed_ast::ErasedMethod],
+    span: &Span,
+    runtime: &RuntimeRegistry,
+) -> Result<Value, MetelError> {
+    use crate::data::types::Type;
+    let concrete = deref_value(&value, span)?.unwrap_or_else(|| value.clone());
+    let type_id = runtime.resolve_value_type_id(&concrete);
+    let borrowed = matches!(ty, Type::Reference(_) | Type::MutReference(_));
+    let concrete_type = if borrowed {
+        peel_static_type_references(source_type)
+    } else {
+        source_type
+    };
+    // RFC-0232 rule 1: a slot of a written function type holds the object of its callable aspect.
+    let function_object = crate::pipeline::type_checking::type_engine::function_object(
+        peel_static_type_references(ty),
+    );
+    let Type::Dyn {
+        aspect, type_args, ..
+    } = function_object
+        .as_ref()
+        .unwrap_or_else(|| peel_static_type_references(ty))
+    else {
+        unreachable!("DynCoerce targets an aspect object")
+    };
+    let receiver = receiver_type_arguments(concrete_type, None);
+    let mut entries = HashMap::new();
+    for method in methods {
+        let owner = method.aspect_id;
+        let name = &method.name;
+        let entry = if let Some(site) = &method.impl_site {
+            runtime
+                .erased_impl_methods
+                .get(site)
+                .and_then(|methods| methods.get(name))
+                .cloned()
+        } else {
+            type_id
+                .and_then(|id| runtime.get_aspect_method_by_id(id, owner, name, &receiver))
+                .or_else(|| {
+                    if matches!(concrete_type, Type::Record(_) | Type::Residual { .. }) {
+                        runtime.get_record_aspect_method(Some(owner), name, &receiver)
+                    } else {
+                        runtime_type_pattern(&concrete).and_then(|pattern| {
+                            runtime.get_pattern_aspect_method_by_id(&pattern, owner, name)
+                        })
+                    }
+                })
+        }
+        .ok_or_else(|| {
+            MetelError::internal_with_code(
+                InternalErrorCode::I0006,
+                format!(
+                    "missing implementation of `{aspect}::{name}` while erasing `{concrete_type}`"
+                ),
+            )
+        })?;
+        entries.insert((owner, name.clone()), entry);
+    }
+    let data = match value {
+        Value::Reference(cell) | Value::MutReference(cell) if borrowed => cell,
+        other => Rc::new(RefCell::new(other)),
+    };
+    let package = Value::DynAspect {
+        data,
+        methods: Rc::new(entries),
+        type_id,
+        aspect_id,
+        aspect_name: aspect.clone(),
+        type_args: type_args.clone(),
+    };
+    let value = match ty {
+        Type::Reference(_) => Value::Reference(Rc::new(RefCell::new(package))),
+        Type::MutReference(_) => Value::MutReference(Rc::new(RefCell::new(package))),
+        _ => package,
+    };
+    Ok(value)
+}
+
+fn erased_receiver(value: &Value, span: &Span) -> Result<Option<Value>, MetelError> {
+    let mut value = value.clone();
+    loop {
+        value = match value {
+            Value::DynAspect { .. } => return Ok(Some(value)),
+            Value::Reference(cell) | Value::MutReference(cell) => cell.borrow().clone(),
+            Value::FieldReference { root, path } | Value::MutFieldReference { root, path } => {
+                read_path(&root.borrow(), &path, span)?
+            }
+            _ => return Ok(None),
+        };
+    }
+}
+
+fn receiver_type_arguments(
+    ty: &crate::data::types::Type,
+    prefer: Option<&Span>,
+) -> ReceiverTypeArgs {
+    use crate::data::types::Type;
+    let (names, tys) = match peel_static_type_references(ty) {
+        Type::Named(_, args, ..) => (args.iter().map(ToString::to_string).collect(), args.clone()),
+        record @ (Type::Record(_) | Type::Residual { .. }) => (vec![], vec![record.clone()]),
+        _ => (vec![], vec![]),
+    };
+    ReceiverTypeArgs {
+        names,
+        tys,
+        prefer: prefer.cloned(),
+    }
+}
+
+fn receiver_payload_cell(mut cell: Rc<RefCell<Value>>) -> Rc<RefCell<Value>> {
+    loop {
+        let next = match &*cell.borrow() {
+            Value::Reference(inner) | Value::MutReference(inner) => Some(Rc::clone(inner)),
+            Value::DynAspect { data, .. } => Some(Rc::clone(data)),
+            _ => None,
+        };
+        match next {
+            Some(next) => cell = next,
+            None => return cell,
+        }
+    }
+}
+
 fn receiver_cell_from_value(value: &Value) -> Option<Rc<RefCell<Value>>> {
     match value {
-        Value::Reference(rc) | Value::MutReference(rc) => Some(Rc::clone(rc)),
-        // Same reasoning as the `TypedExpr::Ident` receiver loop above -- an
-        // owned `dyn Aspect` value's own cell isn't the concrete receiver.
+        Value::Reference(cell) | Value::MutReference(cell) => {
+            Some(receiver_payload_cell(Rc::clone(cell)))
+        }
         Value::DynAspect { data, .. } => Some(Rc::clone(data)),
         _ => None,
     }
@@ -1656,6 +1848,7 @@ fn structural_method_callable(
         generic_method_scheme: generic_method_scheme(method, env),
         scheme_id: None,
         fun_type: None,
+        read_signature: None,
     }))
 }
 
@@ -1861,6 +2054,57 @@ impl Signal {
             other => ControlFlow::Break(other),
         }
     }
+}
+
+/// RFC-0273: builds the environment of a closure that has capture initializers. Each item takes effect in the order
+/// written: a bare capture takes its value at its own position, and an initializer is evaluated in the enclosing
+/// environment, once, before the closure exists.
+fn capture_closure_in_order(
+    env: &mut Environment,
+    captures: &[CaptureSpec],
+    capture_ids: &[Option<LocalId>],
+    inits: &[Option<TypedExpr>],
+    runtime: &RuntimeRegistry,
+) -> Result<ControlFlow<Signal, Environment>, MetelError> {
+    let mut closure_environment = Environment::new();
+    closure_environment
+        .pending_funs
+        .clone_from(&env.pending_funs);
+    closure_environment.type_ctx.clone_from(&env.type_ctx);
+    for (i, capture) in captures.iter().enumerate() {
+        let id = capture_ids.get(i).copied().flatten();
+        match capture {
+            CaptureSpec::Init { .. } => {
+                let Some(Some(init)) = inits.get(i) else {
+                    return Err(MetelError::internal("capture initializer was not retained"));
+                };
+                match eval_to_value(init, env, runtime)? {
+                    ControlFlow::Continue(value) => closure_environment.define_binding(id, value),
+                    ControlFlow::Break(signal) => return Ok(ControlFlow::Break(signal)),
+                }
+            }
+            CaptureSpec::Owned { name, .. } | CaptureSpec::Clone { name, .. } => {
+                let value = id.and_then(|id| env.get_local(id)).ok_or_else(|| {
+                    MetelError::internal_with_code(
+                        InternalErrorCode::I0003,
+                        format!("undefined variable `{name}`"),
+                    )
+                })?;
+                closure_environment.define_binding(id, value);
+            }
+            CaptureSpec::SharedRef { name, .. } | CaptureSpec::MutRef { name, .. } => {
+                let cell = id.and_then(|id| env.get_local_rc(id)).ok_or_else(|| {
+                    MetelError::internal_with_code(
+                        InternalErrorCode::I0003,
+                        format!("undefined variable `{name}`"),
+                    )
+                })?;
+                closure_environment.define_binding_rc(id, cell);
+            }
+        }
+    }
+    closure_environment.install_local_funs_from(env);
+    Ok(ControlFlow::Continue(closure_environment))
 }
 
 fn eval_to_value(
@@ -2117,7 +2361,9 @@ impl Environment {
                 // cell straight from this capture's own LocalId in `self` --
                 // a capture materialized for an implicit (no `[...]` list)
                 // closure has no other source to read back.
-                CaptureSpec::Owned { .. } | CaptureSpec::Clone { .. } => {
+                CaptureSpec::Owned { .. }
+                | CaptureSpec::Init { .. }
+                | CaptureSpec::Clone { .. } => {
                     if let Some(value) = self.get_local(id) {
                         copied
                             .frame
@@ -2161,7 +2407,9 @@ impl Environment {
             // an id with no frame entry, is the undefined-variable error.
             let id = capture_ids.get(i).copied().flatten();
             match capture {
-                CaptureSpec::Owned { name, .. } | CaptureSpec::Clone { name, .. } => {
+                CaptureSpec::Owned { name, .. }
+                | CaptureSpec::Init { name, .. }
+                | CaptureSpec::Clone { name, .. } => {
                     let value = id.and_then(|id| self.get_local(id)).ok_or_else(|| {
                         MetelError::internal_with_code(
                             InternalErrorCode::I0003,
@@ -2244,7 +2492,6 @@ pub fn evaluate_graph_with_options(
         // Build type context for construction-at-call-time of generic function bodies.
         let type_ctx = std::rc::Rc::new(TypeCtx {
             scheme_ids: module.scheme_ids.clone(),
-            overloads: Rc::clone(&module.overloads),
             registry: graph.type_registry.clone(),
             members: Rc::clone(&identity.members),
             binding_spans: Rc::clone(&identity.binding_spans),
@@ -2396,6 +2643,7 @@ pub(crate) fn register_impl_block(
                         generic_method_scheme: None,
                         scheme_id: None,
                         fun_type: None,
+                        read_signature: None,
                     })),
                     FunBody::Generic(b) => RuntimeCallable::Closure(Rc::new(ClosureValue {
                         name: Some(method.name.clone()),
@@ -2412,6 +2660,7 @@ pub(crate) fn register_impl_block(
                         generic_method_scheme: generic_method_scheme(method, env),
                         scheme_id: None,
                         fun_type: None,
+                        read_signature: None,
                     })),
                 };
                 let runtime_method = runtime_method_from_decl(
@@ -2420,6 +2669,11 @@ pub(crate) fn register_impl_block(
                     body_callable,
                 );
                 if let Some(aspect_name) = &impl_block.aspect_name {
+                    runtime
+                        .erased_impl_methods
+                        .entry(impl_block.span.clone())
+                        .or_default()
+                        .insert(method.name.clone(), runtime_method.clone());
                     let aspect_type_args = impl_block
                         .aspect_type_args
                         .iter()
@@ -2468,6 +2722,9 @@ pub(crate) fn register_impl_block(
                 );
                 methods.insert(method.name.clone(), runtime_method);
             }
+            runtime
+                .erased_impl_methods
+                .insert(impl_block.span.clone(), methods.clone());
             runtime.register_record_aspect_impl(
                 aspect_name,
                 impl_block.aspect_id,
@@ -2494,6 +2751,7 @@ pub(crate) fn register_impl_block(
                         generic_method_scheme: None,
                         scheme_id: None,
                         fun_type: None,
+                        read_signature: None,
                     })),
                     FunBody::Generic(b) => RuntimeCallable::Closure(Rc::new(ClosureValue {
                         name: Some(method.name.clone()),
@@ -2510,6 +2768,7 @@ pub(crate) fn register_impl_block(
                         generic_method_scheme: generic_method_scheme(method, env),
                         scheme_id: None,
                         fun_type: None,
+                        read_signature: None,
                     })),
                 };
                 let runtime_method = runtime_method_from_decl(
@@ -2517,6 +2776,13 @@ pub(crate) fn register_impl_block(
                     method,
                     body_callable,
                 );
+                if impl_block.aspect_id.is_some() {
+                    runtime
+                        .erased_impl_methods
+                        .entry(impl_block.span.clone())
+                        .or_default()
+                        .insert(method.name.clone(), runtime_method.clone());
+                }
                 if runtime_method.receiver.is_some() {
                     // Also register aspect-tagged (issue #272), mirroring the
                     // `TypeExpr::Named` arm above: `register_pattern_method`
@@ -2592,12 +2858,9 @@ fn run_passes(
             _ => {}
         }
     }
-    // Pass 1b. Every module-level `fn` is registered by identity (`symbol_id`
-    // for an overloaded definition, `def_id` for an ordinary one — mutually
-    // exclusive, and both `None` only for a method, a nested/local function,
-    // or the single-program path with no resolver, none of which reach this
-    // loop: `Decl::Fun` at module level is always the ordinary or overloaded
-    // case). Before metel-core#1054 this also bound the function by name
+    // Pass 1b. Every module-level `fn` is registered by identity (`def_id`,
+    // `None` only for a method, a nested/local function, or the single-program
+    // path with no resolver). Before metel-core#1054 this also bound the function by name
     // into `env`'s scopes (a placeholder pass ahead of this one, then
     // overwritten in place here) so a sibling function's `captured: env.
     // clone()` snapshot, taken before this function's own value existed,
@@ -2614,7 +2877,7 @@ fn run_passes(
                 // Native functions bind directly to their host implementation.
                 if let FunBody::Native(key) = &f.body {
                     let value = Value::Callable(crate::evaluator::builtins::native_host_impl(*key));
-                    if let Some(id) = f.symbol_id.or(f.def_id) {
+                    if let Some(id) = f.def_id {
                         runtime.register_symbol_value(id, value);
                     }
                     continue;
@@ -2643,8 +2906,9 @@ fn run_passes(
                         .map(BindingId::Global)
                         .or(f.local_id.map(BindingId::Local)),
                     fun_type: None,
+                    read_signature: None,
                 })));
-                if let Some(id) = f.symbol_id.or(f.def_id) {
+                if let Some(id) = f.def_id {
                     runtime.register_symbol_value(id, value);
                 }
             }
@@ -2832,6 +3096,7 @@ fn build_and_set_nested_fun(
             .map(BindingId::Global)
             .or(f.local_id.map(BindingId::Local)),
         fun_type: None,
+        read_signature: None,
     })));
     // `f.local_id` is the same id `hoist_nested_funs` filed the placeholder
     // under (metel-core#1052b). No name-map fallback remains for a `None`
@@ -3175,6 +3440,7 @@ fn eval_for_in(
             None,
             None,
             None,
+            &[],
             span,
             runtime,
         )?
@@ -3456,6 +3722,45 @@ fn peel_static_type_references(ty: &crate::data::types::Type) -> &crate::data::t
     }
 }
 
+fn eval_pipeline_input(
+    order: &CallOrder,
+    args: &[TypedExpr],
+    env: &mut Environment,
+    runtime: &RuntimeRegistry,
+) -> Result<ControlFlow<Signal, Option<Value>>, MetelError> {
+    if !order.input_first() {
+        return Ok(ControlFlow::Continue(None));
+    }
+    eval_to_value(&args[0], env, runtime).map(|result| result.map_continue(Some))
+}
+
+fn eval_call_arguments(
+    order: &CallOrder,
+    args: &[TypedExpr],
+    input: Option<Value>,
+    env: &mut Environment,
+    runtime: &RuntimeRegistry,
+) -> Result<ControlFlow<Signal, Vec<Value>>, MetelError> {
+    let written_order = matches!(order, CallOrder::Pipeline(Some(_)));
+    let mut values = Vec::with_capacity(args.len());
+    values.extend(input);
+    if written_order {
+        values.resize_with(args.len(), Value::unit);
+    }
+    for index in order.remaining_indices(args.len()) {
+        let value = match eval_to_value(&args[index], env, runtime)? {
+            ControlFlow::Continue(value) => value,
+            ControlFlow::Break(signal) => return Ok(ControlFlow::Break(signal)),
+        };
+        if written_order {
+            values[index] = value;
+        } else {
+            values.push(value);
+        }
+    }
+    Ok(ControlFlow::Continue(values))
+}
+
 // Keep this as one dispatch table so receiver-mode handling stays in one place.
 #[allow(clippy::too_many_lines)]
 #[inline(never)]
@@ -3464,25 +3769,26 @@ fn eval_method_call_expr(
     receiver: &TypedExpr,
     method: &str,
     args: &[TypedExpr],
+    order: &CallOrder,
     dispatch: &MethodDispatch,
-    impl_site: Option<&Span>,
+    (impl_site, type_arguments): (Option<&Span>, &[crate::data::types::Type]),
     expected_ret: &crate::data::types::Type,
     span: &Span,
     env: &mut Environment,
     runtime: &RuntimeRegistry,
 ) -> Result<Signal, MetelError> {
+    let input = match eval_pipeline_input(order, args, env, runtime)? {
+        ControlFlow::Continue(value) => value,
+        ControlFlow::Break(signal) => return Ok(signal),
+    };
     let recv_val = match eval_to_value(receiver, env, runtime)? {
         ControlFlow::Continue(value) => value,
         ControlFlow::Break(signal) => return Ok(signal),
     };
-    let mut arg_vals = Vec::with_capacity(args.len());
-    for arg in args {
-        let value = match eval_to_value(arg, env, runtime)? {
-            ControlFlow::Continue(value) => value,
-            ControlFlow::Break(signal) => return Ok(signal),
-        };
-        arg_vals.push(value);
-    }
+    let arg_vals = match eval_call_arguments(order, args, input, env, runtime)? {
+        ControlFlow::Continue(values) => values,
+        ControlFlow::Break(signal) => return Ok(signal),
+    };
     // metel-core#286: exact static argument types from the typed nodes, for a generic
     // body constructed at call time.
     let static_arg_tys: Vec<crate::data::types::Type> =
@@ -3504,139 +3810,135 @@ fn eval_method_call_expr(
     // can prefer an exact per-instantiation `extend` (`extend W<i64>: Tag`)
     // over a blanket one, instead of picking whichever was registered last
     // regardless of which instantiation actually declared it.
-    let receiver_target_type_args: ReceiverTypeArgs =
-        match peel_static_type_references(&static_receiver_ty) {
-            crate::data::types::Type::Named(_, args, ..) => ReceiverTypeArgs {
-                names: args.iter().map(ToString::to_string).collect(),
-                tys: args.clone(),
-                prefer: impl_site.cloned(),
-            },
-            // A record receiver *is* the row its impl's guard checks (RFC-0121 §3): the
-            // record type sits at position 0, as a nominal target's row argument would.
-            record_ty @ (crate::data::types::Type::Record(_)
-            | crate::data::types::Type::Residual { .. }) => ReceiverTypeArgs {
-                names: vec![],
-                tys: vec![record_ty.clone()],
-                prefer: impl_site.cloned(),
-            },
-            _ => ReceiverTypeArgs {
-                prefer: impl_site.cloned(),
-                ..ReceiverTypeArgs::default()
-            },
-        };
-
+    let receiver_target_type_args = receiver_type_arguments(&static_receiver_ty, impl_site);
+    let erased = erased_receiver(&recv_val, span)?;
     let recv_type_view = deref_value(&recv_val, span)?.unwrap_or_else(|| recv_val.clone());
-    let method_entry = match dispatch {
-        MethodDispatch::Aspect { aspect_id } => runtime
-            .resolve_value_type_id(&recv_type_view)
-            .and_then(|tid| {
-                runtime.get_aspect_method_by_id(tid, *aspect_id, method, &receiver_target_type_args)
-            })
-            .or_else(|| {
-                let Value::DynAspect {
-                    data,
-                    type_id: None,
-                    concrete_type,
-                    ..
-                } = &recv_type_view
-                else {
-                    return None;
-                };
-                match concrete_type {
-                    crate::data::types::Type::Record(_)
-                    | crate::data::types::Type::Residual { .. } => runtime
-                        .get_record_aspect_method(
-                            Some(*aspect_id),
-                            method,
-                            &ReceiverTypeArgs {
-                                names: vec![],
-                                tys: vec![concrete_type.clone()],
-                                prefer: None,
-                            },
-                        ),
-                    _ => runtime_type_pattern(&data.borrow()).and_then(|pattern| {
-                        runtime.get_pattern_aspect_method_by_id(&pattern, *aspect_id, method)
-                    }),
-                }
-            })
-            .or_else(|| {
-                // Structural receivers (arrays/tuples/etc.) have no type_id, so
-                // `resolve_value_type_id` above is always `None` for them --
-                // check the pattern-keyed aspect table instead (issue #272).
-                runtime_type_pattern(&recv_type_view).and_then(|pattern| {
-                    runtime.get_pattern_aspect_method_by_id(&pattern, *aspect_id, method)
-                })
-            })
-            .or_else(|| {
-                matches!(recv_type_view, Value::Record { .. })
-                    .then(|| {
-                        runtime.get_record_aspect_method(
-                            Some(*aspect_id),
-                            method,
-                            &receiver_target_type_args,
-                        )
-                    })
-                    .flatten()
-            })
-            .or_else(|| {
-                runtime.get_method_for_value(&recv_type_view, method, &receiver_target_type_args)
-            }),
-        MethodDispatch::Inherent | MethodDispatch::Dynamic => {
-            runtime.get_method_for_value(&recv_type_view, method, &receiver_target_type_args)
-        }
+    if let MethodDispatch::Aspect { aspect_id } = dispatch
+        && crate::identity::symbols::is_callable_aspect(*aspect_id)
+        && matches!(recv_type_view, Value::Callable(_))
+    {
+        return call_function_value(
+            recv_type_view,
+            &arg_vals,
+            &static_arg_tys,
+            expected_ret,
+            span,
+            runtime,
+        );
     }
-    .or_else(|| {
-        // A nominal record with no brand-keyed method of this name: a record-target
-        // impl applies when its row guard holds for the value's own fields (RFC-0121 §3).
-        let Value::Struct { fields, .. } = &recv_type_view else {
-            return None;
-        };
-        // A partially moved nominal record has a static residual row. Its runtime
-        // value still physically retains the moved field, so reconstructing the
-        // row from `fields` here would incorrectly make a row-conditional impl
-        // see that field again. For an ordinary record, the static row is equally
-        // precise; only a whole nominal value needs the runtime field view.
-        if matches!(
-            peel_static_type_references(&static_receiver_ty),
-            crate::data::types::Type::Record(_) | crate::data::types::Type::Residual { .. }
-        ) {
+    let method_entry = if let Some(Value::DynAspect { methods, .. }) = &erased {
+        match dispatch {
+            MethodDispatch::Aspect { aspect_id } => {
+                methods.get(&(*aspect_id, method.to_owned())).cloned()
+            }
+            _ => None,
+        }
+        .ok_or_else(|| {
+            MetelError::internal_with_code(
+                InternalErrorCode::I0006,
+                format!("method `{method}` is absent from the erased interface"),
+            )
+        })
+    } else {
+        match dispatch {
+            MethodDispatch::Aspect { aspect_id } => runtime
+                .resolve_value_type_id(&recv_type_view)
+                .and_then(|tid| {
+                    runtime.get_aspect_method_by_id(
+                        tid,
+                        *aspect_id,
+                        method,
+                        &receiver_target_type_args,
+                    )
+                })
+                .or_else(|| {
+                    // Structural receivers (arrays/tuples/etc.) have no type_id, so
+                    // `resolve_value_type_id` above is always `None` for them --
+                    // check the pattern-keyed aspect table instead (issue #272).
+                    runtime_type_pattern(&recv_type_view).and_then(|pattern| {
+                        runtime.get_pattern_aspect_method_by_id(&pattern, *aspect_id, method)
+                    })
+                })
+                .or_else(|| {
+                    matches!(recv_type_view, Value::Record { .. })
+                        .then(|| {
+                            runtime.get_record_aspect_method(
+                                Some(*aspect_id),
+                                method,
+                                &receiver_target_type_args,
+                            )
+                        })
+                        .flatten()
+                })
+                .or_else(|| {
+                    runtime.get_method_for_value(
+                        &recv_type_view,
+                        method,
+                        &receiver_target_type_args,
+                    )
+                }),
+            MethodDispatch::Inherent | MethodDispatch::Dynamic => {
+                runtime.get_method_for_value(&recv_type_view, method, &receiver_target_type_args)
+            }
+        }
+        .or_else(|| {
+            // A nominal record with no brand-keyed method of this name: a record-target
+            // impl applies when its row guard holds for the value's own fields (RFC-0121 §3).
+            let Value::Struct { fields, .. } = &recv_type_view else {
+                return None;
+            };
+            // A partially moved nominal record has a static residual row. Its runtime
+            // value still physically retains the moved field, so reconstructing the
+            // row from `fields` here would incorrectly make a row-conditional impl
+            // see that field again. For an ordinary record, the static row is equally
+            // precise; only a whole nominal value needs the runtime field view.
+            if matches!(
+                peel_static_type_references(&static_receiver_ty),
+                crate::data::types::Type::Record(_) | crate::data::types::Type::Residual { .. }
+            ) {
+                let aspect_id = match dispatch {
+                    MethodDispatch::Aspect { aspect_id } => Some(*aspect_id),
+                    _ => None,
+                };
+                return runtime.get_record_aspect_method(
+                    aspect_id,
+                    method,
+                    &receiver_target_type_args,
+                );
+            }
+            let registry =
+                crate::pipeline::type_checking::type_engine::TypeDefinitionRegistry::new();
+            let mut row: Vec<(String, crate::data::types::Type)> = fields
+                .iter()
+                .map(|(label, value)| {
+                    (
+                        label.clone(),
+                        type_of::value_to_type(value, &registry, span),
+                    )
+                })
+                .collect();
+            row.sort_by(|a, b| crate::data::types::label_cmp(&a.0, &b.0));
+            let receiver = ReceiverTypeArgs {
+                names: vec![],
+                tys: vec![crate::data::types::Type::Record(row)],
+                prefer: impl_site.cloned(),
+            };
             let aspect_id = match dispatch {
                 MethodDispatch::Aspect { aspect_id } => Some(*aspect_id),
                 _ => None,
             };
-            return runtime.get_record_aspect_method(aspect_id, method, &receiver_target_type_args);
-        }
-        let registry = crate::pipeline::type_checking::type_engine::TypeDefinitionRegistry::new();
-        let mut row: Vec<(String, crate::data::types::Type)> = fields
-            .iter()
-            .map(|(label, value)| {
-                (
-                    label.clone(),
-                    type_of::value_to_type(value, &registry, span),
-                )
-            })
-            .collect();
-        row.sort_by(|a, b| crate::data::types::label_cmp(&a.0, &b.0));
-        let receiver = ReceiverTypeArgs {
-            names: vec![],
-            tys: vec![crate::data::types::Type::Record(row)],
-            prefer: impl_site.cloned(),
-        };
-        let aspect_id = match dispatch {
-            MethodDispatch::Aspect { aspect_id } => Some(*aspect_id),
-            _ => None,
-        };
-        runtime.get_record_aspect_method(aspect_id, method, &receiver)
-    })
-    .ok_or_else(|| {
-        MetelError::internal_with_code(
-            InternalErrorCode::I0006,
-            format!("method `{method}` not found on this value"),
-        )
-    });
+            runtime.get_record_aspect_method(aspect_id, method, &receiver)
+        })
+        .ok_or_else(|| {
+            MetelError::internal_with_code(
+                InternalErrorCode::I0006,
+                format!("method `{method}` not found on this value"),
+            )
+        })
+    };
     // A kind with no impl to write the `Clone` in (a `Copy` closure): the compiler provides it.
     let method_entry = match method_entry {
-        Err(_) if method == "clone" => {
+        Err(_) if method == "clone" && erased.is_none() => {
             if let Some(cloned) = record_clone::provided_clone(&recv_type_view) {
                 return Ok(Signal::Value(cloned));
             }
@@ -3652,47 +3954,44 @@ fn eval_method_call_expr(
         Some(crate::data::ast::ReceiverKind::Ref | crate::data::ast::ReceiverKind::RefMut) => {
             let mut field_writeback: Option<FieldWriteback> = None;
 
-            let receiver_binding = match receiver {
-                TypedExpr::Ident(_, binding, _, _) => {
-                    match ident_rc(*binding, env, runtime).map(|cell| {
-                        let mut current = cell;
-                        loop {
-                            let inner = match &*current.borrow() {
-                                Value::Reference(inner) | Value::MutReference(inner) => {
-                                    Some(Rc::clone(inner))
-                                }
-                                // An owned `dyn Aspect` binding's own cell holds the
-                                // fat pointer, not the concrete value -- `self`
-                                // inside the method body must bind to `data`
-                                // (RFC-0008 §2), or field access there would try to
-                                // read a field off the wrapper itself.
-                                Value::DynAspect { data, .. } => Some(Rc::clone(data)),
-                                _ => None,
-                            };
-                            match inner {
-                                Some(inner) => current = inner,
-                                None => break,
-                            }
-                        }
-                        current
-                    }) {
-                        Some(cell) => call::ReceiverBinding::Shared(cell),
-                        None => call::ReceiverBinding::Value(recv_type_view.clone()),
-                    }
+            let receiver_binding = if let Some(Value::DynAspect { data, .. }) = &erased {
+                let payload = receiver_payload_cell(Rc::clone(data));
+                let reference =
+                    match &*payload.borrow() {
+                        reference @ (Value::FieldReference { .. }
+                        | Value::MutFieldReference { .. }) => Some(reference.clone()),
+                        _ => None,
+                    };
+                match reference {
+                    Some(reference) => call::ReceiverBinding::Value(reference),
+                    None => call::ReceiverBinding::Shared(payload),
                 }
-                TypedExpr::FieldAccess { .. } => match lvalue_field_cell(receiver, env, runtime) {
-                    Some((struct_cell, path, leaf_cell)) => {
-                        let binding = call::ReceiverBinding::Shared(Rc::clone(&leaf_cell));
-                        field_writeback = Some((struct_cell, path, leaf_cell));
-                        binding
+            } else {
+                match receiver {
+                    TypedExpr::Ident(_, binding, _, _) => {
+                        match ident_rc(*binding, env, runtime).map(receiver_payload_cell) {
+                            Some(cell) => call::ReceiverBinding::Shared(cell),
+                            None => call::ReceiverBinding::Value(recv_type_view.clone()),
+                        }
                     }
-                    None => receiver_cell_from_value(&recv_val)
+                    TypedExpr::FieldAccess { .. } => {
+                        match lvalue_field_cell(receiver, env, runtime) {
+                            Some((struct_cell, path, leaf_cell)) => {
+                                let binding = call::ReceiverBinding::Shared(receiver_payload_cell(
+                                    Rc::clone(&leaf_cell),
+                                ));
+                                field_writeback = Some((struct_cell, path, leaf_cell));
+                                binding
+                            }
+                            None => receiver_cell_from_value(&recv_val)
+                                .map(call::ReceiverBinding::Shared)
+                                .unwrap_or(call::ReceiverBinding::Value(recv_type_view.clone())),
+                        }
+                    }
+                    _ => receiver_cell_from_value(&recv_val)
                         .map(call::ReceiverBinding::Shared)
                         .unwrap_or(call::ReceiverBinding::Value(recv_type_view.clone())),
-                },
-                _ => receiver_cell_from_value(&recv_val)
-                    .map(call::ReceiverBinding::Shared)
-                    .unwrap_or(call::ReceiverBinding::Value(recv_type_view.clone())),
+                }
             };
 
             let result = call::call_method_function(
@@ -3702,6 +4001,7 @@ fn eval_method_call_expr(
                 Some(&static_arg_tys),
                 Some(&static_receiver_ty),
                 Some(expected_ret),
+                type_arguments,
                 span,
                 runtime,
             )?;
@@ -3734,6 +4034,7 @@ fn eval_method_call_expr(
             Some(&static_arg_tys),
             Some(&static_receiver_ty),
             Some(expected_ret),
+            type_arguments,
             span,
             runtime,
         ),
@@ -3744,12 +4045,71 @@ fn eval_method_call_expr(
     }
 }
 
+/// A callable aspect's method on a function value: the one argument is the row of the function's
+/// parameters (RFC-0161 section 3), and the call is the ordinary call of that value.
+fn call_function_value(
+    function: Value,
+    arguments: &[Value],
+    static_arg_tys: &[crate::data::types::Type],
+    expected_ret: &crate::data::types::Type,
+    span: &Span,
+    runtime: &RuntimeRegistry,
+) -> Result<Signal, MetelError> {
+    let ([Value::Record { fields, .. }], [crate::data::types::Type::Record(row)]) =
+        (arguments, static_arg_tys)
+    else {
+        return Err(MetelError::internal_with_code(
+            InternalErrorCode::I0007,
+            "call: the argument of a callable aspect method is not a row",
+        ));
+    };
+    let mut parameters = Vec::with_capacity(row.len());
+    let mut types = Vec::with_capacity(row.len());
+    for (label, ty) in row {
+        let value = fields.get(label.as_str()).ok_or_else(|| {
+            MetelError::internal_with_code(
+                InternalErrorCode::I0007,
+                format!("call: the argument row has no position `{label}`"),
+            )
+        })?;
+        parameters.push(value.clone());
+        types.push(ty.clone());
+    }
+    call::call_function(
+        function,
+        &parameters,
+        Some(&types),
+        Some(expected_ret),
+        &[],
+        span,
+        runtime,
+    )
+}
+
+/// Give a function value the signature of the expression that reads it. A named function, or an
+/// instantiation of a generic one, carries none of its own, and a generic body rebuilt at run time
+/// reads the types of its arguments from their values.
+fn with_signature(value: Value, ty: &crate::data::types::Type) -> Value {
+    match value {
+        Value::Callable(RuntimeCallable::Closure(closure))
+            if closure.fun_type.is_none()
+                && closure.read_signature.as_ref() != Some(ty)
+                && matches!(ty, crate::data::types::Type::Fun(..)) =>
+        {
+            let mut closure = (*closure).clone();
+            closure.read_signature = Some(ty.clone());
+            Value::Callable(RuntimeCallable::Closure(Rc::new(closure)))
+        }
+        other => other,
+    }
+}
+
 /// Resolve a static-method callee's value directly by identity, without the
 /// `eval_to_value`/`eval_expr` round trip through the generic `Path` arm
 /// (metel-core#1107). `callee`'s own `Path` node already carries the owning
 /// type's `SymbolId` on `type_id` (metel-core#1093); this is a *local* fast
 /// path, not a widening of `Call::callee_id` itself, which stays
-/// `SymbolId`-only (top-level fns/overloads) -- methods carry no top-level
+/// `SymbolId`-only (top-level fns) -- methods carry no top-level
 /// identity of their own (same design as #1101's array-impl methods).
 /// `None` for anything other than a 2+-segment `Path` with `type_id: Some`,
 /// or when the type has no such member (a `Path` built by
@@ -3759,6 +4119,7 @@ fn static_method_callee_fast_path(callee: &TypedExpr, runtime: &RuntimeRegistry)
     let TypedExpr::Path {
         segments,
         type_id: Some(id),
+        aspect,
         ..
     } = callee
     else {
@@ -3767,32 +4128,30 @@ fn static_method_callee_fast_path(callee: &TypedExpr, runtime: &RuntimeRegistry)
     if segments.len() < 2 {
         return None;
     }
-    runtime.get_type_value_by_id(*id, segments.last().map_or("", String::as_str))
+    let member = segments.last().map_or("", String::as_str);
+    match aspect {
+        Some(aspect) => runtime.get_aspect_value_by_id(*id, aspect, member),
+        None => runtime.get_type_value_by_id(*id, member),
+    }
 }
 
 #[inline(never)]
 fn eval_call_expr(
     callee: &TypedExpr,
-    args: &[TypedExpr],
-    callee_id: Option<SymbolId>,
+    (args, order): (&[TypedExpr], &CallOrder),
+    (callee_id, type_arguments): (Option<SymbolId>, &[crate::data::types::Type]),
     expected_ret: &crate::data::types::Type,
     span: &Span,
     env: &mut Environment,
     runtime: &RuntimeRegistry,
 ) -> Result<Signal, MetelError> {
+    let input = match eval_pipeline_input(order, args, env, runtime)? {
+        ControlFlow::Continue(value) => value,
+        ControlFlow::Break(signal) => return Ok(signal),
+    };
     let func_val = if let Some(id) = callee_id {
         match runtime.get_symbol_value(id).cloned() {
             Some(value) => value,
-            None if matches!(
-                id,
-                crate::identity::symbols::SymbolId::Overload(_)
-                    | crate::identity::symbols::SymbolId::CoreOverload(_)
-            ) =>
-            {
-                return Err(MetelError::internal(format!(
-                    "no runtime value registered for overload symbol {id:?}"
-                )));
-            }
             None if runtime.is_let_mut_def_id(id) => match eval_to_value(callee, env, runtime)? {
                 ControlFlow::Continue(value) => value,
                 ControlFlow::Break(signal) => return Ok(signal),
@@ -3827,25 +4186,110 @@ fn eval_call_expr(
     } else {
         func_val
     };
-    let mut arg_vals = Vec::with_capacity(args.len());
-    for arg in args {
-        let value = match eval_to_value(arg, env, runtime)? {
-            ControlFlow::Continue(value) => value,
-            ControlFlow::Break(signal) => return Ok(signal),
-        };
-        arg_vals.push(value);
-    }
+    let arg_vals = match eval_call_arguments(order, args, input, env, runtime)? {
+        ControlFlow::Continue(values) => values,
+        ControlFlow::Break(signal) => return Ok(signal),
+    };
     // metel-core#286: the typed argument nodes already carry their exact static types.
     // Hand them down so a generic body constructed at call time does not have to
     // re-derive them from runtime values, which loses precision an empty collection
     // cannot supply.
     let static_arg_tys: Vec<crate::data::types::Type> =
         args.iter().map(|a| a.ty().clone()).collect();
+    if let Some(object) = callable_object(&func_val) {
+        return call_callable_object(
+            &object,
+            callee.ty(),
+            arg_vals,
+            &static_arg_tys,
+            expected_ret,
+            span,
+            runtime,
+        );
+    }
     call::call_function(
         func_val,
         &arg_vals,
         Some(&static_arg_tys),
         Some(expected_ret),
+        type_arguments,
+        span,
+        runtime,
+    )
+}
+
+/// The callable object a function value holds, through any references: a value of another type stored in
+/// a slot of a written function type (RFC-0232 rule 5). `None` for a closure or a named function.
+fn callable_object(value: &Value) -> Option<Value> {
+    let mut value = value.clone();
+    loop {
+        value = match value {
+            Value::Reference(cell) | Value::MutReference(cell) => cell.borrow().clone(),
+            object @ Value::DynAspect { .. } => return Some(object),
+            _ => return None,
+        };
+    }
+}
+
+/// RFC-0232 rules 1 and 2: a call through a function type that holds a callable object calls the method of
+/// the aspect the callee's type names (`call`, `call_mut` or `call_once`) with the row of the arguments.
+fn call_callable_object(
+    object: &Value,
+    callee_ty: &crate::data::types::Type,
+    arguments: Vec<Value>,
+    static_arg_tys: &[crate::data::types::Type],
+    expected_ret: &crate::data::types::Type,
+    span: &Span,
+    runtime: &RuntimeRegistry,
+) -> Result<Signal, MetelError> {
+    let missing = |what: &str| {
+        MetelError::internal_with_code(
+            InternalErrorCode::I0006,
+            format!("call: a callable object has no {what}"),
+        )
+    };
+    let Value::DynAspect { data, methods, .. } = object else {
+        unreachable!("callable_object returns an aspect object");
+    };
+    let Some(crate::data::types::Type::Dyn {
+        aspect,
+        aspect_id: Some(aspect_id),
+        ..
+    }) = crate::pipeline::type_checking::type_engine::function_object(peel_static_type_references(
+        callee_ty,
+    ))
+    else {
+        return Err(missing("function type to be called through"));
+    };
+    let method = match aspect.as_str() {
+        "CallOnce" => "call_once",
+        "CallMut" => "call_mut",
+        _ => "call",
+    };
+    let entry = methods
+        .get(&(aspect_id, method.to_owned()))
+        .ok_or_else(|| missing(&format!("method `{method}`")))?;
+    let labels = (0..arguments.len()).map(|position| position.to_string());
+    let row = Value::Record {
+        fields: labels.clone().zip(arguments).collect(),
+        type_id: None,
+    };
+    let row_type =
+        crate::data::types::Type::Record(labels.zip(static_arg_tys.iter().cloned()).collect());
+    let receiver = match entry.receiver {
+        Some(crate::data::ast::ReceiverKind::Value) => {
+            call::ReceiverBinding::Value(data.borrow().clone())
+        }
+        _ => call::ReceiverBinding::Shared(receiver_payload_cell(Rc::clone(data))),
+    };
+    call::call_method_function(
+        entry.body.clone(),
+        receiver,
+        vec![row],
+        Some(std::slice::from_ref(&row_type)),
+        None,
+        Some(expected_ret),
+        &[],
         span,
         runtime,
     )
@@ -3907,7 +4351,7 @@ pub fn eval_expr(
             Ok(Signal::Value(val))
         }
 
-        TypedExpr::Ident(name, binding, _, _span) => {
+        TypedExpr::Ident(name, binding, ty, _span) => {
             // Resolve by frozen identity first (metel-core#1052b): a lexical
             // local through the id-indexed frame, a global through the
             // `SymbolId` value registry. `std_core_lookup` remains the
@@ -3917,7 +4361,7 @@ pub fn eval_expr(
             match binding {
                 Some(crate::identity::BindingId::Local(id)) => {
                     if let Some(val) = env.get_local(*id) {
-                        return Ok(Signal::Value(val));
+                        return Ok(Signal::Value(with_signature(val, ty)));
                     }
                 }
                 Some(crate::identity::BindingId::Global(sym)) => {
@@ -3928,7 +4372,7 @@ pub fn eval_expr(
                         return Ok(Signal::Value(cell.borrow().clone()));
                     }
                     if let Some(val) = runtime.get_symbol_value(*sym).cloned() {
-                        return Ok(Signal::Value(val));
+                        return Ok(Signal::Value(with_signature(val, ty)));
                     }
                 }
                 None => {}
@@ -3946,6 +4390,7 @@ pub fn eval_expr(
             segments,
             type_id,
             variant_id,
+            aspect,
             ..
         } => {
             // Unit enum variant: `Colour::Red` → Value::Enum { name: "Colour", variant: "Red", fields: {} }
@@ -3964,10 +4409,20 @@ pub fn eval_expr(
                 // its carried SymbolId, skipping the name string lookup, before
                 // falling back to the name-based path unchanged. No name-map
                 // fallback remains (metel-core#1054).
+                let member = segments.last().map_or("", String::as_str);
+                if let (Some(id), Some(aspect)) = (type_id, aspect) {
+                    return runtime
+                        .get_aspect_value_by_id(*id, aspect, member)
+                        .map(Signal::Value)
+                        .ok_or_else(|| {
+                            MetelError::internal(format!(
+                                "no aspect implementation supplies `{}`",
+                                segments.join("::")
+                            ))
+                        });
+                }
                 if let Some(val) = type_id
-                    .and_then(|id| {
-                        runtime.get_type_value_by_id(id, segments.last().map_or("", String::as_str))
-                    })
+                    .and_then(|id| runtime.get_type_value_by_id(id, member))
                     .or_else(|| runtime.resolve_path_value(segments))
                 {
                     return Ok(Signal::Value(val));
@@ -4183,14 +4638,19 @@ pub fn eval_expr(
                 }
                 UnaryOp::Ref => {
                     return match &**operand {
-                        TypedExpr::Ident(name, binding, _, _) => ident_rc(*binding, env, runtime)
-                            .map(|rc| Signal::Value(Value::Reference(rc)))
-                            .ok_or_else(|| {
-                                MetelError::internal_with_code(
-                                    InternalErrorCode::I0003,
-                                    format!("undefined variable `{name}`"),
-                                )
-                            }),
+                        TypedExpr::Ident(_, binding, _, _) => {
+                            if let Some(rc) = ident_rc(*binding, env, runtime) {
+                                return Ok(Signal::Value(Value::Reference(rc)));
+                            }
+                            // A function item has no cell of its own: the reference is to a copy of
+                            // its value, which nothing can change.
+                            Ok(match eval_to_value(operand, env, runtime)? {
+                                ControlFlow::Continue(value) => {
+                                    Signal::Value(Value::Reference(Rc::new(RefCell::new(value))))
+                                }
+                                ControlFlow::Break(signal) => signal,
+                            })
+                        }
                         other if is_lvalue_path_typed(other) => {
                             let (root_name, root_binding, path) =
                                 match build_mut_path(other, env, runtime, span)? {
@@ -4239,6 +4699,8 @@ pub fn eval_expr(
                         )),
                     };
                 }
+                // RFC-0248: the argument a final `..` leaves to the callee's default.
+                UnaryOp::Omitted => return Ok(Signal::Value(Value::absent())),
                 _ => {}
             }
             let v = match eval_to_value(operand, env, runtime)? {
@@ -4253,6 +4715,15 @@ pub fn eval_expr(
                 (UnaryOp::Neg, Value::F64(f)) => Value::F64(-f),
                 (UnaryOp::Neg, Value::F32(f)) => Value::F32(-f),
                 (UnaryOp::Not, Value::Boolean(b)) => Value::Boolean(!b),
+                // RFC-0248: the prologue's test of a borrowed parameter.
+                (UnaryOp::Absent, Value::Reference(rc) | Value::MutReference(rc)) => {
+                    Value::Boolean(rc.borrow().is_absent())
+                }
+                (UnaryOp::Absent, _) => {
+                    return Err(MetelError::internal(
+                        "a parameter's absence test expects a borrowed parameter",
+                    ));
+                }
                 (UnaryOp::Deref, Value::Reference(rc) | Value::MutReference(rc)) => {
                     rc.borrow().clone()
                 }
@@ -4317,6 +4788,7 @@ pub fn eval_expr(
                         &[v],
                         None,
                         None,
+                        &[],
                         span,
                         runtime,
                     );
@@ -4492,6 +4964,7 @@ pub fn eval_expr(
         TypedExpr::DynCoerce {
             inner,
             aspect_id,
+            methods,
             ty,
             ..
         } => {
@@ -4499,30 +4972,16 @@ pub fn eval_expr(
                 ControlFlow::Continue(value) => value,
                 ControlFlow::Break(signal) => return Ok(signal),
             };
-            let type_id = runtime.resolve_value_type_id(&value);
-            if type_id.is_none()
-                && !matches!(
-                    inner.ty(),
-                    crate::data::types::Type::Record(_)
-                        | crate::data::types::Type::Residual { .. }
-                        | crate::data::types::Type::Array(_)
-                )
-            {
-                return Err(MetelError::internal(
-                    "dyn Aspect coercion: value has no resolvable concrete type",
-                ));
-            }
-            let crate::data::types::Type::Dyn { aspect, type_args } = ty else {
-                unreachable!("TypedExpr::DynCoerce::ty is always Type::Dyn")
-            };
-            Ok(Signal::Value(Value::DynAspect {
-                data: Rc::new(RefCell::new(value)),
-                type_id,
-                concrete_type: inner.ty().clone(),
-                aspect_id: *aspect_id,
-                aspect_name: aspect.clone(),
-                type_args: type_args.clone(),
-            }))
+            pack_erased_value(
+                value,
+                inner.ty(),
+                ty,
+                *aspect_id,
+                methods,
+                expr.span(),
+                runtime,
+            )
+            .map(Signal::Value)
         }
 
         // Issue #229: `return`/`break`/`continue` as expressions. Mechanical
@@ -4603,16 +5062,19 @@ pub fn eval_expr(
             receiver,
             method,
             args,
+            order,
             ty,
             dispatch,
             impl_site,
+            type_arguments,
             span,
         } => eval_method_call_expr(
             receiver,
             method,
             args,
+            order,
             dispatch,
-            impl_site.as_ref(),
+            (impl_site.as_ref(), type_arguments),
             ty,
             span,
             env,
@@ -4622,15 +5084,25 @@ pub fn eval_expr(
         TypedExpr::Call {
             callee,
             args,
+            order,
             ty,
             callee_id,
+            type_arguments,
             span,
-            ..
-        } => eval_call_expr(callee, args, *callee_id, ty, span, env, runtime),
+        } => eval_call_expr(
+            callee,
+            (args, order),
+            (*callee_id, type_arguments),
+            ty,
+            span,
+            env,
+            runtime,
+        ),
 
         TypedExpr::Closure {
             captures,
             capture_ids,
+            capture_inits,
             call_mutation,
             params,
             param_ids,
@@ -4639,7 +5111,17 @@ pub fn eval_expr(
             span,
             ..
         } => {
-            let captured = env.capture_closure(captures, capture_ids, span)?;
+            let captured = if capture_inits.iter().any(Option::is_some) {
+                // RFC-0273: the items take effect in the written order, and an initializer that leaves the
+                // enclosing code (`?`, `return`, `break`) creates no closure.
+                match capture_closure_in_order(env, captures, capture_ids, capture_inits, runtime)?
+                {
+                    ControlFlow::Continue(captured) => captured,
+                    ControlFlow::Break(signal) => return Ok(signal),
+                }
+            } else {
+                env.capture_closure(captures, capture_ids, span)?
+            };
             Ok(Signal::Value(Value::Callable(RuntimeCallable::Closure(
                 Rc::new(ClosureValue {
                     name: None,
@@ -4656,6 +5138,7 @@ pub fn eval_expr(
                     generic_method_scheme: None,
                     scheme_id: None,
                     fun_type: Some(ty.clone()),
+                    read_signature: None,
                 }),
             ))))
         }
@@ -4666,6 +5149,7 @@ pub fn eval_expr(
             captures,
             capture_ids,
             capture_types,
+            capture_inits,
             call_mutation,
             params,
             param_ids,
@@ -4673,7 +5157,15 @@ pub fn eval_expr(
             span,
             ..
         } => {
-            let captured = env.capture_closure(captures, capture_ids, span)?;
+            let captured = if capture_inits.iter().any(Option::is_some) {
+                match capture_closure_in_order(env, captures, capture_ids, capture_inits, runtime)?
+                {
+                    ControlFlow::Continue(captured) => captured,
+                    ControlFlow::Break(signal) => return Ok(signal),
+                }
+            } else {
+                env.capture_closure(captures, capture_ids, span)?
+            };
             Ok(Signal::Value(Value::Callable(RuntimeCallable::Closure(
                 Rc::new(ClosureValue {
                     name: name.clone(),
@@ -4690,6 +5182,7 @@ pub fn eval_expr(
                     generic_method_scheme: None,
                     scheme_id: *scheme_id,
                     fun_type: None,
+                    read_signature: None,
                 }),
             ))))
         }
@@ -5075,8 +5568,8 @@ mod architecture_evidence_tests {
         let [type_id, aspect_id] = symbols();
         let value = Value::DynAspect {
             data: Rc::new(RefCell::new(Value::I64(5))),
+            methods: Rc::default(),
             type_id: Some(type_id),
-            concrete_type: crate::data::types::Type::I64,
             aspect_id,
             aspect_name: "Counter".to_string(),
             type_args: vec![],
@@ -5087,6 +5580,7 @@ mod architecture_evidence_tests {
             ty,
             crate::data::types::Type::Dyn {
                 aspect: "Counter".to_string(),
+                aspect_id: Some(aspect_id),
                 type_args: vec![]
             },
             "a dyn Aspect value's static type must stay `dyn Aspect`, never the wrapped i64"

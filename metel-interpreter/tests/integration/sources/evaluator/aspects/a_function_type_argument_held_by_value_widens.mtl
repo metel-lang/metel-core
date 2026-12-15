@@ -1,0 +1,17 @@
+// metel-core#2339: a type argument that is a function type widens, as a function value does, where the
+// type holds that parameter by value: dropping `Copy`, many to once, reading to mutating.
+fun inc(x: i64) -> i64 { x + 1 }
+
+struct Holder<T> { value: T }
+
+fun call_once_held(h: Holder<once var fun(i64): i64>) -> i64 { (h.value)(1) }
+
+fun main() {
+    assert(call_once_held(Holder(value = inc)) == 2);
+    let o: Option<fun(i64): i64> := Option::Some(value = inc);
+    let p: Option<once fun(i64): i64> := o;
+    match (p) {
+        Option::Some { value } => assert(value(1) == 2),
+        Option::None => assert(false),
+    }
+}

@@ -66,6 +66,22 @@ struct ShadowedBinding {
     moved: Option<Vec<MoveRecord>>,
     binding_type: Option<Type>,
     borrowed_array: bool,
+    reusable_capture: bool,
+    reading_capture: bool,
+    borrowed_capture: Option<bool>,
+}
+
+/// Whether a write to `place` changes what a by-value capture holds, which is what legality-25 asks `var` for:
+/// the capture itself, a part of it, or what a reference it holds points at directly. A write through a second
+/// dereference goes through references the closure only reads.
+pub(crate) fn writes_capture_memory(place: &Place) -> bool {
+    use crate::ownership::place::Projection;
+    let derefs = place
+        .projections()
+        .iter()
+        .filter(|projection| matches!(projection, Projection::Deref))
+        .count();
+    derefs == 0 || (derefs == 1 && matches!(place.projections().first(), Some(Projection::Deref)))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -75,6 +91,16 @@ pub(crate) struct FlowState {
     /// Loop bindings sourced from a `T[]` borrowed view. They may be read or
     /// borrowed, but a non-Copy value cannot be moved out through the binding.
     borrowed_array_bindings: HashSet<String>,
+    /// The by-value captures of a closure that may be called again, which nothing may be moved
+    /// out of (closures legality-8).
+    reusable_captures: HashSet<String>,
+    /// The by-value captures of a closure that is neither `var` nor `once`, which nothing may write
+    /// (closures legality-25).
+    reading_captures: HashSet<String>,
+    /// The captures a closure holds by reference (`[&x]`, `[&var x]`): inside the body the
+    /// name is the referent, but ownership of it is not the closure's, so nothing may be
+    /// moved out of it.
+    borrowed_captures: HashMap<String, bool>,
     scopes: Vec<Vec<ShadowedBinding>>,
     /// Whether the path walked so far has left the enclosing loop iteration
     /// through `break`, `continue`, or `return`. Only the loop driver reads it,
@@ -101,6 +127,9 @@ impl FlowState {
                 moved,
                 binding_type,
                 borrowed_array,
+                reusable_capture,
+                reading_capture,
+                borrowed_capture,
             } = shadowed;
             match moved {
                 Some(records) => self.moved.insert(name.clone(), records),
@@ -109,6 +138,20 @@ impl FlowState {
             match binding_type {
                 Some(ty) => self.binding_types.insert(name.clone(), ty),
                 None => self.binding_types.remove(&name),
+            };
+            if reusable_capture {
+                self.reusable_captures.insert(name.clone());
+            } else {
+                self.reusable_captures.remove(&name);
+            }
+            if reading_capture {
+                self.reading_captures.insert(name.clone());
+            } else {
+                self.reading_captures.remove(&name);
+            }
+            match borrowed_capture {
+                Some(exclusive) => self.borrowed_captures.insert(name.clone(), exclusive),
+                None => self.borrowed_captures.remove(&name),
             };
             if borrowed_array {
                 self.borrowed_array_bindings.insert(name);
@@ -131,6 +174,9 @@ impl FlowState {
             moved: self.moved.remove(name),
             binding_type: self.binding_types.remove(name),
             borrowed_array: self.borrowed_array_bindings.remove(name),
+            reusable_capture: self.reusable_captures.remove(name),
+            reading_capture: self.reading_captures.remove(name),
+            borrowed_capture: self.borrowed_captures.remove(name),
         };
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(displaced);
@@ -153,6 +199,44 @@ impl FlowState {
 
     pub(crate) fn binding_type(&self, name: &str) -> Option<&Type> {
         self.binding_types.get(name)
+    }
+
+    pub(crate) fn mark_reusable_capture(&mut self, name: &str) {
+        self.reusable_captures.insert(name.to_string());
+    }
+
+    pub(crate) fn mark_reading_capture(&mut self, name: &str) {
+        self.reading_captures.insert(name.to_string());
+    }
+
+    /// Whether the place is rooted at a by-value capture of a closure that may not write it.
+    pub(crate) fn is_reading_capture(&self, place: &Place) -> bool {
+        self.reading_captures.contains(place.root()) && writes_capture_memory(place)
+    }
+
+    /// Record `name` as a capture held by reference; `exclusive` is `[&var name]`.
+    pub(crate) fn mark_borrowed_capture(&mut self, name: &str, exclusive: bool) {
+        self.borrowed_captures.insert(name.to_string(), exclusive);
+    }
+
+    pub(crate) fn is_borrowed_capture(&self, place: &Place) -> bool {
+        self.borrowed_captures.contains_key(place.root())
+    }
+
+    /// Whether the place is rooted at a `[&x]` capture, which cannot authorize a write.
+    pub(crate) fn is_shared_ref_capture(&self, place: &Place) -> bool {
+        self.borrowed_captures.get(place.root()) == Some(&false)
+    }
+
+    pub(crate) fn is_reusable_capture(&self, place: &Place) -> bool {
+        self.reusable_captures.contains(place.root())
+    }
+
+    /// A captured place starts with the same unavailable projections as its source.
+    pub(crate) fn inherit_capture_moves(&mut self, source: &Self, name: &str) {
+        if let Some(records) = source.moved.get(name) {
+            self.moved.insert(name.to_string(), records.clone());
+        }
     }
 
     /// The depth-1 field / tuple projections currently moved directly out of

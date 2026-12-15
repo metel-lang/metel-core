@@ -1,0 +1,7 @@
+// RFC-0262 (legality-25): a `[&var x]` capture makes the literal `var`, and a reusable slot asks for less.
+fun call(f: fun(): ()) { f(); }
+
+fun main() {
+    var count := 0;
+    call([&var count] || { count = count + 1; });
+}

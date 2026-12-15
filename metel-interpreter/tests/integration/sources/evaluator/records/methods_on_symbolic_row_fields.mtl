@@ -1,0 +1,25 @@
+aspect Describe { fun describe(&self) -> i64; }
+extend<..Tail> .{ .tag: i64, Tail }: Describe {
+    fun describe(&self) -> i64 { self.tag }
+}
+
+struct Tagged<T, ..R: !{ .tag }> { pub value: T, pub data: .{ .tag: i64, R } }
+extend<T: Clone, ..R: !{ .tag }> Tagged<T, R>: Clone where R: Clone {
+    fun clone(&self) -> Self {
+        Tagged(value = self.value.clone(), data = self.data.clone())
+    }
+}
+extend<T, ..R: !{ .tag }> Tagged<T, R> {
+    fun tag(&self) -> i64 { self.data.describe() }
+    fun keep(self) -> (Self, boolean) { (self, true) }
+}
+
+fun main() {
+    let input := Tagged(value = "ok".to_string(), data = .{ .tag = 11, .flag = true });
+    let cloned := input.clone();
+    assert(input.data.flag);
+    assert(cloned.tag() == 11);
+    let kept := cloned.keep();
+    assert(kept.0.value == "ok");
+    assert(kept.1);
+}

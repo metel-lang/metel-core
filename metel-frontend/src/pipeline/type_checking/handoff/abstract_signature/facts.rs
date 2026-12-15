@@ -105,6 +105,17 @@ impl FactFreezer<'_> {
         index: usize,
         polarity: Polarity,
     ) -> Result<AbstractAspect, MetelError> {
+        self.aspect_of_bound(name, index, polarity, 0)
+    }
+
+    /// The aspect of the bound that names it for the `occurrence`th time on the parameter at `index`.
+    fn aspect_of_bound(
+        &self,
+        name: &str,
+        index: usize,
+        polarity: Polarity,
+        occurrence: usize,
+    ) -> Result<AbstractAspect, MetelError> {
         let identity = self
             .registry
             .resolve_type_id(self.module, name)
@@ -120,11 +131,12 @@ impl FactFreezer<'_> {
                 } else {
                     negative
                 };
-                table.get(&(variable, name.to_string()))
+                let lists = table.get(&(variable, name.to_string()))?;
+                lists.get(occurrence).or_else(|| lists.last())
             })
             .map(|args| {
                 args.iter()
-                    .map(|arg| self.fact_type(arg))
+                    .map(|arg| self.fact_type(&self.with_nominal_identities(arg)))
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?
@@ -167,6 +179,47 @@ impl FactFreezer<'_> {
         ))
     }
 
+    /// `ty` with each nominal type that has no identity resolved in the declaring module. A bound's aspect arguments
+    /// are read from its written types without the registry, so `F: Op<B<i64>>` names `B` without its declaration
+    /// (metel-core#2310); a name that does not resolve stays unresolved, and [`Self::fact_type`] refuses it.
+    fn with_nominal_identities(&self, ty: &InferType) -> InferType {
+        let inner = |ty: &InferType| Box::new(self.with_nominal_identities(ty));
+        match ty {
+            InferType::Named(name, arguments, identity) => {
+                let identity = if identity.0.is_some() {
+                    identity.clone()
+                } else {
+                    self.registry
+                        .resolve_type_id(self.module, name)
+                        .map_or(identity.clone(), |id| {
+                            crate::data::types::NominalId(Some(id))
+                        })
+                };
+                InferType::Named(
+                    name.clone(),
+                    arguments
+                        .iter()
+                        .map(|argument| self.with_nominal_identities(argument))
+                        .collect(),
+                    identity,
+                )
+            }
+            InferType::Array(element) => InferType::Array(inner(element)),
+            InferType::SizedArray(element, length) => {
+                InferType::SizedArray(inner(element), *length)
+            }
+            InferType::Reference(target) => InferType::Reference(inner(target)),
+            InferType::MutReference(target) => InferType::MutReference(inner(target)),
+            InferType::Record(fields) => InferType::Record(
+                fields
+                    .iter()
+                    .map(|(label, ty)| (label.clone(), self.with_nominal_identities(ty)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
     fn fact_type(
         &self,
         ty: &InferType,
@@ -198,9 +251,15 @@ impl FactFreezer<'_> {
                 params.iter().any(|ty| self.has_unresolved_projection(ty))
                     || self.has_unresolved_projection(result)
             }
-            InferType::Record(fields) | InferType::Residual { fields, .. } => fields
+            InferType::Record(fields) => fields
                 .iter()
                 .any(|(_, ty)| self.has_unresolved_projection(ty)),
+            InferType::Residual { args, fields, .. } => {
+                args.iter().any(|ty| self.has_unresolved_projection(ty))
+                    || fields
+                        .iter()
+                        .any(|(_, ty)| self.has_unresolved_projection(ty))
+            }
             InferType::RowExtend { fields, tail } => {
                 fields
                     .iter()
@@ -224,10 +283,11 @@ impl FactFreezer<'_> {
         bound: &GenericBound,
         index: usize,
         polarity: Polarity,
+        occurrence: usize,
     ) -> Result<AbstractBound, MetelError> {
         Ok(match bound {
             GenericBound::Aspect(name) => {
-                AbstractBound::Aspect(self.aspect(name, index, polarity)?)
+                AbstractBound::Aspect(self.aspect_of_bound(name, index, polarity, occurrence)?)
             }
             GenericBound::Row(row) => AbstractBound::Row {
                 fields: row
@@ -246,7 +306,9 @@ impl FactFreezer<'_> {
                     .collect::<Result<_, MetelError>>()?,
                 open: row.open,
             },
-            GenericBound::AllFields { aspects, except } => AbstractBound::AllFields {
+            GenericBound::AllFields {
+                aspects, except, ..
+            } => AbstractBound::AllFields {
                 aspects: aspects
                     .iter()
                     .map(|aspect| self.aspect(aspect, index, polarity))
@@ -258,11 +320,19 @@ impl FactFreezer<'_> {
 
     fn parameter(&self, index: usize) -> Result<AbstractParameterFacts, MetelError> {
         let bounds = |table: &[Vec<GenericBound>], polarity| {
-            table
-                .get(index)
-                .into_iter()
-                .flatten()
-                .map(|bound| self.bound(bound, index, polarity))
+            let written = table.get(index).map_or(&[][..], Vec::as_slice);
+            written
+                .iter()
+                .enumerate()
+                .map(|(position, bound)| {
+                    let occurrence = bound.aspect_name().map_or(0, |name| {
+                        written[..position]
+                            .iter()
+                            .filter(|earlier| earlier.aspect_name() == Some(name))
+                            .count()
+                    });
+                    self.bound(bound, index, polarity, occurrence)
+                })
                 .collect::<Result<_, _>>()
         };
         let associated_equalities = self
@@ -474,7 +544,8 @@ fn has_unresolved_nominal(ty: &crate::data::abstract_body::AbstractType) -> bool
         | AbstractType::SizedArray(inner, _)
         | AbstractType::Reference(inner)
         | AbstractType::MutReference(inner) => has_unresolved_nominal(inner),
-        AbstractType::Dyn { .. } => true,
+        // An aspect object is never `Copy`; only its arguments can be undecided (metel-core#2370).
+        AbstractType::Dyn { arguments, .. } => arguments.iter().any(has_unresolved_nominal),
         AbstractType::Concrete(_) | AbstractType::Parameter(_) | AbstractType::Never => false,
     }
 }

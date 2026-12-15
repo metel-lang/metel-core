@@ -1,0 +1,3 @@
+pub struct Handle { pub name: String, fd: i64 }
+
+pub fun open(name: String) -> Handle { Handle(name = name, fd = 3) }

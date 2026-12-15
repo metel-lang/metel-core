@@ -1,0 +1,10 @@
+[options]
+error = ["T0001"]
+spec = ["spec.declarations.aspects.aspect-bounds-on-function-type-parameters.legality-19"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "no implementation of `make` for `X` takes (String)"
+line = 8
+col = 21

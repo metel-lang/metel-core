@@ -14,7 +14,7 @@ let multiply := |x: i64| -> i64 { x * factor };
 let m: i64 := multiply(7);
 
 // Closure passed to a higher-order function
-fun apply(f: |i64| -> i64, x: i64) -> i64 {
+fun apply(f: fun(i64): i64, x: i64) -> i64 {
     f(x)
 }
 

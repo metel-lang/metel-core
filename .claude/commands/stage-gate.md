@@ -47,8 +47,9 @@ gh issue list --label severity:soundness --state open
 gh issue list --label regression --state open
 ```
 
-An open `severity:soundness` bug blocks the stage wherever it is milestoned. An open `regression`
-introduced since the last tag blocks it unless the user explicitly defers it.
+An open `severity:soundness` bug blocks the stage wherever it is milestoned, unless it was deferred
+with a decision, a limitation record and a `pending:` fixture (`ROADMAP.md` § Bugs); check all three.
+An open `regression` introduced since the last tag blocks it unless the user explicitly defers it.
 
 ## Step 2 — RFC state
 
@@ -61,6 +62,19 @@ end-to-end moves to `4-implemented` now (`rfc.py transition <id> --to implemente
 its spec callouts are current while the work is fresh. `/cut-release` re-runs the check with `--strict`.
 
 ## Step 3 — The feature matrix, cumulative
+
+First read the stage's kind: `python3 tools/release_stages.py kind "$VERSION" "$STAGE"` (ROADMAP.md, "Release
+kinds"). For a **spec** stage this step is the spec-mode check of `/milestone-integration-test` ("Spec mode")
+over the stage's RFCs: each pair of the stage's features, and each with the existing features it touches, has a
+worked example (a fixture, `pending:` until it runs) or a filed finding, and no rule the stage adds is unrouted:
+
+```bash
+python3 tools/feature_matrix.py "$VERSION" --conformance --since <previous tag>
+```
+
+It exits 1 while a new rule is unrouted (no running fixture, no `pending:` fixture, no Pending marker, no
+record). Record each Core-changing RFC's formal-model status (sketched, proved, or deferred with an issue) in
+the report. Then go to Step 4. For an **implementation** stage:
 
 Register what the stage delivers in `tools/feature-matrix/registry.toml`, as `/milestone-integration-test`
 Step 1 does, with `introduced = "<release>"` and `stage = "<stage name>"`. A scoped gate needs **every**
@@ -93,8 +107,9 @@ python3 ../tools/check_doc_examples.py --binary target/release/metel \
     ../README.md ../docs/getting-started/tutorials ../docs/reference/spec
 ```
 
-Zero failures, zero clippy warnings, doc examples clean, and `move-check-count` no worse than its
-baseline (`/milestone-integration-test` Step 4). This is the point of gating a stage: `develop` is checked
+For a spec stage this is a no-regression check: nothing that ran before stops running. Zero failures, zero clippy warnings, doc examples clean, and `move-check-count` meeting
+`/milestone-integration-test` Step 4: skipped generic bodies no worse than the baseline, and
+`user_move_violations=0` (expected violations are reported apart and do not gate). This is the point of gating a stage: `develop` is checked
 at every stage boundary, not first at the end.
 
 ## Step 5 — Report, close, hand over

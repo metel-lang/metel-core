@@ -1,6 +1,10 @@
 use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
 use crate::identity::symbols::SymbolId;
 
+/// The callee name that stands for a `>->` chain between parsing and the composition lowering (RFC-0258). No
+/// program can write it as a name.
+pub const COMPOSE_MARKER: &str = ">->";
+
 // ── Span ──────────────────────────────────────────────────────────────────────
 
 /// Source location (byte offsets + resolved line/col into the original source string).
@@ -336,22 +340,10 @@ pub struct NativeBinding {
     pub span: Span,
 }
 
-/// RFC-0120: a `struct` and a `record` share this one AST node and every pipeline
-/// stage downstream of parsing -- they differ only in whether the declared row is
-/// structurally visible (row bounds, row-conditional impls), which the type
-/// checker enforces by consulting the registry's record-kind flag, not by a
-/// second `Decl` variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StructKind {
-    Struct,
-    Record,
-}
-
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     #[allow(dead_code)]
     pub visibility: Visibility,
-    pub kind: StructKind,
     pub name: String,
     pub generics: Vec<GenericParam>,
     /// The colon list and `derives` clause (RFC-0207); empty when none is written.
@@ -386,6 +378,9 @@ pub struct ImplBlock {
     pub generics: Vec<GenericParam>,
     pub aspect_name: Option<String>,
     pub aspect_type_args: Vec<TypeExpr>,
+    /// The positions of `aspect_type_args` written as a row binder's bare name (`extend<..A> S: Op<A>`),
+    /// which only a row parameter of the aspect accepts. The argument itself is lowered to `.{ A }`.
+    pub bare_row_args: Vec<usize>,
     pub target_type: TypeExpr,
     /// The `where T: Bound` form of RFC-0036's conditional impls, equivalent to an
     /// inline bound in `generics`. Coherence merges it into the impl's bounds
@@ -427,6 +422,8 @@ pub struct AspectDecl {
     pub visibility: Visibility,
     pub name: String,
     pub generics: Vec<String>,
+    /// The names in `generics` declared as row binders (`<..Args>`).
+    pub row_binders: Vec<String>,
     /// Properties written before `aspect` (RFC-0212), in source order.
     pub properties: Vec<(AspectProperty, Span)>,
     /// The direct super-aspects listed after the name (RFC-0213 section 1).
@@ -530,6 +527,9 @@ impl AspectProperty {
 pub struct SuperAspect {
     /// The aspect as written; resolved against the declaring module's scope.
     pub name: String,
+    /// The aspect arguments the entry names, written over the declaring aspect's parameters
+    /// (`requires CallOnce<Args, Ret>`). Empty when the entry names the aspect alone.
+    pub args: Vec<TypeExpr>,
     /// `!D`: an exclusion. No type may be granted both aspects (RFC-0213 section 3).
     pub negative: bool,
     /// `derived C`: a type that derives the sub-aspect must also derive `C`, in its own entry (RFC-0234).
@@ -608,6 +608,9 @@ pub struct RowBoundField {
 pub struct RowTail {
     pub var: Option<String>,
     pub span: Span,
+    /// RFC-0208: written as a row binder's bare name (`.{ .x: f64, R }`) rather than `..R`. Only
+    /// the row-binder lowering reads it, to report the spelling that does not match the binder.
+    pub bare: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -620,6 +623,8 @@ pub struct GenericParam {
     /// a row variable is used as `..R` in an open record type or as a row
     /// argument in a nominal type.
     pub is_row: bool,
+    /// RFC-0208: declared `<..R>`. Always `is_row`; its bare name is the row (`.{ R }`, `Packet<R>`).
+    pub row_binder: bool,
     pub bounds: Vec<Bound>, // empty = unconstrained
 }
 
@@ -691,6 +696,8 @@ pub struct Param {
     pub receiver: Option<ReceiverKind>,
     pub name: String,
     pub type_ann: Option<TypeExpr>,
+    /// RFC-0248: the declared default, `name: T := value`. A call uses it only through a final `..`.
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -711,6 +718,64 @@ pub struct VariantDef {
     /// Reserved for span propagation through the type registry (v0.4.3, #133).
     #[allow(dead_code)]
     pub span: Span,
+}
+
+/// RFC-0248: the suffix of the hidden aspect method that applies an aspect method's defaults. A call
+/// that leaves a parameter of `m` to its default calls `m..defaults`, whose default body evaluates the
+/// missing defaults and calls `m` with the completed arguments. `..` cannot occur in a written name, so
+/// no implementation can name or override it.
+pub const DEFAULTS_COMPANION_SUFFIX: &str = "..defaults";
+
+/// RFC-0248: the first segment of the call through which the defaults companion of an aspect function
+/// without a receiver calls that function: `Self..impl::f(..)`. It cannot be written, and each place
+/// that checks a default body for an implementation names the implementing type in it instead
+/// ([`with_impl_type`]).
+pub const IMPL_TYPE_SEGMENT: &str = "Self..impl";
+
+/// RFC-0282: the middle segment of `[head, "..as A", f]`, the path a default body of aspect `A` makes
+/// of its written `Self::f`. It names the implementation's own `f`, found in `A` or an aspect `A`
+/// requires, never an inherent function of the same name. `..` cannot occur in a written name.
+pub const ASPECT_QUALIFIER_PREFIX: &str = "..as ";
+
+/// The middle segment that qualifies a path by `aspect` ([`ASPECT_QUALIFIER_PREFIX`]).
+#[must_use]
+pub fn aspect_qualifier(aspect: &str) -> String {
+    format!("{ASPECT_QUALIFIER_PREFIX}{aspect}")
+}
+
+/// `(head, aspect, member)` when `segments` is an aspect-qualified path `[head, "..as A", member]`.
+#[must_use]
+pub fn split_aspect_qualified(segments: &[String]) -> Option<(&str, &str, &str)> {
+    let [head, qualifier, member] = segments else {
+        return None;
+    };
+    let aspect = qualifier.strip_prefix(ASPECT_QUALIFIER_PREFIX)?;
+    Some((head, aspect, member))
+}
+
+/// `body`, a default body, with a companion's call through [`IMPL_TYPE_SEGMENT`] naming `target`, the
+/// implementing type, instead; `None` when the body makes no such call. Only a companion makes one, as
+/// its tail.
+#[must_use]
+pub fn with_impl_type(body: &Block, target: &str) -> Option<Block> {
+    fn segments(body: &mut Block) -> Option<&mut Vec<String>> {
+        let Expr::Call { callee, .. } = body.tail.as_deref_mut()? else {
+            return None;
+        };
+        let Expr::Path(segments, _, _) = &mut **callee else {
+            return None;
+        };
+        (segments.first().map(String::as_str) == Some(IMPL_TYPE_SEGMENT)).then_some(segments)
+    }
+    let mut patched = body.clone();
+    *segments(&mut patched)?.first_mut()? = target.to_string();
+    Some(patched)
+}
+
+/// The name of the hidden aspect method that applies `method`'s defaults.
+#[must_use]
+pub fn defaults_companion(method: &str) -> String {
+    format!("{method}{DEFAULTS_COMPANION_SUFFIX}")
 }
 
 /// An aspect method declaration. Completeness checking (a missing required method
@@ -844,14 +909,26 @@ pub enum Expr {
         value: Box<Expr>,
         span: Span,
     },
+    /// RFC-0248: the final bare `..` of a call's argument list, which binds every parameter the call
+    /// left unbound to its declared default. Only ever the last argument of a call.
+    UseDefaults(Span),
+    /// RFC-0248: whether the parameter `operand` borrows (`&p`) received no argument, so its default
+    /// applies. Only the parser writes it, in the prologue it adds for each parameter with a default:
+    /// `let p: T := if (absent(&p)) { default } else { p };`.
+    ParamAbsent {
+        operand: Box<Expr>,
+        span: Span,
+    },
     Call {
         callee: Box<Expr>,
+        input_first: bool,
         type_args: Vec<TypeExpr>,
         args: Vec<Expr>,
         span: Span,
     },
     MethodCall {
         receiver: Box<Expr>,
+        input_first: bool,
         method: String,
         type_args: Vec<TypeExpr>,
         args: Vec<Expr>,
@@ -937,10 +1014,29 @@ pub enum Expr {
 
 #[derive(Debug, Clone)]
 pub enum CaptureSpec {
-    Owned { name: String, span: Span },
-    SharedRef { name: String, span: Span },
-    MutRef { name: String, span: Span },
-    Clone { name: String, span: Span },
+    Owned {
+        name: String,
+        span: Span,
+    },
+    /// RFC-0273: `name = expression`. The expression is of the enclosing scope and is evaluated once, when the
+    /// closure is created; `name` is an owned capture holding its value.
+    Init {
+        name: String,
+        value: Box<Expr>,
+        span: Span,
+    },
+    SharedRef {
+        name: String,
+        span: Span,
+    },
+    MutRef {
+        name: String,
+        span: Span,
+    },
+    Clone {
+        name: String,
+        span: Span,
+    },
 }
 
 impl Expr {
@@ -958,6 +1054,8 @@ impl Expr {
             | Expr::UnaryOp(_, _, s)
             | Expr::Assign { span: s, .. }
             | Expr::NamedArg { span: s, .. }
+            | Expr::UseDefaults(s)
+            | Expr::ParamAbsent { span: s, .. }
             | Expr::Call { span: s, .. }
             | Expr::MethodCall { span: s, .. }
             | Expr::FieldAccess { span: s, .. }
@@ -1119,6 +1217,12 @@ pub enum UnaryOp {
     Ref,
     RefMut,
     Deref,
+    /// RFC-0248: whether the borrowed parameter received no argument (`Expr::ParamAbsent`, lowered).
+    /// Never written in source; `boolean`.
+    Absent,
+    /// RFC-0248: the argument a call's final `..` passes for a parameter it leaves to its default.
+    /// Never written in source; its operand is `()` and its type the parameter's.
+    Omitted,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1203,7 +1307,7 @@ pub enum TypeExpr {
         return_type: Option<Box<TypeExpr>>,
         call_multiplicity: CallMultiplicity,
         call_mutation: CallMutation,
-        /// RFC-0219: `copy |T| -> U` is `Copy`; a bare written function type is `Move` (RFC-0166).
+        /// RFC-0219: `copy fun(T): U` is `Copy`; a bare written function type is `Move` (RFC-0166).
         use_multiplicity: UseMultiplicity,
     },
     /// `extends Aspect` in parameter position (spelled `impl Aspect` before RFC-0130;
@@ -1232,6 +1336,8 @@ pub enum TypeExpr {
     },
     RecordProjection {
         path: Vec<String>,
+        /// RFC-0253: the base's type arguments (`Box<String>.{ .value }`).
+        args: Vec<TypeExpr>,
         fields: Vec<String>,
         span: Span,
     },
@@ -1240,6 +1346,8 @@ pub enum TypeExpr {
     /// parameter/projection positions handled by the residual narrowing pass.
     OpenRecordProjection {
         path: Vec<String>,
+        /// RFC-0253: the base's type arguments.
+        args: Vec<TypeExpr>,
         fields: Vec<String>,
         tail: RowTail,
         span: Span,
@@ -1250,6 +1358,9 @@ pub enum TypeExpr {
     /// and is never lowered away.
     DynAspect {
         bound: Box<TypeExpr>,
+        /// RFC-0232 rule 9: aspects added with `+` (`dyn Call<A, R> + Copy`). Only `Copy` is allowed,
+        /// and only on a callable object; the checker rejects anything else.
+        markers: Vec<TypeExpr>,
         span: Span,
     },
     /// RFC-0121 item 2 (metel-core#1310): `Session<..R>`

@@ -207,6 +207,13 @@ fn build_aspect_method_map(
         }
     }
 
+    // A type's inherent method of the same name is found first, so its dot calls dispatch to
+    // the inherent method, not the aspect's (`implementing-an-aspect.legality-16`,
+    // metel-core#2478). The aspect's method stays reachable through a bound.
+    map.retain(|(type_id, method), _| {
+        !type_id.is_some_and(|owner| registry.has_inherent_method(owner, method))
+    });
+
     Ok(map)
 }
 
@@ -369,6 +376,20 @@ fn elaborate_place(place: &mut TypedPlace, cx: &ElabCtx<'_>) {
     }
 }
 
+/// A closure's initializers (RFC-0273) are enclosing code evaluated when it is created, and its body is the code it runs.
+fn elaborate_closure(
+    body: &mut TypedBlock,
+    capture_inits: &mut [Option<TypedExpr>],
+    cx: &ElabCtx<'_>,
+) {
+    for init in capture_inits.iter_mut().flatten() {
+        elaborate_expr(init, cx);
+    }
+    elaborate_block(body, cx);
+}
+
+// clippy-allow: one arm per expression form; splitting it would scatter a single dispatch table.
+#[allow(clippy::too_many_lines)]
 fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
     match expr {
         TypedExpr::MethodCall {
@@ -388,7 +409,9 @@ fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
                     // the fat pointer isn't known until the receiver value
                     // exists at runtime, so there's nothing here to look up by
                     // type name).
-                    Type::Dyn { aspect, .. } => resolve_dyn_dispatch(cx, aspect),
+                    Type::Dyn {
+                        aspect, aspect_id, ..
+                    } => resolve_dyn_dispatch(cx, aspect, *aspect_id),
                     ty => {
                         let recv_type = receiver_type_name(ty);
                         let recv_id = receiver_type_id(ty, recv_type.as_deref(), cx);
@@ -448,9 +471,12 @@ fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
                 elaborate_block(b, cx);
             }
         }
-        TypedExpr::Loop { body, .. } | TypedExpr::Closure { body, .. } => {
-            elaborate_block(body, cx);
-        }
+        TypedExpr::Loop { body, .. } => elaborate_block(body, cx),
+        TypedExpr::Closure {
+            body,
+            capture_inits,
+            ..
+        } => elaborate_closure(body, capture_inits, cx),
         TypedExpr::Match(m) => elaborate_match(m, cx),
         TypedExpr::StructLiteral { fields, .. } => {
             for (_, e) in fields.iter_mut() {
@@ -470,8 +496,12 @@ fn elaborate_expr(expr: &mut TypedExpr, cx: &ElabCtx<'_>) {
                 elaborate_expr(v, cx);
             }
         }
-        TypedExpr::GenericClosure { .. }
-        | TypedExpr::Continue(_)
+        TypedExpr::GenericClosure { capture_inits, .. } => {
+            for init in capture_inits.iter_mut().flatten() {
+                elaborate_expr(init, cx);
+            }
+        }
+        TypedExpr::Continue(_)
         | TypedExpr::Literal(..)
         | TypedExpr::Ident(..)
         | TypedExpr::Path { .. } => {}
@@ -509,7 +539,14 @@ fn elaborate_match_arm(arm: &mut TypedMatchArm, cx: &ElabCtx<'_>) {
 /// on `Type::Dyn` is resolved to its declaring module in the scope of the module the call
 /// appears in, then to that aspect's `SymbolId`. `Inherent` when it doesn't resolve —
 /// same fallback as before this was module-aware.
-fn resolve_dyn_dispatch(cx: &ElabCtx<'_>, aspect: &str) -> MethodDispatch {
+fn resolve_dyn_dispatch(
+    cx: &ElabCtx<'_>,
+    aspect: &str,
+    identity: Option<SymbolId>,
+) -> MethodDispatch {
+    if let Some(aspect_id) = identity {
+        return MethodDispatch::Aspect { aspect_id };
+    }
     cx.map
         .registry
         .aspect_declaring_module_in(cx.current_module, aspect)

@@ -1,0 +1,6 @@
+// RFC-0273 section 3: a capture item is `x`, `&x`, `&var x` or `x = expression`. `x.clone()` alone is not an item;
+// the call is written in an initializer, `[s = s.clone()]`.
+fun main() {
+    let s := "x".to_string();
+    let f := [s.clone()] || { s.len() }; // ERROR[P0001]
+}

@@ -1,0 +1,11 @@
+// A closure literal's type is the written function type its qualifiers name: no qualifier gives `fun`, `var` gives
+// `var fun`, `once` gives `once fun`.
+fun main() {
+    var n := 1;
+    let plain: fun(): i64 := || { 2 };
+    assert(plain() + plain() == 4);
+    var counter: var fun(): i64 := var || { n = n + 1; n };
+    assert(counter() + counter() == 5);
+    let one: once fun(): i64 := once || { 7 };
+    assert(one() == 7);
+}

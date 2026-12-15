@@ -1,0 +1,12 @@
+// metel-core#2430: a generic body that binds an array of closures and lets it flow to an array of a written function
+// type, by a binding or as an argument, is analysed. Closures that capture nothing are `Copy`, so the array may flow
+// twice.
+fun k(a: [fun(): (); 1]) { a[0](); }
+fun f<T>(x: T) {
+    let c := [|| {}];
+    let a: [fun(): (); 1] := c;
+    k(c);
+    k(c);
+    a[0]();
+}
+fun main() { f(1); }

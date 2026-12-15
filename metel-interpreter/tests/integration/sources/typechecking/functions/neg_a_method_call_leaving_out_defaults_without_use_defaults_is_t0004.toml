@@ -1,0 +1,8 @@
+[options]
+error = ["T0004"]
+spec = ["spec.functions.default-parameter-values.legality-3", "spec.functions.default-parameter-values.legality-5"]
+
+[expect]
+status = "typecheck_error"
+code = "T0004"
+contains = "end the call with `..`"

@@ -1,0 +1,73 @@
+// metel-core#2136: a super-aspect entry names the required aspect's arguments. An implementation needs them, and a
+// bound or an object of the declaring aspect proves them, through every entry of a chain.
+type Count := i64;
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect Sub<A> requires Op<A> {}
+aspect Fixed requires Op<Count> {}
+aspect Chain requires Sub<i64> {}
+aspect Plain requires Fixed {}
+aspect Nested<A> requires Op<[A]> {}
+aspect Own requires Op<Self> {}
+
+struct S {}
+extend S: Op<i64> { fun op(&self, a: i64) -> i64 { a + 100 } }
+extend S: Op<String> { fun op(&self, a: String) -> i64 { 200 } }
+extend S: Sub<String> {}
+extend S: Sub<i64> {}
+extend S: Fixed {}
+extend S: Chain {}
+extend S: Plain {}
+
+struct L {}
+extend L: Op<[i64]> { fun op(&self, a: [i64]) -> i64 { 7 } }
+extend L: Nested<i64> {}
+
+struct O {}
+extend O: Op<O> { fun op(&self, a: O) -> i64 { 9 } }
+extend O: Own {}
+
+aspect Run<..Args> { fun run(&self, args: .{ Args }) -> i64; }
+aspect RunMut<..Args> requires Run<Args> {}
+aspect Spread<..Args> requires Run<.{ Args }> {}
+struct Add {}
+extend Add: Run<(i64, i64)> { fun run(&self, args: (i64, i64)) -> i64 { args.0 + args.1 } }
+extend Add: RunMut<(i64, i64)> {}
+extend Add: Spread<(i64, i64)> {}
+
+fun text<T: Sub<String>>(t: &T) -> i64 { t.op("a") }
+fun any<A, T: Sub<A>>(t: &T, a: A) -> i64 { t.op(a) }
+fun fixed<T: Fixed>(t: &T) -> i64 { t.op(1) }
+fun chain<T: Chain>(t: &T) -> i64 { t.op(2) }
+fun plain<T: Plain>(t: &T) -> i64 { t.op(3) }
+fun twice<T: Sub<String> + Op<String>>(t: &T) -> i64 { t.op("b") }
+fun nested<T: Nested<i64>>(t: &T) -> i64 { let a: [i64] := [1]; t.op(a) }
+fun own<T: Own>(a: &T, b: T) -> i64 { a.op(b) }
+fun run_mut<..A, F: RunMut<A>>(f: &F, a: .{ A }) -> i64 { f.run(a) }
+fun spread<..A, F: Spread<A>>(f: &F, a: .{ A }) -> i64 { f.run(a) }
+fun onward<X: Op<String>>(x: &X) -> i64 { x.op("c") }
+fun pass<T: Sub<String>>(t: &T) -> i64 { onward(t) }
+
+struct H {}
+extend H { fun f<T: Fixed>(&self, t: &T) -> i64 { t.op(4) } }
+
+fun main() {
+    assert(text(&S()) == 200);
+    assert(any(&S(), 1) == 101);
+    assert(any(&S(), "z") == 200);
+    assert(fixed(&S()) == 101);
+    assert(chain(&S()) == 102);
+    assert(plain(&S()) == 103);
+    assert(twice(&S()) == 200);
+    assert(nested(&L()) == 7);
+    assert(own(&O(), O()) == 9);
+    assert(run_mut(&Add(), (2, 3)) == 5);
+    assert(spread(&Add(), (3, 4)) == 7);
+    assert(pass(&S()) == 200);
+    assert(H().f(&S()) == 104);
+    let s := S();
+    let text_object: &dyn Sub<String> := &s;
+    assert(text_object.op("d") == 200);
+    let fixed_object: &dyn Fixed := &s;
+    assert(fixed_object.op(5) == 105);
+    println("ok");
+}

@@ -1,0 +1,6 @@
+struct Token {}
+struct Tagged<..R: !{ .tag }> { pub data: .{ .tag: Token, R } }
+extend<..R: !{ .tag }> Tagged<R>: Clone where R: Clone {
+    fun clone(&self) -> Self { Tagged(data = self.data.clone()) } // ERROR[T0035]
+}
+fun main() {}

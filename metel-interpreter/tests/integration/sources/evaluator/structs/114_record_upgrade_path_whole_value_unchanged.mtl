@@ -1,16 +1,16 @@
-// RFC-0120 sec2/sec-declarations-records-legality-3: `struct` -> `record` changes
-// only row-visibility, nothing about whole-value use. Construction, field access,
-// and an ordinary (non-row-bounded) nominal-type parameter all typecheck and
-// evaluate identically regardless of which keyword declared the type.
+// RFC-0243 (metel-core#2138, records legality-4): writing `pub` on a struct's fields changes
+// only its row, nothing about whole-value use. Construction, field access, and an
+// ordinary (non-row-bounded) nominal-type parameter all typecheck and evaluate
+// identically whether the fields are private or public.
 
 copy struct StructPoint {
     x: f64,
     y: f64,
 }
 
-copy record RecordPoint {
-    x: f64,
-    y: f64,
+copy struct RecordPoint {
+    pub x: f64,
+    pub y: f64,
 }
 
 
@@ -26,8 +26,8 @@ fun whole_value_struct(p: StructPoint) -> f64 { p.magnitude() }
 fun whole_value_record(p: RecordPoint) -> f64 { p.magnitude() }
 
 fun main() {
-    let sp := StructPoint { x = 3.0, y = 4.0 };
-    let rp := RecordPoint { x = 3.0, y = 4.0 };
+    let sp := StructPoint(x = 3.0, y = 4.0);
+    let rp := RecordPoint(x = 3.0, y = 4.0);
     assert(whole_value_struct(sp) == 25.0);
     assert(whole_value_record(rp) == 25.0);
     assert(sp.magnitude() == rp.magnitude());

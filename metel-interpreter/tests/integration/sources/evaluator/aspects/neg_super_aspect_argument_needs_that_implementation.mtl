@@ -1,0 +1,7 @@
+// metel-core#2136: an implementation at another argument does not meet a super-aspect entry.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect B requires Op<i64> {}
+struct S {}
+extend S: Op<String> { fun op(&self, a: String) -> i64 { 1 } }
+extend S: B {}
+fun main() {}

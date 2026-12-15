@@ -1,0 +1,39 @@
+// metel-core#2303: in a generic body, a closure that takes `once` from where it is used may move its
+// captures, and a local that shadows a capture is the closure's own.
+struct Holder { pub go: once fun(): () }
+
+fun run(f: once fun(): ()) { f(); }
+fun take(s: String) {}
+fun see(s: &String) {}
+
+fun as_argument<T>(x: T) { run([x] || { let y := x; }); }
+
+fun as_annotated_binding<T>(x: T) {
+    let g: once fun(): () := [x] || { let y := x; };
+    g();
+}
+
+fun as_result<T>(x: T) -> once fun(): () { [x] || { let y := x; } }
+
+fun as_returned_value<T>(x: T) -> once fun(): () { return [x] || { let y := x; }; }
+
+fun as_field<T>(x: T) {
+    let h := Holder(go = [x] || { let y := x; });
+}
+
+fun main() {
+    as_argument("a".to_string());
+    as_annotated_binding("b".to_string());
+    as_result("c".to_string())();
+    as_returned_value("d".to_string())();
+    as_field("e".to_string());
+
+    let s := "f".to_string();
+    let shadows := [s] || {
+        see(&s);
+        let s := "g".to_string();
+        take(s);
+    };
+    shadows();
+    shadows();
+}

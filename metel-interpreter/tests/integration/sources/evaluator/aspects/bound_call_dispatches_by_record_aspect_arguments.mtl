@@ -1,0 +1,17 @@
+// metel-core#2308: implementations of one aspect at record arguments are separate implementations.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct S {}
+extend S: Op<.{ .x: String }> { fun op(&self, args: .{ .x: String }) -> i64 { if (args.x == "q") { 1 } else { 2 } } }
+extend S: Op<.{ .x: i64 }> { fun op(&self, args: .{ .x: i64 }) -> i64 { args.x + 1 } }
+extend S: Op<.{ .y: i64 }> { fun op(&self, args: .{ .y: i64 }) -> i64 { args.y + 100 } }
+fun text<F: Op<.{ .x: String }>>(f: &F) -> i64 { f.op(.{ .x = "q" }) }
+fun number<F: Op<.{ .x: i64 }>>(f: &F) -> i64 { f.op(.{ .x = 5 }) }
+fun other_label<F: Op<.{ .y: i64 }>>(f: &F) -> i64 { f.op(.{ .y = 5 }) }
+fun through_row<..R, F: Op<.{ R }>>(f: &F, args: .{ R }) -> i64 { f.op(args) }
+fun main() {
+    let s := S();
+    assert(text(&s) == 1);
+    assert(number(&s) == 6);
+    assert(other_label(&s) == 105);
+    assert(through_row(&s, .{ .y = 1 }) == 101);
+}

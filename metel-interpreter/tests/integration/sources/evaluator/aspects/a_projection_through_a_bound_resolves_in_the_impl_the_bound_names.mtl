@@ -1,0 +1,42 @@
+// RFC-0228 section 1.4 (metel-core#2063): an associated type belongs to the impl's identity. `L` implements
+// `Source<i64>` and `Source<String>` with different `Item`s; `X::Item` through `X: Source<i64>` is the
+// `Item` of that impl, in a result, in a parameter, and passed on by another generic function.
+aspect Source<T> {
+    type Item;
+    fun src(&self) -> Self::Item;
+    fun eat(&self, v: Self::Item) -> i64;
+}
+struct L { n: i64 }
+extend L: Source<i64> {
+    type Item := i64;
+    fun src(&self) -> i64 { self.n }
+    fun eat(&self, v: i64) -> i64 { v + 1 }
+}
+extend L: Source<String> {
+    type Item := String;
+    fun src(&self) -> String { "x" }
+    fun eat(&self, v: String) -> i64 { 0 }
+}
+
+fun first<X: Source<i64>>(x: &X) -> X::Item { x.src() }
+fun text<X: Source<String>>(x: &X) -> X::Item { x.src() }
+fun feed<X: Source<i64>>(x: &X, v: X::Item) -> i64 { x.eat(v) }
+fun pass<Y: Source<i64>>(y: &Y) -> Y::Item { first(y) }
+
+// `Self::Item` through a bound of an aspect without arguments.
+aspect Box1 { type Item; fun get(&self) -> Self::Item; }
+struct B { v: boolean }
+extend B: Box1 { type Item := boolean; fun get(&self) -> boolean { self.v } }
+fun open<X: Box1>(x: &X) -> X::Item { x.get() }
+
+fun main() {
+    let l := L(n = 4);
+    let v := first(&l);
+    assert(v + 1 == 5);
+    let s: String := text(&l);
+    assert(s == "x");
+    assert(feed(&l, 9) == 10);
+    let p: i64 := pass(&l);
+    assert(p == 4);
+    assert(open(&B(v = true)));
+}

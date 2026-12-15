@@ -1,0 +1,4 @@
+pub aspect Op<..Args> { fun op(&self, args: .{ Args }) -> i64; }
+pub struct Add {}
+extend Add: Op<(i64, i64)> { fun op(&self, args: (i64, i64)) -> i64 { args.0 + args.1 } }
+pub fun apply<..A, F: Op<A>>(f: &F, a: .{ A }) -> i64 { f.op(a) }

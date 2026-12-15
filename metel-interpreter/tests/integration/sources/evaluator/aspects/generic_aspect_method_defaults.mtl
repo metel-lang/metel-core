@@ -1,0 +1,47 @@
+// RFC-0248 (metel-core#2352): an aspect method with generic parameters of its own may declare defaults,
+// whether it has a default body or not; a default may read an earlier parameter of a generic type.
+aspect Store {
+    fun put<U: Display>(&self, item: U, times: i64 := 2) -> String {
+        let kept: U := item;
+        "default x${times}"
+    }
+
+    fun pair<V: Display + Copy>(&self, first: V, second: V := first) -> String;
+}
+
+struct Shelf {
+    name: String,
+}
+
+extend Shelf: Store {
+    fun pair<V: Display + Copy>(&self, first: V, second: V) -> String {
+        "${self.name}[${first}|${second}]"
+    }
+}
+
+struct Crate {}
+
+extend Crate: Store {
+    fun put<U: Display>(&self, item: U, times: i64) -> String {
+        "crate ${item}x${times}"
+    }
+
+    fun pair<V: Display + Copy>(&self, first: V, second: V) -> String {
+        "<${first}>"
+    }
+}
+
+fun stock<S: Store>(store: S) -> String {
+    store.put(true, ..)
+}
+
+fun main() {
+    let shelf := Shelf(name = "a");
+    assert(shelf.put(7, ..) == "default x2");
+    assert(shelf.put("x", 3) == "default x3");
+    assert(shelf.pair(1, ..) == "a[1|1]");
+    assert(shelf.pair(2, 3) == "a[2|3]");
+    assert(Crate().put(false, ..) == "crate falsex2");
+    assert(Crate().pair(9, ..) == "<9>");
+    assert(stock(Crate()) == "crate truex2");
+}

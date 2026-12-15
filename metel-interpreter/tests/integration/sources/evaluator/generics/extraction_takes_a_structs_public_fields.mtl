@@ -1,0 +1,13 @@
+// RFC-0254 (row-extraction legality-1): `..T` of a struct is its interface row, its public fields,
+// even in the struct's own module; a private field is never part of it. `Opaque` is not `Display`,
+// but only the private field has it.
+struct Opaque {}
+
+pub struct Account { pub id: i64, pub name: String, secret: Opaque }
+
+fun log_fields<T>(x: &T) -> i64 where ..T: Display { 1 }
+
+fun main() {
+    let a := Account(id = 1, name = "a".to_string(), secret = Opaque());
+    assert(log_fields(&a) == 1);
+}

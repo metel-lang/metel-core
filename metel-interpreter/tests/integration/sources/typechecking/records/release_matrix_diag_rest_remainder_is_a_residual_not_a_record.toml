@@ -1,0 +1,10 @@
+[options]
+move_check = true
+error = ["T0001"]
+spec = ["spec.expressions.record-rest-patterns.legality-1", "spec.expressions.record-rest-patterns.legality-4", "spec.ownership.narrowing.legality-4"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "`Token.{}` is not an anonymous record: a residual keeps its brand"
+line = 8

@@ -1,0 +1,8 @@
+runner = "full_pipeline"
+prelude = "default"
+
+[expect]
+status = "success"
+
+[options]
+spec = ["spec.declarations.aspects.super-aspects.legality-7"]

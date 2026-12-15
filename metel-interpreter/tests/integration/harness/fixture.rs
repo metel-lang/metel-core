@@ -173,7 +173,7 @@ fn suite_defaults(suite: &str) -> FixtureConfig {
         "parsing" => FixtureConfig {
             runner: RunnerKind::Parse,
             prelude: CorePreludeMode::Empty,
-            options: FixtureOptions::default(),
+            options: FixtureOptions::checked(),
             expect: Expectation::success(),
             program: ProgramChecks::default(),
             graph: GraphChecks::default(),
@@ -181,7 +181,7 @@ fn suite_defaults(suite: &str) -> FixtureConfig {
         "typechecking" => FixtureConfig {
             runner: RunnerKind::Typecheck,
             prelude: CorePreludeMode::Default,
-            options: FixtureOptions::default(),
+            options: FixtureOptions::checked(),
             expect: Expectation::success(),
             program: ProgramChecks::default(),
             graph: GraphChecks::default(),
@@ -189,7 +189,7 @@ fn suite_defaults(suite: &str) -> FixtureConfig {
         "evaluator" => FixtureConfig {
             runner: RunnerKind::Evaluate,
             prelude: CorePreludeMode::Default,
-            options: FixtureOptions::default(),
+            options: FixtureOptions::checked(),
             expect: Expectation::success(),
             program: ProgramChecks::default(),
             graph: GraphChecks::default(),
@@ -197,7 +197,7 @@ fn suite_defaults(suite: &str) -> FixtureConfig {
         "module_loading" => FixtureConfig {
             runner: RunnerKind::FullPipeline,
             prelude: CorePreludeMode::Empty,
-            options: FixtureOptions::default(),
+            options: FixtureOptions::checked(),
             expect: Expectation::success(),
             program: ProgramChecks::default(),
             graph: GraphChecks::default(),
@@ -205,7 +205,7 @@ fn suite_defaults(suite: &str) -> FixtureConfig {
         "module_semantics" => FixtureConfig {
             runner: RunnerKind::FullPipeline,
             prelude: CorePreludeMode::Empty,
-            options: FixtureOptions::default(),
+            options: FixtureOptions::checked(),
             expect: Expectation::success(),
             program: ProgramChecks::default(),
             graph: GraphChecks::default(),
@@ -223,6 +223,16 @@ impl Expectation {
             line: None,
             col: None,
             warnings: None,
+        }
+    }
+}
+
+impl FixtureOptions {
+    /// A suite's default options: move checking is on (metel-core#267), as it is for `metel`.
+    fn checked() -> Self {
+        Self {
+            move_check: true,
+            ..Self::default()
         }
     }
 }

@@ -9,12 +9,20 @@ script is the one place that reads it:
   * a stage that cannot finish before another says so on a `Needs: <stage name>; <stage name>` line after `Part of:`
     (names without the `[vX.Y.Z] ` tag), and the `Stages:` order must respect it: a stage comes after the stages it needs.
 
+A release says what kind it is on a `Kind: spec|implementation|mixed` line (ROADMAP.md, "Release kinds"). A spec
+release ends in accepted and integrated RFCs and builds nothing new; an implementation release ships behaviour; a mixed
+release has both. A milestone with no `Kind:` line is an implementation release, which is what every release before
+v0.17.0 was. A stage may carry its own `Kind:` (`spec` for a design stage); with none it takes the release's kind, and
+a stage of a spec release cannot be an implementation stage. The gates (AGENTS.md, Release Workflow) select their
+items by kind.
+
 A stage is gated when it completes (`/stage-gate`): its milestone is then closed, and its report in
 `docs/release-notes/integration/vX.Y.Z/stage-<slug>.md` reads `**Result:** PASS`.
 
     release_stages.py list  vX.Y.Z           the stages in order: open issues, state, gate report
     release_stages.py open  vX.Y.Z           the open issues of the release milestone and of each stage
     release_stages.py check vX.Y.Z [--gated] the two links agree; with --gated, every stage is closed and gated
+    release_stages.py kind  vX.Y.Z [STAGE]   the kind of the release, or of one of its stages
     release_stages.py scope vX.Y.Z STAGE     the stage names for `feature_matrix.py --stage`: STAGE and the stages
                                              already gated (a stage gate is cumulative)
 
@@ -36,6 +44,8 @@ DEFAULT_REPORTS = Path("docs/release-notes/integration")
 VERSION = r"v\d+\.\d+\.\d+"
 PART_OF_RE = re.compile(rf"^Part of: ({VERSION})$")
 TAG_RE = re.compile(rf"^\[({VERSION})\] (.+)$")
+KINDS = ("spec", "implementation", "mixed")
+KIND_RE = re.compile(r"^Kind: (\S+?)\.?(?:\s.*)?$")
 PASS_RE = re.compile(r"^\*\*Result:\*\*\s*PASS\b", re.MULTILINE)
 
 
@@ -59,6 +69,28 @@ def part_of(description: str) -> str | None:
         if match:
             return match.group(1)
     return None
+
+
+def declared_kind(description: str) -> str | None:
+    """The value of the `Kind:` line, as written (it may be invalid), or None when there is no such line."""
+    for line in description_lines(description):
+        match = KIND_RE.match(line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def kind(description: str, default: str = "implementation") -> str:
+    """The kind a milestone declares, or `default` when it declares none or an invalid one (`check` reports that)."""
+    declared = declared_kind(description)
+    return declared if declared in KINDS else default
+
+
+def stage_kind(release_description: str, stage_description: str) -> str:
+    """A stage's kind: its own `Kind:` line, else the release's kind (`mixed` gives no default to a stage, so a
+    stage of a mixed release without its own line is an implementation stage)."""
+    release_kind = kind(release_description)
+    return kind(stage_description, "implementation" if release_kind == "mixed" else release_kind)
 
 
 def listed_stages(description: str) -> list[str]:
@@ -119,6 +151,9 @@ def problems(version: str, milestones: list[Milestone], gated: bool = False, rep
     if release is None:
         return [f"no milestone named {version}"]
     found: list[str] = []
+    release_kind = declared_kind(release.description)
+    if release_kind is not None and release_kind not in KINDS:
+        found.append(f"{version} says `Kind: {release_kind}`; the kinds are {', '.join(KINDS)}")
     listed = listed_stages(release.description)
     declaring = [m for m in milestones if part_of(m.description) == version]
     for title in sorted({t for t in listed if listed.count(t) > 1}):
@@ -135,6 +170,18 @@ def problems(version: str, milestones: list[Milestone], gated: bool = False, rep
         if not tag or tag.group(1) != version:
             found.append(f"{stage.title!r} is part of {version} but its title does not start with `[{version}] `")
     stages = declared_stages(version, milestones)
+    for stage in stages:
+        own = declared_kind(stage.description)
+        if own is not None and own not in KINDS:
+            found.append(f"{stage.title!r} says `Kind: {own}`; the kinds are {', '.join(KINDS)}")
+        elif own == "mixed":
+            found.append(f"{stage.title!r} says `Kind: mixed`; a stage is spec or implementation (split it)")
+        elif kind(release.description) == "spec" and own == "implementation":
+            found.append(f"{stage.title!r} is an implementation stage of the spec release {version}: "
+                         "declare the release `Kind: mixed`, or move the stage")
+        elif kind(release.description) == "implementation" and own == "spec":
+            found.append(f"{stage.title!r} is a spec stage of the implementation release {version}: "
+                         "declare the release `Kind: mixed`")
     dated = [(m.title, m.due_on) for m in [release, *stages] if m.due_on]
     if [d for _, d in dated] != sorted(d for _, d in dated):
         found.append("milestone due dates do not follow the release-then-stages order: "
@@ -201,7 +248,7 @@ def open_issues(repo: str, title: str) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["list", "open", "check", "scope"])
+    parser.add_argument("command", choices=["list", "open", "check", "kind", "scope"])
     parser.add_argument("version", help="the release, e.g. v0.17.0")
     parser.add_argument("stage", nargs="?", help="scope: the stage being gated (its title or its name)")
     parser.add_argument("--gated", action="store_true", help="check: every stage is closed and has a passing report")
@@ -224,6 +271,16 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"release-stages: {args.version} and its {len(stages)} stage(s) agree"
                       + (" and are all gated" if args.gated else ""))
             return 1 if found else 0
+        if args.command == "kind":
+            if args.stage:
+                wanted = stage_name(args.stage)
+                match = next((m for m in stages if stage_name(m.title) == wanted), None)
+                if match is None:
+                    raise ValueError(f"{args.stage!r} is not a stage of {args.version}")
+                print(stage_kind(release.description, match.description))
+            else:
+                print(kind(release.description))
+            return 0
         if args.command == "scope":
             if not args.stage:
                 parser.error("scope needs the stage")
@@ -234,10 +291,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"== {milestone.title}")
                 print("\n".join(open_issues(args.repo, milestone.title)) or "(none)")
             return 0
-        print(f"{release.title}  release milestone: {release.open_issues} open")
+        print(f"{release.title}  {kind(release.description)} release: {release.open_issues} open")
         for number, stage in enumerate(stages, 1):
             gate = "PASS" if report_passes(args.reports, args.version, stage_name(stage.title)) else "-"
-            print(f"  {number}. {stage_name(stage.title):<36} {stage.state:<6} {stage.open_issues:>3} open   gate: {gate}")
+            print(f"  {number}. {stage_name(stage.title):<36} {stage_kind(release.description, stage.description):<14} "
+                  f"{stage.state:<6} {stage.open_issues:>3} open   gate: {gate}")
             if needs(stage.description):
                 print(f"       needs: {'; '.join(needs(stage.description))}")
         return 0

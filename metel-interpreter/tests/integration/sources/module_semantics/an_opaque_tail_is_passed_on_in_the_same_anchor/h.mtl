@@ -1,0 +1,6 @@
+pub struct Handle { pub name: String, fd: i64 }
+
+pub fun open(name: String) -> Handle { Handle(name = name, fd = 3) }
+
+// Inside `Handle`'s module the tail is not opaque: a private function may form `.{ R }`.
+fun pair_with<..R>(h: Handle.{ .name, R }, other: .{ R }) -> i64 { 1 }

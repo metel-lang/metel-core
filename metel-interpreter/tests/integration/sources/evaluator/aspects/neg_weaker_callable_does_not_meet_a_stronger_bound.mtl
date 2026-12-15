@@ -1,0 +1,7 @@
+// metel-core#2136: a type that is only `CallOnce` is not `Call`.
+struct M {}
+extend M: CallOnce<.{ .0: i64 }, i64> { fun call_once(self, args: .{ .0: i64 }) -> i64 { 1 } }
+fun consume<..A, R, F: CallOnce<A, R>>(f: F, a: .{ A }) -> R { f.call_once(a) }
+fun mutate<..A, R, F: CallMut<A, R>>(f: &var F, a: .{ A }) -> R { f.call_mut(a) }
+fun shared<..A, R, F: Call<A, R>>(f: &F, a: .{ A }) -> R { f.call(a) }
+fun main() { let r: i64 := shared(&M(), .{ .0 = 2 }); }

@@ -1,11 +1,11 @@
 // metel-core#1425: row tails are alias parameters, not free names after expansion.
-record Packet<record R> { data: .{ ..R } }
-type Row<record R> := .{ ..R };
-type Tagged<T, record R> := .{ .tag: T, ..R };
-type PacketAlias<record R> := Packet<..R>;
-type Nested<record R> := (Row<..R>, PacketAlias<..R>);
-fun identity<record R>(value: Row<..R>) -> Row<..R> { value }
-fun tagged<T, record R>(tag: T, value: Row<..R>) -> Tagged<T, ..R>
+struct Packet<R> { pub data: .{ ..R } }
+type Row<R> := .{ ..R };
+type Tagged<T, R> := .{ .tag: T, ..R };
+type PacketAlias<R> := Packet<..R>;
+type Nested<R> := (Row<..R>, PacketAlias<..R>);
+fun identity<..R>(value: Row<R>) -> Row<R> { value }
+fun tagged<T, ..R>(tag: T, value: Row<R>) -> Tagged<T, R>
 where R: !{.tag} { .{ .tag = tag, ..value } }
 fun main() {
     let empty: Row<.{}> := identity(.{});
@@ -15,7 +15,7 @@ fun main() {
     let tagged_value := tagged(9, .{ .text = "tail" });
     assert(tagged_value.tag == 9);
     assert(tagged_value.text == "tail");
-    let packet: PacketAlias<.{}> := Packet { data = .{} };
-    let pair: Nested<.{ .count: i64 }> := (.{ .count = 3 }, Packet { data = .{ .count = 5 } });
+    let packet: PacketAlias<.{}> := Packet(data = .{});
+    let pair: Nested<.{ .count: i64 }> := (.{ .count = 3 }, Packet(data = .{ .count = 5 }));
     assert(pair.0.count + pair.1.data.count == 8);
 }

@@ -1,0 +1,16 @@
+// metel-core#2495: a struct imported from another module is still row-kinded where its row parameter takes
+// a literal row or the extracted row of a type; every parameter used to read as an ordinary type.
+import lib::Packet;
+import lib::Point;
+
+fun total(p: &Packet<..Point>) -> i64 { p.data.x + p.data.y }
+fun spread<..R>(p: Packet<R>) -> Packet<R> { p }
+
+fun main() {
+    let a: Packet<..{ .x: i64, .y: i64 }> := Packet(data = .{ .x = 1, .y = 2 });
+    assert(a.data.y == 2);
+    let b: Packet<..Point> := Packet(data = .{ .x = 3, .y = 4 });
+    assert(total(&b) == 7);
+    let c := spread(Packet(data = .{ .x = 5, .y = 6 }));
+    assert(c.data.x == 5);
+}

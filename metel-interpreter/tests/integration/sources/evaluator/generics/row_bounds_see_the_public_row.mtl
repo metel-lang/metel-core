@@ -1,0 +1,33 @@
+// RFC-0243 (metel-core#2138): a row bound sees a type's interface row, its public fields, in
+// every module. A struct meets it through its public fields and a private field never counts; a
+// residual's row is its present public fields; any other type's row is empty, so it meets `.{}`.
+// An anonymous-row parameter takes a struct only after an owned spread converts it.
+
+struct Point { pub x: f64, pub y: f64 }
+struct Session { pub token: String, user: String }
+enum Color { Red, Green }
+
+fun squared_magnitude<T: .{ .x: f64, .y: f64, .. }>(p: &T) -> f64 {
+    p.x * p.x + p.y * p.y
+}
+fun token_of<T: .{ .token: String }>(v: &T) -> String { v.token.clone() }
+fun no_user<T: !{ .user }>(v: &T) -> i64 { 2 }
+fun empty<T: .{}>(v: &T) -> i64 { 7 }
+fun inner<U: .{ .x: f64, .. }>(v: &U) -> f64 { v.x }
+fun outer<T: .{ .x: f64, .. }>(v: &T) -> f64 { inner(v) }
+fun get_x<..R>(p: .{ .x: f64, R }) -> f64 { p.x }
+
+fun main() {
+    let p := Point(x = 3.0, y = 4.0);
+    assert(squared_magnitude(&p) == 25.0);
+    assert(squared_magnitude(&.{ .x = 3.0, .y = 4.0 }) == 25.0);
+    let s := Session(token = "t".to_string(), user = "u".to_string());
+    assert(token_of(&s) == "t");               // an exact bound sees only the public row
+    assert(no_user(&s) == 2);                  // the private `user` is not in the row
+    assert(empty(&5) == 7);
+    assert(empty(&Color::Red) == 7);
+    assert(outer(&p) == 3.0);
+    let r := p.{ .x };
+    assert(inner(&r) == 3.0);
+    assert(get_x(.{ ..p }) == 3.0);
+}

@@ -139,6 +139,9 @@ pub enum Type {
     /// declared row.
     Residual {
         brand: String,
+        /// RFC-0253: the instantiation's type arguments (`Box<String>.{ .value }`), compared
+        /// positionally and invariantly; empty for a non-generic brand.
+        args: Vec<Type>,
         fields: Vec<(String, Type)>,
     },
     /// `dyn Aspect` (RFC-0008, metel-core#865) -- an unsized existential type: the
@@ -150,6 +153,7 @@ pub enum Type {
     /// concrete implementor (that asymmetry is what makes it existential).
     Dyn {
         aspect: String,
+        aspect_id: Option<crate::identity::symbols::SymbolId>,
         type_args: Vec<Type>,
     },
 }
@@ -295,7 +299,7 @@ impl std::fmt::Display for Type {
             Type::Reference(t) => write!(f, "&{t}"),
             Type::MutReference(t) => write!(f, "&var {t}"),
             Type::Fun(params, ret, call_mult, use_mult, call_mutation) => {
-                // RFC-0219: a copyable function type is written `copy |T| -> U`.
+                // RFC-0219: a copyable function type is written `copy fun(T): U`.
                 if *use_mult == UseMultiplicity::Copy {
                     write!(f, "copy ")?;
                 }
@@ -305,14 +309,14 @@ impl std::fmt::Display for Type {
                 if *call_mutation == CallMutation::Mutating {
                     write!(f, "var ")?;
                 }
-                write!(f, "|")?;
+                write!(f, "fun(")?;
                 for (i, t) in params.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
                     }
                     write!(f, "{t}")?;
                 }
-                write!(f, "| -> {ret}")
+                write!(f, "): {ret}")
             }
             Type::Named(name, args, ..) => {
                 write!(f, "{name}")?;
@@ -328,8 +332,14 @@ impl std::fmt::Display for Type {
                 }
                 Ok(())
             }
-            Type::Residual { brand, fields } => {
-                write!(f, "{brand}.{{ ")?;
+            Type::Residual {
+                brand,
+                args,
+                fields,
+            } => {
+                write!(f, "{brand}")?;
+                write_type_args(f, args)?;
+                write!(f, ".{{ ")?;
                 for (i, (name, ty)) in fields.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -338,7 +348,9 @@ impl std::fmt::Display for Type {
                 }
                 write!(f, " }}")
             }
-            Type::Dyn { aspect, type_args } => {
+            Type::Dyn {
+                aspect, type_args, ..
+            } => {
                 write!(f, "dyn {aspect}")?;
                 if !type_args.is_empty() {
                     write!(f, "<")?;
@@ -442,4 +454,22 @@ pub fn write_tuple_row<T: std::fmt::Display>(
         write!(f, ",")?;
     }
     write!(f, ")")
+}
+
+/// `<A, B>` after a residual's brand (RFC-0253); nothing for a non-generic brand.
+fn write_type_args<T: std::fmt::Display>(
+    f: &mut std::fmt::Formatter<'_>,
+    args: &[T],
+) -> std::fmt::Result {
+    if args.is_empty() {
+        return Ok(());
+    }
+    write!(f, "<")?;
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        write!(f, "{arg}")?;
+    }
+    write!(f, ">")
 }

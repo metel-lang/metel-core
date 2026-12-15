@@ -1,0 +1,8 @@
+[options]
+error = ["P0001"]
+spec = ["spec.functions.closures.legality-33"]
+
+[expect]
+status = "parse_error"
+code = "P0001"
+contains = "expected primary_expr"

@@ -2,7 +2,7 @@
 // writes to its by-value captures persist across calls -- private mutable
 // state, with no per-call re-clone (RFC 0157 D5 is the base this relies on).
 //
-fun make_counter() -> var || -> i64 {
+fun make_counter() -> var fun(): i64 {
     let n := 0;
     [n] var || { n = n + 1; n }
 }

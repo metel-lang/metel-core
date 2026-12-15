@@ -1,0 +1,8 @@
+// metel-core#2429: a scrutinee whose type mentions the parameter is decided by its enum's variants.
+fun f<T>(o: Option<T>) -> i64 {
+    match (o) {
+        Some { value } => 1,
+    }
+}
+
+fun main() { }

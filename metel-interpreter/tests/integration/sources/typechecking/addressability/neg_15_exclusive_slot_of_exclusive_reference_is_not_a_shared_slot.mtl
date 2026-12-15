@@ -1,0 +1,12 @@
+// Through `slot` a shared reference could be stored where `r` promises an exclusive one.
+fun store(slot: &var (&i64), v: &i64) {
+    *slot = v;
+}
+
+fun main() {
+    var a := 0;
+    let b := 0;
+    var r := &var a;
+    store(&var r, &b); // ERROR[T0001]
+    *r = 9;
+}

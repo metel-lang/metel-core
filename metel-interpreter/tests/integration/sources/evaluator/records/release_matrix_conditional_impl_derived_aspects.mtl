@@ -1,10 +1,17 @@
-record Session<record R> { id: i64, data: .{ ..R } }
-extend<record R: .{ .token: String, .. }> Session<..R> { fun kind(&self) -> i64 { 1 } }
-extend<record R: !{ .token }> Session<..R> { fun kind(&self) -> i64 { 2 } }
+// Row-argument-conditional inherent methods select the same impl on a cloned nominal value.
+// A handwritten nominal Clone impl forwards its row bound to the anonymous data field.
+struct Session<R> { pub id: i64, pub data: .{ ..R } }
+extend<..R: .{ .token: String, .. }> Session<R> { fun kind(&self) -> i64 { 1 } }
+extend<..R: !{ .token }> Session<R> { fun kind(&self) -> i64 { 2 } }
+extend<..R> Session<R>: Clone where R: Clone {
+    fun clone(&self) -> Self { Session(id = self.id, data = self.data.clone()) }
+}
+
 fun main() {
-    let s := Session { id = 1, data = .{ .count = 3 } };
+    let s := Session(id = 1, data = .{ .count = 3 });
     let t := s.clone();
     assert(t.kind() == 2);
     assert(s.kind() == 2);
-    assert("${s}" == "Session { data: .{ .count: 3 }, id: 1 }");
+    assert("${s.data}" == ".{ .count: 3 }");
+    assert(t.id == 1);
 }

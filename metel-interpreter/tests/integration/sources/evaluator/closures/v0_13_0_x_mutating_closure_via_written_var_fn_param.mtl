@@ -4,7 +4,7 @@
 // is moved -- once, move-only -- into a `var |i64| -> i64` parameter and called
 // twice inside the callee; call lowering dispatches on the value's own mutation
 // axis, and the `&var` capture writes through to the caller's `acc`.
-fun run_twice(f: var |i64| -> i64, x: i64) -> i64 {
+fun run_twice(f: var fun(i64): i64, x: i64) -> i64 {
     let a := f(x);
     f(a)
 }

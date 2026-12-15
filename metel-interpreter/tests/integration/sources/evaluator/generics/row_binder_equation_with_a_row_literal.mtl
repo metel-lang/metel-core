@@ -1,0 +1,9 @@
+// RFC-0208: a row equation over row binders, `where R = ..{ .extra: i64, Rest }`.
+fun split<..R, ..Rest>(p: .{ .token: i64, R }) -> i64
+where R = ..{ .extra: i64, Rest }
+{
+    p.token + p.extra
+}
+fun main() {
+    assert(split(.{ .token = 1, .extra = 2, .other = 3 }) == 3);
+}

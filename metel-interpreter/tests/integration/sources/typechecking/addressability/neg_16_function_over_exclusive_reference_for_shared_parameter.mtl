@@ -1,0 +1,10 @@
+fun write(x: &var i64) { *x = 5; }
+
+fun apply(f: fun(&i64): (), x: &i64) {
+    f(x);
+}
+
+fun main() {
+    let n := 0;
+    apply(write, &n); // ERROR[T0001]
+}

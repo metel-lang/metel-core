@@ -1,0 +1,5 @@
+[options]
+spec = ["spec.functions.associated-functions.legality-1"]
+
+[expect]
+status = "success"

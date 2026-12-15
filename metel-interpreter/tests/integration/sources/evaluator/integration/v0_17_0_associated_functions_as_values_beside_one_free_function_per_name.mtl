@@ -1,0 +1,39 @@
+// v0.17.0 integration: a type path names only an associated function (metel-core#2356) and free functions
+// are not overloaded (metel-core#2344) x written function types and copy slots, default and keyword
+// arguments, Self:: and T:: calls, pipelines, composition and a derived Copy. `Square::grown` is a function
+// value; the one free `area` serves every Shape through a bound, beside the method of the same name, and the
+// one `scale` gives both arities through a default instead of an overload.
+
+aspect Shape { fun area(&self) -> i64; fun unit() -> Self; }
+
+struct Square derives Clone, Copy { pub side: i64 }
+extend Square {
+    fun new(side: i64 := 1) -> Square { Square(side = side) }
+    fun grown(by: i64) -> Square { Self::new(by + 1) }
+}
+extend Square: Shape {
+    fun area(&self) -> i64 { self.side * self.side }
+    fun unit() -> Square { Self::new(..) }
+}
+
+fun area<T: Shape>(s: T) -> i64 { s.area() }
+fun unit_area<T: Shape>() -> i64 { T::unit().area() }
+fun scale(n: i64, by: i64 := 2) -> i64 { n * by }
+fun twice(f: copy fun(i64): Square, n: i64) -> i64 { area(f(n)) + area(f(n)) }
+
+fun main() {
+    let grow: fun(i64): Square := Square::grown;
+    assert(area(grow(2)) == 9);
+    assert(twice(Square::grown, 1) == 8);
+    assert((3 |> scale(..)) == 6);
+    assert((3 |> scale(3)) == 9);
+    assert((2 |> Square::new() |> area()) == 4);
+    let chain := Square::grown >-> area;
+    assert(chain(1) == 4);
+    assert(unit_area::<Square>() == 1);
+    assert(Square::new(side = 4, ..).side == 4);
+    let s := Square::new(..);
+    let copied := s;
+    assert(area(s) + area(copied) == 2);
+    println("ok");
+}

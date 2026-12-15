@@ -1,0 +1,11 @@
+struct Token { label: String }
+
+extend Token: CallOnce<.{}, String> {
+    fun call_once(self, args: .{}) -> String { self.label }
+}
+
+fun main() {
+    let f: once fun(): String := Token(label = "hi");
+    let first := f();
+    let second := f();
+}

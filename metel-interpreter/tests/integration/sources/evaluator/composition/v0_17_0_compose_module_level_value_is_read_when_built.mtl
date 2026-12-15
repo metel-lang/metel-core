@@ -1,0 +1,10 @@
+// RFC-0273 section 4: a module-level `let` or `var` is a value, so it is read when the chain is built, not by name each
+// time the chain is applied.
+fun double(x: i64) -> i64 { x * 2 }
+
+let inc := |y: i64| -> i64 { y + 1 };
+
+fun main() {
+    let f := double >-> inc;
+    assert(f(5) == 11);
+}

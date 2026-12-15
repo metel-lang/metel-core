@@ -1,7 +1,7 @@
-fun make_adder(x: i64) -> |i64| -> i64 {
+fun make_adder(x: i64) -> fun(i64): i64 {
     |y: i64| -> i64 { x + y }
 }
-fun apply(f: |i64| -> i64, v: i64) -> i64 {
+fun apply(f: fun(i64): i64, v: i64) -> i64 {
     f(v)
 }
 fun main() {

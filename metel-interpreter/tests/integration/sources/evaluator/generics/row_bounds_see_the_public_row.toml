@@ -1,0 +1,7 @@
+[options]
+spec = [
+    "spec.types.generics.row-bounds.legality-4",
+    "spec.types.generics.row-extraction.legality-2",
+    "spec.declarations.records.legality-2",
+    "spec.declarations.records.legality-3",
+]

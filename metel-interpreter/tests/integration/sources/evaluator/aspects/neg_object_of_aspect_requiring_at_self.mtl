@@ -1,0 +1,7 @@
+// metel-core#2136: an entry that mentions Self leaves no object to name its argument.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect B requires Op<Self> {}
+struct S {}
+extend S: Op<S> { fun op(&self, a: S) -> i64 { 9 } }
+extend S: B {}
+fun main() { let s := S(); let object: &dyn B := &s; }

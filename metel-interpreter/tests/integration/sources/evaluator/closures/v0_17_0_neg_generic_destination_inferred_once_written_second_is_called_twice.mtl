@@ -1,0 +1,11 @@
+// RFC-0262 legality-18: the join through `F` is `once` whichever argument is written first, so the result is
+// called once (metel-core#2508).
+fun consume(s: String) -> i64 { s.len() }
+fun first<F>(a: F, b: F) -> F { a }
+
+fun main() {
+    let s := "a".to_string();
+    let g := first(|| -> i64 { 2 }, [s] || { consume(s) });
+    g();
+    g(); // ERROR[T0019]
+}

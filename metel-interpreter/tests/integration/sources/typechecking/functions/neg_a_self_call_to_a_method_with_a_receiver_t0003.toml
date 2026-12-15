@@ -1,0 +1,10 @@
+[options]
+error = ["T0003"]
+spec = ["spec.functions.self-and-type-parameter-calls.legality-5"]
+
+[expect]
+status = "typecheck_error"
+code = "T0003"
+contains = "is a method: it takes `&self`"
+line = 5
+col = 26

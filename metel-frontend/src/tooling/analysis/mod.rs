@@ -19,10 +19,16 @@ use crate::pipeline::path_normalization;
 use crate::pipeline::type_checking::{self, CorePrelude};
 
 /// Configuration for a frontend-only analysis run.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct AnalysisOptions {
-    /// Include warnings from the opt-in move checker.
+    /// Run the move checker (RFC-0071). On by default (metel-core#267).
     pub move_check: bool,
+}
+
+impl Default for AnalysisOptions {
+    fn default() -> Self {
+        Self { move_check: true }
+    }
 }
 
 /// Compiler facts made available to tooling after successful analysis.
@@ -355,6 +361,8 @@ pub(crate) fn analyze_graph(
     let warnings = report.warnings;
     if options.move_check {
         move_check::check_graph(&report.graph)?;
+    } else if let Some(error) = report.capability_diagnostics.into_iter().next() {
+        return Err(error);
     }
 
     Ok(Analysis {
@@ -414,6 +422,8 @@ pub(crate) fn analyze_graph_with_diagnostics(
         if let Err(e) = move_check::check_graph(&report.graph) {
             diagnostics.push(e);
         }
+    } else {
+        diagnostics.extend(report.capability_diagnostics);
     }
 
     AnalysisReport {

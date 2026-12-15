@@ -1,0 +1,9 @@
+// v0.17.0 integration: `|>` (RFC-0204) x default parameter values (RFC-0248). The input fills the first
+// parameter; a stage that leaves a defaulted one unbound still needs `..`, as any direct call does.
+
+fun scale(n: i64, by: i64 := 2) -> i64 { n * by }
+
+fun main() {
+    let x := 4 |> scale(); // ERROR[T0004]
+    assert(x == 8);
+}

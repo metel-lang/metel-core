@@ -1,7 +1,7 @@
 // Negative (RFC-0173 D3): a bare type parameter is not callable. The rank-2 shape
 // this fixture used to probe (a generic function passed to a parameter that is itself
 // still generic in the callee, RFC-0138 §5) can no longer be written, because
-// `apply_twice`'s own `f: F` cannot be called: the spelling is `f: |T| -> T`.
+// `apply_twice`'s own `f: F` cannot be called: the spelling is `f: fun(T): T`.
 
 fun identity<T>(x: T) -> T { return x; }
 fun apply_twice<F, T>(f: F, x: T) -> T { return f(x); } // ERROR[T0001]

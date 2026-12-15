@@ -1,0 +1,5 @@
+struct Tagged<..R> derives Clone { pub id: String }
+fun main() {
+    let v: Tagged<..{ .field: String }> := Tagged(id = "ok".to_string());
+    assert(v.clone().id == "ok");
+}

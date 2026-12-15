@@ -1,0 +1,5 @@
+// metel-core#2136: a row parameter of an aspect takes a record.
+aspect Op<..Args> { fun op(&self, args: .{ Args }); }
+struct S {}
+extend S: Op<i64> { fun op(&self, args: i64) {} }
+fun main() {}

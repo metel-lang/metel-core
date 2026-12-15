@@ -1,6 +1,7 @@
-// #1350: records receive field-wise Clone when every field is Clone.
-record Inner { value: i64 }
-record Outer { name: String, inner: Inner, values: [i64] }
+// #1350: a struct derives field-wise Clone when every field is Clone (`derives Clone`, which
+// replaces the row impl a `record` matched, RFC-0243); an anonymous record still gets it.
+struct Inner derives Clone { pub value: i64 }
+struct Outer derives Clone { pub name: String, pub inner: Inner, pub values: [i64] }
 struct Custom { value: i64 }
 
 extend Custom: Clone {
@@ -10,17 +11,17 @@ extend Custom: Clone {
 }
 
 fun main() {
-    let original := Outer {
+    let original := Outer(
         name = "copy",
-        inner = Inner { value = 7 },
+        inner = Inner(value = 7),
         values = [1, 2, 3],
-    };
+    );
     let copied := original.clone();
     assert(copied.name == "copy");
     assert(copied.inner.value == 7);
     assert(copied.values.to_string() == "[1, 2, 3]");
 
-    let custom_record := .{ .item = Custom { value = 4 } };
+    let custom_record := .{ .item = Custom(value = 4) };
     let custom_copy := custom_record.clone();
     assert(custom_copy.item.value == 5);
     println("ok");

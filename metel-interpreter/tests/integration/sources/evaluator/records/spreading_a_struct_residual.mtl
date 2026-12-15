@@ -1,0 +1,10 @@
+// RFC-0254 (open-rows legality-6): a residual spreads its present fields; owned, it is consumed.
+struct Handle { fd: i64, name: String, tag: String }
+fun main() {
+    let h := Handle(fd = 1, name = "n".to_string(), tag = "t".to_string());
+    let n := h.name;
+    let rest := .{ ..h };
+    assert(rest.fd == 1);
+    assert(rest.tag == "t");
+    assert(n == "n");
+}

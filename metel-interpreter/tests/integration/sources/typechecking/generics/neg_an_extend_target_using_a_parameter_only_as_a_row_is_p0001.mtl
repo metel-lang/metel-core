@@ -1,0 +1,9 @@
+// RFC-0254 (row-extraction legality-3): in an `extend` block the target decides; `R` appears in it
+// only under `..`.
+aspect Named { fun name(&self) -> String; }
+
+extend<R: .{ .name: String, .. }> .{ ..R }: Named {
+    fun name(&self) -> String { self.name.clone() }
+}
+
+fun main() {}

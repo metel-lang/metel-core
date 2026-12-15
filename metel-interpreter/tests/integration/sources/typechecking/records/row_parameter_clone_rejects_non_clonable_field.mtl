@@ -1,0 +1,9 @@
+struct Token {}
+struct Session<R> { pub data: .{ ..R } }
+extend<..R> Session<R>: Clone where R: Clone {
+    fun clone(&self) -> Self { Session(data = self.data.clone()) }
+}
+fun main() {
+    let input := Session(data = .{ .token = Token() });
+    let _ := input.clone();
+}

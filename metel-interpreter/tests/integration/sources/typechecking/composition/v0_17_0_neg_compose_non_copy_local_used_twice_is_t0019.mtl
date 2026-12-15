@@ -1,0 +1,9 @@
+// RFC-0258 section 1 / RFC-0273 section 4: a local operand moves into the chain, so the same non-`Copy` local used as two
+// operands is a use after move.
+fun id(x: i64) -> i64 { x }
+
+fun main() {
+    let n := "x".to_string();
+    let step := [n] |y: i64| -> i64 { y + n.len() };
+    let f := id >-> step >-> step; // ERROR[T0019]
+}

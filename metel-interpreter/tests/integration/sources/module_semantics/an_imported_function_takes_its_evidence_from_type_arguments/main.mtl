@@ -1,0 +1,11 @@
+// metel-core#2482: a call to an imported function passes the type of its evidence parameter, for a type of
+// either module.
+import lib::count;
+import lib::X;
+import lib::Build;
+struct Y { s: String }
+extend Y: Build { fun size() -> i64 { 9 } }
+fun main() {
+    assert(count::<X>() == 7);
+    assert(count::<Y>() == 9);
+}

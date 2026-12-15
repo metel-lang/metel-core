@@ -1,0 +1,2 @@
+pub struct Token { pub kind: i64, offset: i64 }
+pub fun token() -> Token { Token(kind = 1, offset = 2) }

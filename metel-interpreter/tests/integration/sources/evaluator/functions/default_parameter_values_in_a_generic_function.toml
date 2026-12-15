@@ -1,0 +1,3 @@
+[options]
+spec = ["spec.functions.default-parameter-values.legality-1"]
+move_check = true

@@ -1,0 +1,14 @@
+// metel-core#2090: arms whose tuple patterns nest variant patterns cover the tuple together, so move checking
+// analyses the generic body instead of reporting that it cannot. The tuple is built in the scrutinee: the arms
+// bind from that one value and do not consume `m` again.
+enum Mode { On, Off }
+fun pick<T>(m: Mode, p: (i64, i64), unused: T) -> i64 {
+    match ((m, p)) {
+        (Mode::On, (a, _)) => a,
+        (Mode::Off, (_, b)) => b,
+    }
+}
+fun main() {
+    assert(pick(Mode::On, (1, 2), 0) == 1);
+    assert(pick(Mode::Off, (1, 2), 0) == 2);
+}

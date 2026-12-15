@@ -1,0 +1,10 @@
+// RFC-0082 section 3 (metel-core#2063): `X::Item` is `L`'s `Item`, `i64`, at this call; the result was
+// accepted as any type the call site asked for.
+aspect Source { type Item; fun src(&self) -> Item; }
+struct L { n: i64 }
+extend L: Source { type Item := i64; fun src(&self) -> i64 { self.n } }
+fun first<X: Source>(x: &X) -> X::Item { x.src() }
+
+fun main() {
+    let v: String := first(&L(n = 4));
+}

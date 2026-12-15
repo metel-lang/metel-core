@@ -1,0 +1,5 @@
+// RFC-0282: `T::f` names only a function without a receiver; `get` takes `&self`.
+aspect A { fun get(&self) -> i64; }
+fun g<T: A>(t: T) -> i64 { T::get() }
+
+fun main() {}

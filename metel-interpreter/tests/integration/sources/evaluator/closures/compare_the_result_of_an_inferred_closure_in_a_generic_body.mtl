@@ -1,0 +1,15 @@
+// metel-core#1751: the result of an inferred closure is compared directly, inside a generic function.
+fun compared<T>(x: T) -> T {
+    let c := |n: i64| { n };
+    assert(c(3) == 3);
+    x
+}
+fun with_local_type<T>(x: T) -> T {
+    let c := || { struct P { a: i64 } let p := P(a = 3); p.a };
+    assert(c() == 3);
+    x
+}
+fun main() {
+    assert(compared(2) == 2);
+    assert(with_local_type("a") == "a");
+}

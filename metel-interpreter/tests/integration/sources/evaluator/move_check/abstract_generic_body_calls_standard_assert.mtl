@@ -1,0 +1,11 @@
+// A standard callee (`assert`, `assert_msg`) inside a generic body keeps a retained call contract,
+// so the body is analysed and the run executes under `--move-check` (#1433).
+fun check_flag<T>(value: T) {
+    assert(true);
+    assert_msg(true, "holds");
+}
+
+fun main() {
+    check_flag(1);
+    check_flag("two");
+}

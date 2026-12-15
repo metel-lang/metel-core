@@ -1,0 +1,8 @@
+[options]
+error = ["T0009"]
+spec = ["spec.expressions.record-rest-patterns.legality-4"]
+
+[expect]
+status = "typecheck_error"
+code = "T0009"
+contains = "cannot decompose `Token` outside its module: its field `offset` is private"

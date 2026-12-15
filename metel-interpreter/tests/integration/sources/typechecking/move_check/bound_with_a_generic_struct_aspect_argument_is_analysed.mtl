@@ -1,0 +1,8 @@
+// metel-core#2310: a bound that names a generic struct as an aspect argument keeps that argument's declaration, so a
+// generic body under it is analysed.
+aspect Op<A> { fun op(&self, args: A) -> i64; }
+struct B<T> { v: T }
+struct S {}
+extend S: Op<B<i64>> { fun op(&self, args: B<i64>) -> i64 { args.v } }
+fun boxed<F: Op<B<i64>>>(f: &F) -> i64 { f.op(B(v = 5)) }
+fun main() { assert(boxed(&S()) == 5); }

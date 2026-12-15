@@ -1,0 +1,3 @@
+import a::Kind;
+import b::make;
+fun main() { let x: dyn Kind := make(); let n: i64 := x.get(); println(n); }

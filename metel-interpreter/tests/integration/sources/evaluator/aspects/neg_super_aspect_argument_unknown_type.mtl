@@ -1,0 +1,4 @@
+// metel-core#2136: the arguments are types visible where the aspect is declared.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect B requires Op<Nope> {}
+fun main() {}

@@ -1,0 +1,2 @@
+[options]
+spec = ["spec.functions.default-parameter-values.dynamics-1", "spec.functions.default-parameter-values.legality-5"]

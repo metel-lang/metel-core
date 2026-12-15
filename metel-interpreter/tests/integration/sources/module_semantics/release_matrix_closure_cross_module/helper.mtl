@@ -1,4 +1,4 @@
-pub type MessageCallback := once || -> String;
+pub type MessageCallback := once fun(): String;
 
 pub fun make_message(message: String) -> MessageCallback {
     [message] once || { message }

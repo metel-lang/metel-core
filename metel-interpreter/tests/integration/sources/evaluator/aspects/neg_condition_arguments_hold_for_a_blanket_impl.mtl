@@ -1,0 +1,8 @@
+// metel-core#2320: a blanket implementation's condition names its arguments too.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+struct U {}
+extend U: Op<i64> { fun op(&self, a: i64) -> i64 { a } }
+aspect Run { fun run(&self) -> i64; }
+extend<T: Op<String>> T: Run { fun run(&self) -> i64 { 1 } }
+fun f<R: Run>(r: &R) -> i64 { r.run() }
+fun main() { f(&U()); }

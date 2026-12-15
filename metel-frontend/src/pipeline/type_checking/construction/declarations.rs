@@ -1,11 +1,11 @@
 use super::patterns::{construct_pattern_bindings, is_catch_all_pattern, lower_typed_pattern};
 use super::{
     AspectMethod, AssocResolveCtx, ConstructCtx, Decl, Expr, FunBody, FunDecl, ImplBlock,
-    InferType, MetelError, Substitution, Type, TypeErrorCode, TypeExpr, TypeScheme,
-    TypedAspectDecl, TypedDecl, TypedEnumDecl, TypedExpr, TypedFunDecl, TypedImplBlock,
-    TypedLetDecl, TypedMutDecl, TypedStructDecl, construct_block, construct_expr, construct_stmt,
-    fun_body_diverges, infer_type_to_type, maybe_dyn_coerce, maybe_fn_move_coerce,
-    maybe_singleton_coerce, resolved_to_type, type_expr_to_infer_in_assoc_ctx,
+    InferType, MetelError, Substitution, Type, TypeErrorCode, TypeExpr, TypedAspectDecl, TypedDecl,
+    TypedEnumDecl, TypedExpr, TypedFunDecl, TypedImplBlock, TypedLetDecl, TypedMutDecl,
+    TypedStructDecl, construct_block, construct_expr, construct_stmt, fun_body_diverges,
+    infer_type_to_type, maybe_dyn_coerce, maybe_fn_move_coerce, maybe_singleton_coerce,
+    resolved_to_type, type_expr_to_infer_in_assoc_ctx,
 };
 use crate::data::typed_ast::DerivedCloneOrder;
 
@@ -27,7 +27,6 @@ fn method_fun_decl(
         abstract_body: None,
         nested_definitions: Vec::new(),
         local_id: None,
-        symbol_id: None,
         def_id: None,
         span: method.span.clone(),
     }
@@ -81,9 +80,9 @@ fn closure_definition(
             ctx.resolved_facts,
             ctx.identity,
             ctx.registry,
-            ctx.overloads,
         )
     });
+    reject_non_exhaustive(abstract_body.as_ref())?;
     let nested_definitions = if abstract_body.is_some() {
         prepare_nested_definitions(&fun.body, ctx)
     } else {
@@ -100,10 +99,67 @@ fn closure_definition(
         abstract_body,
         nested_definitions,
         local_id: ctx.local_binding_at(&ld.span),
-        symbol_id: None,
         def_id: None,
         span: fun.span,
     })))
+}
+
+/// A `let` of a closure literal that is generalized over type or row variables, kept as a `GenericClosure` whose body is
+/// rebuilt at each call. Out of line so `construct_decl`'s own frame stays small.
+#[inline(never)]
+fn construct_generic_closure_let(
+    ld: &crate::data::ast::LetDecl,
+    (captures, call_multiplicity, call_mutation, asserts_copy): (
+        &[crate::data::ast::CaptureSpec],
+        crate::data::types::CallMultiplicity,
+        crate::data::types::CallMutation,
+        bool,
+    ),
+    (params, return_type, body, cls_span): (
+        &[crate::data::ast::Param],
+        Option<&crate::data::ast::TypeExpr>,
+        &crate::data::ast::Block,
+        &crate::data::ast::Span,
+    ),
+    ctx: &mut ConstructCtx,
+) -> Result<TypedDecl, MetelError> {
+    if asserts_copy && let Some(err) = super::closure_copy_assertion_error(captures, ctx) {
+        return Err(err);
+    }
+    let capture_inits = super::expressions::construct_capture_inits(captures, asserts_copy, ctx)?;
+    let mut capture_entry_types = ctx.capture_entry_types(captures);
+    for (entry, init) in capture_entry_types.iter_mut().zip(&capture_inits) {
+        if let Some(init) = init {
+            *entry = Some(init.ty().clone());
+        }
+    }
+    let definition = closure_definition(ld, params, return_type, body, cls_span, ctx)?;
+    Ok(TypedDecl::Let(TypedLetDecl {
+        name: ld.name.clone(),
+        type_ann: ld.type_ann.clone(),
+        value: TypedExpr::GenericClosure {
+            name: Some(ld.name.clone()),
+            scheme_id: ctx.binding_id_at(&ld.span),
+            definition,
+            is_function_alias: false,
+            captures: captures.to_vec(),
+            capture_ids: ctx.capture_local_ids(captures),
+            capture_types: ctx.capture_types(captures, &capture_inits),
+            capture_entry_types,
+            capture_inits,
+            call_multiplicity,
+            call_mutation,
+            params: params.to_vec(),
+            param_ids: ctx.param_local_ids(params),
+            return_type: return_type.cloned(),
+            body: body.clone(),
+            ty: Type::unit(),
+            span: cls_span.clone(),
+        },
+        def_id: None,
+        local_id: ctx.local_binding_at(&ld.span),
+        span: ld.span.clone(),
+    }))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -126,38 +182,12 @@ pub(super) fn construct_decl(decl: &Decl, ctx: &mut ConstructCtx) -> Result<Type
                 && let Some(scheme) = ctx.scheme_at(&ld.span)
                 && !scheme.quantified_vars.is_empty()
             {
-                if *asserts_copy
-                    && let Some(err) = super::closure_copy_assertion_error(captures, ctx)
-                {
-                    return Err(err);
-                }
-                let definition =
-                    closure_definition(ld, params, return_type.as_ref(), body, cls_span, ctx)?;
-                return Ok(TypedDecl::Let(TypedLetDecl {
-                    name: ld.name.clone(),
-                    type_ann: ld.type_ann.clone(),
-                    value: TypedExpr::GenericClosure {
-                        name: Some(ld.name.clone()),
-                        scheme_id: ctx.binding_id_at(&ld.span),
-                        definition,
-                        is_function_alias: false,
-                        captures: captures.clone(),
-                        capture_ids: ctx.capture_local_ids(captures),
-                        capture_types: ctx.capture_types(captures),
-                        owned_capture_types: ctx.owned_capture_types(captures),
-                        call_multiplicity: *call_multiplicity,
-                        call_mutation: *call_mutation,
-                        params: params.clone(),
-                        param_ids: ctx.param_local_ids(params),
-                        return_type: return_type.clone(),
-                        body: body.clone(),
-                        ty: Type::unit(),
-                        span: cls_span.clone(),
-                    },
-                    def_id: None,
-                    local_id: ctx.local_binding_at(&ld.span),
-                    span: ld.span.clone(),
-                }));
+                return construct_generic_closure_let(
+                    ld,
+                    (captures, *call_multiplicity, *call_mutation, *asserts_copy),
+                    (params, return_type.as_ref(), body, cls_span),
+                    ctx,
+                );
             }
             // metel-core#736 / RFC-0138: a bare reference to an already-declared
             // generic function (`let alias = identity;`) needs the same treatment
@@ -186,7 +216,8 @@ pub(super) fn construct_decl(decl: &Decl, ctx: &mut ConstructCtx) -> Result<Type
                         captures: vec![],
                         capture_ids: vec![],
                         capture_types: vec![],
-                        owned_capture_types: vec![],
+                        capture_entry_types: vec![],
+                        capture_inits: vec![],
                         call_multiplicity: crate::data::types::CallMultiplicity::Many,
                         call_mutation: crate::data::types::CallMutation::Reading,
                         param_ids: ctx.param_local_ids(&params),
@@ -218,7 +249,11 @@ pub(super) fn construct_decl(decl: &Decl, ctx: &mut ConstructCtx) -> Result<Type
             };
             ctx.note_consumed(&value);
             let ty = expected_ty.unwrap_or_else(|| value.ty().clone());
+            let into_environment = ctx.refers_into_enclosing_environment(&value);
             ctx.bind(&ld.name, &ld.span, ty);
+            if into_environment && let Some(binding) = ctx.binding_id_at(&ld.span) {
+                ctx.environment_references.insert(binding);
+            }
             Ok(TypedDecl::Let(TypedLetDecl {
                 name: ld.name.clone(),
                 type_ann: ld.type_ann.clone(),
@@ -329,10 +364,6 @@ pub(super) fn construct_fun_decl(
                 )
             },
         )?;
-        // Overloaded native definitions (std::core's assert pair) carry their
-        // overload SymbolId like any overloaded decl.
-        let symbol_id =
-            super::super::overload::entry_for_decl(ctx.overloads, fun).map(|e| e.symbol_id);
         return Ok(TypedDecl::Fun(TypedFunDecl {
             name: fun.name.clone(),
             generics: fun.generics.clone(),
@@ -344,46 +375,15 @@ pub(super) fn construct_fun_decl(
             abstract_body: None,
             nested_definitions: Vec::new(),
             local_id: ctx.local_binding_at(&fun.span),
-            symbol_id,
             def_id: None,
             span: fun.span.clone(),
         }));
     }
 
-    // Overloaded definitions (METEL-180) never enter the name-keyed scheme env;
-    // their concrete signature comes straight from the overload entry, and the
-    // typed decl carries the entry's SymbolId for the evaluator's registry.
-    let overload_entry = super::super::overload::entry_for_decl(ctx.overloads, fun).cloned();
-    let scheme = match &overload_entry {
-        Some(entry) => TypeScheme {
-            quantified_vars: vec![],
-            param_names: vec![],
-            param_ids: vec![],
-            bounds: vec![],
-            neg_bounds: vec![],
-            record_kinds: vec![],
-            assoc_projections: vec![],
-            body_projections: vec![],
-            assoc_eq_constraints: vec![],
-            aspect_arguments: vec![],
-            opaque_returns: vec![],
-            open_row_params: vec![],
-            row_remainders: vec![],
-            row_view_consumes: vec![],
-            ty: InferType::fun(
-                entry
-                    .params
-                    .iter()
-                    .map(|t| InferType::Concrete(t.clone()))
-                    .collect(),
-                InferType::Concrete(entry.ret.clone()),
-            ),
-        },
-        None => ctx
-            .scheme_at(&fun.span)
-            .ok_or_else(|| MetelError::internal(format!("missing type for fn `{}`", fun.name)))?
-            .clone(),
-    };
+    let scheme = ctx
+        .scheme_at(&fun.span)
+        .ok_or_else(|| MetelError::internal(format!("missing type for fn `{}`", fun.name)))?
+        .clone();
 
     let body = if scheme.quantified_vars.is_empty() {
         let (param_types, ret_ty) = match ctx.subst.apply(&scheme.ty) {
@@ -519,9 +519,9 @@ pub(super) fn construct_fun_decl(
             ctx.resolved_facts,
             ctx.identity,
             ctx.registry,
-            ctx.overloads,
         )
     });
+    reject_non_exhaustive(abstract_body.as_ref())?;
     let nested_definitions = if abstract_body.is_some() {
         prepare_nested_definitions(&fun.body, ctx)
     } else {
@@ -538,25 +538,24 @@ pub(super) fn construct_fun_decl(
         abstract_body,
         nested_definitions,
         local_id: ctx.local_binding_at(&fun.span),
-        symbol_id: overload_entry.map(|e| e.symbol_id),
         def_id: None,
         span: fun.span.clone(),
     }))
 }
 
-/// Reject a `Drop` impl that supplies a destructor body, while still allowing a
-/// type to *declare* itself `Drop`.
+/// Reject a `Deinit` impl that supplies a destructor body, while still allowing a
+/// type to *declare* itself `Deinit`.
 ///
-/// RFC-0071 §9c gates #290 (the `Drop` aspect) on #261 (destructor invocation):
+/// RFC-0071 §9c gates #290 (the `Deinit` aspect) on #261 (destructor invocation):
 /// between them, a `drop` body compiles and never runs — "a feature that looks
 /// functional and silently does nothing". This guard is tracked by #292; it
 /// must remain until #261 lands, so that state cannot ship (#345).
 ///
-/// The rejection is narrower than "reject `Drop` impls", deliberately. Declaring
-/// `Drop` has type-level effects that are implemented and correct *today*, and
-/// none of them involve the destructor running: `Copy`/`Drop` exclusion,
-/// `T: !Drop` bounds, the ban on `Drop` for anonymous records, and the move
-/// checker's refusal to partially move a `Drop` value. An empty `fun drop(&var
+/// The rejection is narrower than "reject `Deinit` impls", deliberately. Declaring
+/// `Deinit` has type-level effects that are implemented and correct *today*, and
+/// none of them involve the destructor running: `Copy`/`Deinit` exclusion,
+/// `T: !Drop` bounds, the ban on `Deinit` for anonymous records, and the move
+/// checker's refusal to partially move a `Deinit` value. An empty `fun drop(&var
 /// self) {}` claims nothing that is not delivered. A body with statements in it does.
 // arch-implements: ["arch.type-construction.requirement-5"]
 // limit: ["LIMIT-EVALUATION-005"]
@@ -568,12 +567,12 @@ pub(super) fn reject_inert_destructor(
         return Ok(());
     }
     // Match the stdlib aspect by its declaring module, not by name, so a user
-    // module's own unrelated `Drop` aspect is unaffected — the same discipline
-    // `coherence.rs` uses for the `Copy`/`Drop` exclusion.
+    // module's own unrelated `Deinit` aspect is unaffected — the same discipline
+    // `coherence.rs` uses for the `Copy`/`Deinit` exclusion.
     let Some(aspect_name) = ib.aspect_name.as_deref() else {
         return Ok(());
     };
-    if aspect_name != "Drop" {
+    if aspect_name != "Deinit" {
         return Ok(());
     }
     let is_std_core_drop = ctx
@@ -585,7 +584,7 @@ pub(super) fn reject_inert_destructor(
     }
 
     for method in &ib.methods {
-        if method.name != "drop" {
+        if method.name != "deinit" {
             continue;
         }
         let body_is_empty = method.body.stmts.is_empty() && method.body.tail.is_none();
@@ -594,10 +593,10 @@ pub(super) fn reject_inert_destructor(
         }
         return Err(MetelError::type_error(
             TypeErrorCode::T0001,
-            "a `drop` body cannot run yet: destructor invocation is not implemented \
+            "a `deinit` body cannot run yet: destructor invocation is not implemented \
              (metel-core#261), so this cleanup would silently never happen. Leave the \
-             body empty to declare the type `Drop` for its type-level effects — \
-             `Copy` exclusion, `!Drop` bounds, and the partial-move ban — or move the \
+             body empty to declare the type `Deinit` for its type-level effects — \
+             `Copy` exclusion, `!Deinit` bounds, and the partial-move ban — or move the \
              cleanup into an ordinary method the caller invokes"
                 .to_string(),
             &method.span,
@@ -628,6 +627,19 @@ pub(super) fn construct_impl_decl(
     let target_name = super::super::impl_target_head(&ib.target_type)
         .map(ToString::to_string)
         .unwrap_or_default();
+    // RFC-0282: a default body's `Self::f`, built here or written out into the block's methods,
+    // selects this implementation; its aspect arguments say which when the type has several.
+    let impl_aspect = ib.aspect_name.as_ref().and_then(|aspect| {
+        let arguments = ib
+            .aspect_type_args
+            .iter()
+            .map(|argument| {
+                resolved_to_type(&ctx.type_expr_to_infer_ctx(argument), ctx.subst, &ib.span).ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((aspect.clone(), arguments))
+    });
+    let outer_aspect = std::mem::replace(&mut ctx.impl_aspect, impl_aspect);
     let mut methods = ib
         .methods
         .iter()
@@ -650,6 +662,7 @@ pub(super) fn construct_impl_decl(
     if !defers_bodies && ib.polarity == crate::data::ast::Polarity::Positive {
         methods.extend(construct_default_aspect_methods(ib, &target_name, ctx)?);
     }
+    ctx.impl_aspect = outer_aspect;
 
     // Resolve aspect_id from the symbol table when available.
     let aspect_id = ib
@@ -672,7 +685,7 @@ pub(super) fn construct_impl_decl(
             let covers_every_instantiation = args.len() == struct_generic_names.len()
                 && args.iter().zip(struct_generic_names.iter()).all(|(arg, gname)| {
                     matches!(arg, TypeExpr::Named(n, inner, _) if inner.is_empty() && n == gname)
-                        // RFC-0121 item 2: `extend<record R> Session<..R>` splices the impl's
+                        // RFC-0121 item 2: `extend<R> Session<..R>` splices the impl's
                         // own row generic, which any instantiation's row binds -- the
                         // same "every instantiation" as writing the param's own name.
                         || matches!(arg, TypeExpr::RowArg(tail)
@@ -780,8 +793,8 @@ fn retain_abstract_method(
         facts,
         identity,
         ctx.registry,
-        ctx.overloads,
     ));
+    reject_non_exhaustive(typed.abstract_body.as_ref())?;
     typed.abstract_signature = Some(signature);
     typed.nested_definitions = prepare_nested_definitions(&definition.body, ctx);
     Ok(())
@@ -980,7 +993,6 @@ pub(super) fn construct_default_aspect_methods(
     };
     let provided: std::collections::HashSet<&str> =
         ib.methods.iter().map(|m| m.name.as_str()).collect();
-
     methods
         .iter()
         .filter(|method| method.default_body.is_some() && !provided.contains(method.name.as_str()))
@@ -1042,6 +1054,8 @@ pub(super) fn construct_default_aspect_method(
         .default_body
         .as_ref()
         .ok_or_else(|| MetelError::internal("missing aspect default body"))?;
+    let patched = crate::data::ast::with_impl_type(body, target_name);
+    let body = patched.as_ref().unwrap_or(body);
     ctx.push_scope();
     for (p, ty) in method.params.iter().zip(param_types.iter()) {
         ctx.bind(&p.name, &p.span, ty.clone());
@@ -1063,7 +1077,6 @@ pub(super) fn construct_default_aspect_method(
         abstract_body: None,
         nested_definitions: Vec::new(),
         local_id: None,
-        symbol_id: None,
         def_id: None,
         span: method.span.clone(),
     })
@@ -1197,6 +1210,23 @@ fn row_guard_for_generic(
 /// (ADR-0068). They are not constructed with the body, which is not constructed ahead of time, so
 /// this is where ownership analysis gets to see them. A nested function that cannot be prepared
 /// carries no abstract body, which the move check reports as unanalysed rather than passing it.
+/// A generic body whose `match` certainly misses a case is `T0008` at its definition, as a body without
+/// type parameters is, whether or not anything instantiates it (metel-core#2429).
+fn reject_non_exhaustive(
+    preparation: Option<&crate::data::abstract_body::AbstractBodyPreparation>,
+) -> Result<(), MetelError> {
+    if let Some(crate::data::abstract_body::AbstractBodyPreparation::NonExhaustiveMatch { span }) =
+        preparation
+    {
+        return Err(MetelError::type_error(
+            TypeErrorCode::T0008,
+            "non-exhaustive match: not all cases are covered".to_string(),
+            span,
+        ));
+    }
+    Ok(())
+}
+
 fn prepare_nested_definitions(
     body: &crate::data::ast::Block,
     ctx: &ConstructCtx,
@@ -1228,15 +1258,23 @@ fn nested_definition(nested: &FunDecl, ctx: &ConstructCtx) -> TypedFunDecl {
             .as_ref()
             .zip(scheme.as_ref())
             .map(|(signature, scheme)| {
-                super::super::handoff::prepare_abstract_body(
+                match super::super::handoff::prepare_abstract_body(
                     signature,
                     scheme,
                     nested,
                     ctx.resolved_facts,
                     ctx.identity,
                     ctx.registry,
-                    ctx.overloads,
-                )
+                ) {
+                    // Nested definitions are prepared where no error can be reported; the move
+                    // checker reports the body as unanalysed instead.
+                    crate::data::abstract_body::AbstractBodyPreparation::NonExhaustiveMatch {
+                        ..
+                    } => crate::data::abstract_body::AbstractBodyPreparation::Pending {
+                        reason: "match exhaustiveness facts are not yet sufficient".to_string(),
+                    },
+                    other => other,
+                }
             });
     TypedFunDecl {
         name: nested.name.clone(),
@@ -1249,7 +1287,6 @@ fn nested_definition(nested: &FunDecl, ctx: &ConstructCtx) -> TypedFunDecl {
         abstract_body,
         nested_definitions: Vec::new(),
         local_id: ctx.local_binding_at(&nested.span),
-        symbol_id: None,
         def_id: None,
         span: nested.span.clone(),
     }

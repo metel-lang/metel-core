@@ -1,0 +1,5 @@
+aspect Mapper { fun map<T>(&self, x: T) -> T; }
+struct S {}
+extend S: Mapper { fun map<T>(&self, x: T) -> T { x } }
+fun indirect<T: Mapper>(x: &T) -> i64 { x.map(17) }
+fun main() { let d: dyn Mapper := S(); println(indirect(&d)); }

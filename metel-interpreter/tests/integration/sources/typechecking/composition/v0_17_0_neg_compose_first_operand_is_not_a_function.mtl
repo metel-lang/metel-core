@@ -1,0 +1,6 @@
+fun double(x: i64) -> i64 { x * 2 }
+
+fun main() {
+    let x := 5;
+    let g := x >-> double; // ERROR[T0002]
+}

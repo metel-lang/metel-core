@@ -1,0 +1,23 @@
+// metel-core#2376: an impl parameter the target does not name, fixed by the aspect arguments of a condition, is
+// fixed at a call from the instance the condition needs, with or without an expected type.
+struct Logged<F> { f: F }
+extend<A, R, F: Call<.{ .0: A }, R>> Logged<F>: CallOnce<.{ .0: A }, R> {
+    fun call_once(self, args: .{ .0: A }) -> R { self.f.call(args) }
+}
+aspect Conv<T> { fun conv(&self) -> T; }
+struct Box<X> { x: X }
+extend<T, X: Conv<T>> Box<X> { fun get(&self) -> T { self.x.conv() } }
+struct N {}
+extend N: Conv<i64> { fun conv(&self) -> i64 { 4 } }
+fun run<A, R, F: CallOnce<.{ .0: A }, R>>(f: F, a: A) { f.call_once(.{ .0 = a }); }
+fun show(x: i64) -> i64 { x }
+fun main() {
+    run(Logged(f = show), 5);
+    Logged(f = show).call_once(.{ .0 = 3 });
+    assert(Logged(f = show).call_once(.{ .0 = 3 }) == 3);
+    let b := Box(x = N());
+    b.get();
+    let g: i64 := b.get();
+    assert(g == 4);
+    assert(b.get() == 4);
+}

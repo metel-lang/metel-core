@@ -3,7 +3,7 @@
 // widened value is still `many`; it just satisfies the more permissive
 // requirement.
 //
-fun call_once(f: once || -> i64) -> i64 {
+fun call_once(f: once fun(): i64) -> i64 {
     f()
 }
 

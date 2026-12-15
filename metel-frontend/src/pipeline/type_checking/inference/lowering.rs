@@ -23,6 +23,7 @@ pub(super) fn lower_impl_aspect(fun: &FunDecl) -> FunDecl {
                         counter,
                         &mut extra_generics,
                     )),
+                    default: p.default.clone(),
                     span: p.span.clone(),
                 }
             } else {
@@ -84,6 +85,7 @@ fn lower_impl_aspect_param_type(
                 name: anon_name.clone(),
                 is_record: false,
                 is_row: false,
+                row_binder: false,
                 bounds: vec![Bound {
                     polarity: Polarity::Positive,
                     head: crate::data::ast::BoundHead::Aspect(bound.as_ref().clone()),
@@ -163,8 +165,13 @@ fn lower_impl_aspect_param_type(
         // existential type, not per-call-site generic sugar) -- only recurse into
         // its own type args, in case one of *those* happens to be `impl Aspect`
         // (`dyn Callable<impl Foo, i64>`).
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
+        TypeExpr::DynAspect {
+            bound,
+            markers,
+            span,
+        } => TypeExpr::DynAspect {
             bound: Box::new(lower_impl_aspect_param_type(bound, counter, extra_generics)),
+            markers: markers.clone(),
             span: span.clone(),
         },
         // RFC-0121 installment 2: `Handle.{ fd, ..R }` names a struct and its
@@ -331,6 +338,21 @@ type AspectDefaultsEntry = (
     Vec<crate::data::ast::AspectMethod>,
 );
 
+/// A default method's body as `target`'s copy of it: a defaults companion's call through the
+/// implementing type names `target` (RFC-0248, [`crate::data::ast::with_impl_type`]).
+fn default_body_for(
+    method: &crate::data::ast::AspectMethod,
+    target: &TypeExpr,
+) -> Option<crate::data::ast::Block> {
+    let body = method.default_body.as_ref()?;
+    match target {
+        TypeExpr::Named(target, _, _) => {
+            crate::data::ast::with_impl_type(body, target).or_else(|| Some(body.clone()))
+        }
+        _ => Some(body.clone()),
+    }
+}
+
 /// Write out the inherited default methods of one impl block (see
 /// `expand_generic_impl_defaults`).
 fn expand_impl_defaults(
@@ -339,7 +361,7 @@ fn expand_impl_defaults(
 ) -> ImplBlock {
     use crate::data::ast::Visibility;
     use std::collections::HashMap;
-
+    let self_target = super::super::impl_target_head(&ib.target_type).map(str::to_string);
     // A record target (RFC-0121 §3) has no nominal type to pre-register a
     // default against either, so it takes the same expansion.
     let generic_target = !ib.generics.is_empty()
@@ -390,7 +412,7 @@ fn expand_impl_defaults(
         ib.methods.iter().map(|m| m.name.clone()).collect();
     let mut offset = 0usize;
     for method in methods {
-        let Some(body) = method.default_body.clone() else {
+        let Some(body) = default_body_for(&method, &ib.target_type) else {
             continue;
         };
         if provided.contains(&method.name) {
@@ -435,6 +457,7 @@ fn expand_impl_defaults(
                 if crate::pipeline::parsing::type_alias::substitute_type_names_in_block(
                     &mut rewritten,
                     &subst,
+                    self_target.as_deref(),
                 )
                 .is_ok()
                 {
@@ -729,7 +752,9 @@ fn lower_projections_in_expr(expr: &Expr, generics: &std::collections::HashSet<S
             type_args,
             args,
             span,
+            input_first,
         } => Expr::Call {
+            input_first: *input_first,
             callee: Box::new(go(callee)),
             type_args: type_args
                 .iter()
@@ -744,7 +769,9 @@ fn lower_projections_in_expr(expr: &Expr, generics: &std::collections::HashSet<S
             type_args,
             args,
             span,
+            input_first,
         } => Expr::MethodCall {
+            input_first: *input_first,
             receiver: Box::new(go(receiver)),
             method: method.clone(),
             type_args: type_args
@@ -854,6 +881,10 @@ fn lower_projections_in_expr(expr: &Expr, generics: &std::collections::HashSet<S
             value: Box::new(go(value)),
             span: span.clone(),
         },
+        Expr::ParamAbsent { operand, span } => Expr::ParamAbsent {
+            operand: Box::new(go(operand)),
+            span: span.clone(),
+        },
         Expr::Assign {
             target,
             op,
@@ -900,6 +931,7 @@ fn lower_projections_in_expr(expr: &Expr, generics: &std::collections::HashSet<S
         | Expr::Ident(_, _)
         | Expr::Path(..)
         | Expr::ResolvedPath { .. }
+        | Expr::UseDefaults(_)
         | Expr::Continue(_) => expr.clone(),
         Expr::StructLiteral {
             path,
@@ -994,8 +1026,13 @@ fn lower_projections_in_type(
         | TypeExpr::RecordProjection { .. }
         | TypeExpr::OpenRecordProjection { .. }
         | TypeExpr::RowArg(_) => te.clone(),
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
+        TypeExpr::DynAspect {
+            bound,
+            markers,
+            span,
+        } => TypeExpr::DynAspect {
             bound: Box::new(go(bound)),
+            markers: markers.clone(),
             span: span.clone(),
         },
         // RFC-0121: a `fun_decl` parameter's own type can be `{ x: T::AssocType,
@@ -1114,8 +1151,13 @@ fn substitute_type_params(
             assoc_name: assoc_name.clone(),
             span: span.clone(),
         },
-        TypeExpr::DynAspect { bound, span } => TypeExpr::DynAspect {
+        TypeExpr::DynAspect {
+            bound,
+            markers,
+            span,
+        } => TypeExpr::DynAspect {
             bound: Box::new(go(bound)),
+            markers: markers.clone(),
             span: span.clone(),
         },
         TypeExpr::RowArgLiteral(inner) => TypeExpr::RowArgLiteral(Box::new(go(inner))),

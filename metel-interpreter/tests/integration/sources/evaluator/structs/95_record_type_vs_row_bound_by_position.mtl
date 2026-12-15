@@ -6,7 +6,7 @@ fun takes_record(p: .{ .x: i64, .y: i64 }) -> i64 {
     p.x + p.y
 }
 
-fun takes_row_bound<record T: .{ .x: i64, .. }>(v: T) -> i64 {
+fun takes_row_bound<T: .{ .x: i64, .. }>(v: T) -> i64 {
     v.x
 }
 

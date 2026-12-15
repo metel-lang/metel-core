@@ -1,0 +1,30 @@
+// An `&var` of a function type refers to a slot of that type: assigning a user callable through it replaces the
+// callable the slot holds, and so does assigning to the slot directly.
+struct Adder { n: i64 }
+
+extend Adder: CallOnce<.{ .0: i64 }, i64> {
+    fun call_once(self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+extend Adder: CallMut<.{ .0: i64 }, i64> {
+    fun call_mut(&var self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+extend Adder: Call<.{ .0: i64 }, i64> {
+    fun call(&self, args: .{ .0: i64 }) -> i64 { self.n + args.0 }
+}
+
+fun inc(x: i64) -> i64 { x + 1 }
+
+fun replace(f: &var fun(i64): i64) {
+    *f = Adder(n = 5);
+}
+
+fun main() {
+    var f: fun(i64): i64 := inc;
+    assert(f(1) == 2);
+    replace(&var f);
+    assert(f(1) == 6);
+    f = Adder(n = 10);
+    assert(f(1) == 11);
+}

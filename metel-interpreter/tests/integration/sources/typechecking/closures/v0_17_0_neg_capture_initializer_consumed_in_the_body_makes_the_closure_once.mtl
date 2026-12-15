@@ -1,0 +1,7 @@
+// RFC-0273 legality-34: the capture is owned, so a body that consumes it makes the closure `once` without writing it.
+fun main() {
+    let src := "hi".to_string();
+    let f := [s = src.clone()] || { s };
+    let first := f();
+    let second := f(); // ERROR[T0019]
+}

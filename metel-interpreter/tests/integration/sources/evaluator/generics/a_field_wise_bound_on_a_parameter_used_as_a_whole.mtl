@@ -1,0 +1,9 @@
+// RFC-0254 (row-extraction legality-1): `..R` extracts the row of a parameter used as a whole, so
+// `where ..R: Copy` holds of every field of the argument's row.
+fun whole_only<R: .{ .x: i64, .. }>(p: R) -> i64 where ..R: Copy {
+    p.x
+}
+
+fun main() {
+    assert(whole_only(.{ .x = 1, .y = true }) == 1);
+}

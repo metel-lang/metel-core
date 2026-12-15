@@ -1,0 +1,11 @@
+// RFC-0228 section 1.3 with negative-impls legality-5: a blanket impl gives every `Show` type
+// `Conv<String>`; `extend L: !Conv<String>` removes that identity for `L` alone.
+aspect Conv<T> { fun conv(&self) -> T; }
+aspect Show { fun show(&self) -> String; }
+extend<T: Show> T: Conv<String> { fun conv(&self) -> String { self.show() } }
+struct L { n: i64 }
+extend L: Show { fun show(&self) -> String { "L" } }
+extend L: !Conv<String>;
+fun as_text<X: Conv<String>>(x: &X) -> String { x.conv() }
+
+fun main() { as_text(&L(n = 1)); }

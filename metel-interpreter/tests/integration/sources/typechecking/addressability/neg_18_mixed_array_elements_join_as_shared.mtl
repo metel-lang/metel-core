@@ -1,0 +1,8 @@
+fun write(x: &var i64) { *x = 5; }
+
+fun main() {
+    var n := 0;
+    let m := 0;
+    let both := [&var n, &m];
+    write(both[1]); // ERROR[T0001]
+}

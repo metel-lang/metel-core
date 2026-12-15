@@ -1,0 +1,2 @@
+[options]
+spec = ["spec.functions.self-and-type-parameter-calls.legality-6"]

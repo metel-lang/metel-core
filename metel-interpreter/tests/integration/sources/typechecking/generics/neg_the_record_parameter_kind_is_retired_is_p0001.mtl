@@ -1,0 +1,4 @@
+// RFC-0254: the `record` parameter kind is retired; a parameter's kind follows its use.
+fun any_record<record T>(_value: T) -> i64 { 0 }
+
+fun main() {}

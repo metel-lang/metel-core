@@ -1,0 +1,13 @@
+// RFC-0258 section 1 (metel-core#2401): an operand ascribed a function type gives the chain its parameter count, whatever
+// the operand is.
+fun double(x: i64) -> i64 { x * 2 }
+fun make() -> fun(i64): i64 { |n: i64| -> i64 { n + 1 } }
+
+fun main() {
+    let from_call := (make(): fun(i64): i64) >-> double;
+    assert(from_call(3) == 8);
+
+    let inc := |n| { n + 1 };
+    let from_local := (inc: fun(i64): i64) >-> double;
+    assert(from_local(3) == 8);
+}

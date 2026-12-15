@@ -1,0 +1,10 @@
+// RFC-0228 section 1.4 (metel-core#2063): `v: X::Item` through `X: Source<i64>` takes an `i64`.
+aspect Source<T> { type Item; fun eat(&self, v: Self::Item) -> i64; }
+struct L { n: i64 }
+extend L: Source<i64> { type Item := i64; fun eat(&self, v: i64) -> i64 { v } }
+extend L: Source<String> { type Item := String; fun eat(&self, v: String) -> i64 { 0 } }
+fun feed<X: Source<i64>>(x: &X, v: X::Item) -> i64 { x.eat(v) }
+
+fun main() {
+    feed(&L(n = 4), "s");
+}

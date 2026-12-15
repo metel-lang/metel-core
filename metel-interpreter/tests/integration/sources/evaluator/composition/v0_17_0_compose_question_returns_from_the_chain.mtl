@@ -1,0 +1,10 @@
+fun positive(n: i64) -> Option<i64> {
+    if (n > 0) { Some(value = n) } else { None }
+}
+fun next(n: i64) -> Option<i64> { Some(value = n + 1) }
+
+fun main() {
+    let f := positive? >-> next;
+    assert(f(3).unwrap_or(0) == 4);
+    assert(f(-1).unwrap_or(7) == 7);
+}

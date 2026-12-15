@@ -1,0 +1,35 @@
+// metel-core#2136: an aspect may declare a row binder. `.{ Args }` in its methods is the argument an implementation gives.
+aspect Op<..Args, Ret> {
+    fun op(&self, args: .{ Args }) -> Ret;
+}
+aspect Keep<..Args> {
+    fun keep(&self, args: .{ Args }) -> i64;
+    fun again(&self, args: .{ Args }) -> i64 { let kept: .{ Args } := args; self.keep(kept) }
+}
+struct Offset { n: i64 }
+extend Offset: Op<.{ .0: i64 }, i64> { fun op(&self, args: .{ .0: i64 }) -> i64 { args.0 + self.n } }
+extend Offset: Keep<.{ .0: i64 }> { fun keep(&self, args: .{ .0: i64 }) -> i64 { args.0 } }
+struct Table {}
+extend Table: Op<(i64, i64), i64> { fun op(&self, args: (i64, i64)) -> i64 { args.0 * args.1 } }
+extend Table: Op<(), i64> { fun op(&self, args: ()) -> i64 { 9 } }
+aspect Make<..Out> { fun make(&self) -> .{ Out }; }
+extend Table: Make<.{ .x: i64 }> { fun make(&self) -> .{ .x: i64 } { .{ .x = 2 } } }
+fun apply<..A, R, F: Op<A, R>>(f: &F, a: .{ A }) -> R { f.op(a) }
+fun pair<F: Op<(i64, i64), i64>>(f: &F) -> i64 { f.op((3, 4)) }
+fun nothing<F: Op<(), i64>>(f: &F) -> i64 { f.op(()) }
+fun made<..A, F: Make<A>>(f: &F) -> .{ A } { f.make() }
+fun main() {
+    let offset := Offset(n = 1);
+    assert(offset.op(.{ .0 = 2 }) == 3);
+    assert(offset.again((5,)) == 5);
+    let through: i64 := apply(&offset, .{ .0 = 4 });
+    assert(through == 5);
+    assert(pair(&Table()) == 12);
+    assert(nothing(&Table()) == 9);
+    let empty: i64 := apply(&Table(), ());
+    assert(empty == 9);
+    let made_row: .{ .x: i64 } := made(&Table());
+    assert(made_row.x == 2);
+    let object: &dyn Op<.{ .0: i64 }, i64> := &offset;
+    assert(object.op(.{ .0 = 7 }) == 8);
+}

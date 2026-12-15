@@ -1,0 +1,8 @@
+// metel-core#2306: a closure that captures by value moves its capture when it is stored in an array of a written
+// function type, in a generic body; a later use is T0019.
+fun f<T>(x: T, s: String) -> i64 {
+    let a: [fun(): i64; 1] := [[s] || -> i64 { s.len() }];
+    let t := s;
+    a[0]()
+}
+fun main() {}

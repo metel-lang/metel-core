@@ -1,0 +1,6 @@
+pub struct Handle { pub name: String, fd: i64 }
+
+pub fun open(name: String) -> Handle { Handle(name = name, fd = 3) }
+
+// Inside `Handle`'s module the tail is not opaque; a field the residual lists still has its declared type.
+pub fun name_len_here<..R>(h: Handle.{ .name, R }) -> i64 { h.name.len() }

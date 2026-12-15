@@ -1,0 +1,9 @@
+// A name bound by a pattern is the scrutinee's value, not the function an outer declaration of the name held.
+fun id(n: i64) -> i64 { n }
+
+fun main() {
+    let inc := |n: i64| -> i64 { n + 1 };
+    let r := match (1) {
+        inc => inc >-> id, // ERROR[T0002]
+    };
+}

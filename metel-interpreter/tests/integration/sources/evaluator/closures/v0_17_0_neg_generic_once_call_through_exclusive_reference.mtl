@@ -1,0 +1,11 @@
+// metel-core#2294 (legality-10): an exclusive reference grants no ownership either, in a generic body too.
+fun make() -> once fun(i32): String {
+    let s := "x".to_string();
+    [s] once |n: i32| -> String { s }
+}
+fun call<T>(a: &var once fun(i32): T) -> T { a(1i32) }
+
+fun main() {
+    var a := make();
+    call(&var a);
+}

@@ -1,0 +1,7 @@
+[expect]
+status = "typecheck_error"
+code = "T0006"
+
+[options]
+error = ["T0006"]
+spec = ["spec.functions.callable-types.legality-13"]

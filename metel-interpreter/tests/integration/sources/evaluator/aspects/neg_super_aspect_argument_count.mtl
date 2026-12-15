@@ -1,0 +1,4 @@
+// metel-core#2136: an entry gives the aspect as many arguments as it declares.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+aspect B requires Op<i64, i64> {}
+fun main() {}

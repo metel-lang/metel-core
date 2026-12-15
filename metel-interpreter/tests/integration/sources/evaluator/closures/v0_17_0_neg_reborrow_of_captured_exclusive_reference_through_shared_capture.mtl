@@ -1,0 +1,12 @@
+fun inc(p: &var i64) { *p += 1; }
+
+// RFC-0262: a write through a reborrow of a captured `&var` needs `[&var p]`; a `[&p]` capture cannot authorize it.
+fun main() {
+    var n := 0;
+    let p := &var n;
+    let f := [&p] || { inc(p); };
+    let shared := &f;
+    shared();
+    shared();
+    assert(n == 2);
+}

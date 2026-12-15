@@ -1,0 +1,3 @@
+// metel-core#2136: in an aspect, the row is supported only as the whole record.
+aspect Op<..Args> { fun op(&self, args: .{ .x: i64, Args }); }
+fun main() {}

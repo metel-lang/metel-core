@@ -1,0 +1,10 @@
+// Closures legality-35 (RFC-0273): a reference into the environment of an enclosing closure cannot be captured, however it
+// is held. `[&x]` is rejected directly, and so is a local that holds `&x`.
+fun main() {
+    let x := 1;
+    let f := [x] || -> i64 {
+        let r := &x;
+        let g := [r] || -> i64 { *r }; // ERROR[T0030]
+        g()
+    };
+}

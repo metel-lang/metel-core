@@ -7,9 +7,27 @@ rule in gate item 2, not when the work was planned (`ROADMAP.md`). If the releas
 built from a theme milestone, rename that milestone to `$ARGUMENTS` first (renaming keeps its
 issues); after the cut, promote the next theme the same way.
 
-**Nothing is pushed until every gate item passes.** The gate is defined in AGENTS.md
-§ Release Workflow — this command runs it, it does not redefine it. If the two disagree,
+**Nothing is pushed until every gate item passes.** AGENTS.md ("Milestone gate", "Release
+kinds") sets the order and the kinds; this command defines the items. If the two disagree,
 AGENTS.md wins.
+
+**Read the release's kind first** (ROADMAP.md, "Release kinds"):
+
+```bash
+python3 tools/release_stages.py kind "$ARGUMENTS"     # spec | implementation | mixed
+```
+
+Each gate item below applies to every kind unless it says otherwise. In short:
+
+| Item | spec | implementation | mixed |
+|---|---|---|---|
+| Step 1b integration session | `--spec` report | report and `Gate: PASS` | both, each for its stages |
+| 1b feature-matrix table and conformance report | conformance report | both | both |
+| 2 version chosen, `Cargo.toml` follows the tag | yes | yes | yes |
+| 3–3d, 4–7, 9 repository-wide checks | yes | yes | yes |
+| 3e every new rule routed | yes | yes | yes |
+| 3f formal-model status of Core-changing RFCs | yes | no | for its spec stages |
+| 8 full suite | as no-regression | yes | yes |
 
 A release is cut when a **version milestone completes**, not on a calendar. This is the
 periodic half of the two gates: it sweeps repository-wide state that no single pull
@@ -67,8 +85,10 @@ gh issue list --label severity:soundness --state open
 gh issue list --label regression --state open
 ```
 
-An open `severity:soundness` bug blocks the release wherever it is milestoned. An open
-`regression` introduced since the last tag blocks it unless the user explicitly defers it.
+An open `severity:soundness` bug blocks the release wherever it is milestoned, unless it was
+deferred with a decision, a limitation record and a `pending:` fixture (`ROADMAP.md` § Bugs);
+check all three. An open `regression` introduced since the last tag blocks it unless the user
+explicitly defers it.
 Confirm closed issues had their acceptance criteria satisfied; a closed box is not proof.
 
 ## Step 1b — Integration session
@@ -85,6 +105,10 @@ rule, applied to the session's findings). A stale report — `<short-sha>` older
 `develop`'s tip — does not count; re-run the session on the frozen tree.
 
 If the report is missing, stop and run `/milestone-integration-test $ARGUMENTS` first.
+For a `Kind: spec` release the report is the spec-mode one (`--spec`), and its **Result** line is what
+gates; the computed new-feature gate below does not apply. For a `Kind: mixed` release both apply, each to
+its own stages.
+
 The computed gate must also print `Gate: PASS` on the frozen tree. It checks the new
 features' Tier A cells against the full registry; partial scores block until they reach
 100% or have an explicit `n/a` or deferred disposition.
@@ -114,11 +138,20 @@ python3 tools/feature_matrix.py "$ARGUMENTS" --table
 python3 tools/feature_matrix.py "$ARGUMENTS" --check-table docs/release-notes/changelog.md
 ```
 
+Every kind also publishes the conformance report in the same section (a spec release publishes it instead
+of the table, which has no new features to score):
+
+```bash
+python3 tools/feature_matrix.py "$ARGUMENTS" --conformance
+```
+
 The GitHub Release body is sourced from that section, so the table ships with the release. A stale table
 (fixtures changed since it was generated) fails the check: regenerate it, in the same commit as the changelog
 finalization.
 
-**2. Version number chosen** — per the major/minor/patch rule in `metel-docs-internal/internal/versioning.md`:
+**2. Version number chosen** (a `Kind: spec` release is a minor: it changes the spec; there is
+one version number, so the interpreter's `version` follows the tag even though nothing else in
+the implementation moved) — per the major/minor/patch rule in `metel-docs-internal/internal/versioning.md`:
 a spec change requires at least a minor bump; a patch must not touch language-visible
 behaviour at all. Bump `metel-interpreter/Cargo.toml`'s `version` to match, in the same
 commit as the changelog finalization.
@@ -203,6 +236,23 @@ run `python3 docs/rfcs/tools/rfc.py index --write-spec-origins`, and commit both
 snapshot point at this release's tag, not `main`. This is the once-per-release move that
 keeps `--check-drift` quiet between releases.
 
+**3e. Every new rule is routed** — a rule the release adds to the spec runs, or names the issue
+that will make it run (a Pending marker under the rule, or a `pending:` fixture), or is limited by
+a record:
+
+```bash
+python3 tools/feature_matrix.py "$ARGUMENTS" --conformance --since <previous tag>
+```
+
+Exits 0. An unrouted rule gets a fixture, a `pending:` fixture and a Pending marker citing an
+implementation issue (an implementation theme or Rewrite backlog), or a record. Gate 3c still
+applies: a Pending marker may not cite an issue left open in this release.
+
+**3f. Formal model current** (`Kind: spec`, and the spec stages of a mixed release) — every RFC
+the release integrates that changes Metel-Core has its formal-model status written in the
+integration report: sketched in the Rocq model, proved, or deferred with a reason and an issue
+(RFC-0241 section 5.7). Do not tag with one missing.
+
 **4. Docs submodule in lockstep** — bump the `docs` pointer to `metel-docs main`'s tip as
 part of the release commit. This is the only time `main`'s pointer moves. Since
 `metel-docs` is trunk-based, its `main` should already hold everything the changelog and
@@ -221,7 +271,8 @@ workaround this release introduced has an ADR in
 `docs/architecture/decisions/`. A
 reversal especially: why a past decision stopped holding is the part that gets lost.
 
-**8. Full suite green on the release commit** — the per-PR gate ran per branch, but not
+**8. Full suite green on the release commit** (for a `Kind: spec` release this is the
+no-regression check: the implementation did not change, and nothing that ran stops running) — the per-PR gate ran per branch, but not
 on this exact tree:
 
 ```bash

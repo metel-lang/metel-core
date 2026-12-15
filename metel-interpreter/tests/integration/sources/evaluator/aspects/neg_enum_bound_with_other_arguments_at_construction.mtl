@@ -1,0 +1,6 @@
+// metel-core#2315: `L` implements `Conv<boolean>`, and `E` needs `Conv<i64>`.
+aspect Conv<T> { fun conv(&self) -> T; }
+struct L { n: i64 }
+extend L: Conv<boolean> { fun conv(&self) -> boolean { true } }
+enum E<T: Conv<i64>> { A { v: T }, B }
+fun main() { let e := E::A(v = L(n = 1)); }

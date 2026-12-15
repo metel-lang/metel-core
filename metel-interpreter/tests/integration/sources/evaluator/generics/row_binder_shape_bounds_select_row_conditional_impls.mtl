@@ -1,0 +1,12 @@
+// RFC-0208: row-shape bounds on a binder (`<..R: .{ .name: String, .. }>`, `<..R: !{ .name }>`) select disjoint row impls.
+aspect Describe { fun describe(&self) -> String; }
+extend<..R: .{ .name: String, .. }> .{ R }: Describe {
+    fun describe(&self) -> String { "named ${self.name}" }
+}
+extend<..R: !{ .name }> .{ R }: Describe {
+    fun describe(&self) -> String { "anonymous" }
+}
+fun main() {
+    assert(.{ .name = "ada", .age = 36 }.describe() == "named ada");
+    assert(.{ .age = 36 }.describe() == "anonymous");
+}

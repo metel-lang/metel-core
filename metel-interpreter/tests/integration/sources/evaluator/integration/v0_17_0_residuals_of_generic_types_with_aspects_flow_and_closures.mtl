@@ -1,0 +1,70 @@
+// v0.17.0 integration: residuals of instantiated generic types (RFC-0253) x aspects on a residual, derivation flow and
+// the copy class keyword, derived Clone, row narrowing, record patterns, spread then replace, tuple fields,
+// closures in generic bodies and `copy` function types.
+//
+// `W<String>` is not `Copy`, but its residual `W<String>.{ .n, .hidden }` is: the brand grants `Copy` through its flow
+// and the present fields are `Copy`. A copy of it copies those fields only.
+struct W<T> derives Clone(..), Copy(..) { pub n: i64, pub value: T, hidden: i64 }
+copy struct H<T> derives Clone(T), Copy(T) { pub id: i64, pub tag: T }
+struct Box<T> { pub value: T, pub label: String, pub pair: (i64, String) }
+
+// A row bound sees a residual's present public fields: `.n`, not the private `.hidden`.
+fun get_n<P: .{ .n: i64, .. }>(p: P) -> i64 { p.n }
+
+fun twice_n(w: W<String>.{ .n, .hidden }) -> i64 {
+    let a := w;
+    let b := w;
+    a.n + b.n
+}
+
+// `Self.{ … }` in a generic impl is the residual of the instantiated target.
+extend<T> Box<T> {
+    fun take_value(b: Self.{ .value, .pair }) -> T { b.value }
+}
+
+// A residual of `Box<T>` in a generic body, read through a closure that borrows it.
+fun label_len<T>(b: Box<T>.{ .label }) -> i64 {
+    let f := [&b] || -> i64 { b.label.len() as i64 };
+    f()
+}
+
+// A `copy` function type whose parameter is a residual of an instantiated brand.
+fun call_twice(f: copy fun(H<String>.{ .id }): i64, h: H<String>.{ .id }) -> i64 {
+    let g := f;
+    g(h) + f(h)
+}
+
+fun main() {
+    let w := W(n = 2, value = "v".to_string(), hidden = 0);
+    // A projection of an instantiated brand is a residual of it: `r: W<String>.{ .n, .hidden }`.
+    let r := w.{ .n, .hidden };
+    assert(twice_n(r) == 4);
+    assert(get_n(r) == 2);
+    // `clone` of a `Copy` residual is the copy, and leaves it in place.
+    let c := r.clone();
+    assert(c.n == 2 && r.n == 2);
+    assert(w.value == "v");
+
+    // Spread then replace over the residual's fields, and a record pattern on the result.
+    let wider := .{ ..r, .n = 5 };
+    let .{ .n, .. } := wider;
+    assert(n == 5);
+
+    let h := H(id = 1, tag = "t".to_string());
+    let hid := h.{ .id };
+    let t := h.tag;
+    assert(t == "t");
+    assert(call_twice(|r: H<String>.{ .id }| { r.id + 1 }, hid) == 4);
+
+    let b := Box(value = 3, label = "four".to_string(), pair = (5, "p".to_string()));
+    let lbl := b.label;
+    assert(lbl.len() == 4);
+    let (k, s) := b.pair;
+    assert(k == 5 && s == "p");
+    let b2 := Box(value = 3, label = "four".to_string(), pair = (5, "p".to_string()));
+    let lbl2 := b2.label;
+    assert(Box::take_value(b2) == 3 && lbl2 == "four");
+
+    let b3 := Box(value = true, label = "abc".to_string(), pair = (0, "".to_string()));
+    assert(label_len(b3.{ .label }) == 3);
+}

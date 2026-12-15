@@ -1,0 +1,9 @@
+// Two different aspects that both supply a function without a receiver named `make` cannot both be
+// implemented for one type, even when nothing calls `make`.
+aspect A { fun make() -> Self; }
+aspect B { fun make() -> Self; }
+struct X { n: i64 }
+extend X: A { fun make() -> X { X(n = 1) } }
+extend X: B { fun make() -> X { X(n = 2) } }
+
+fun main() {}

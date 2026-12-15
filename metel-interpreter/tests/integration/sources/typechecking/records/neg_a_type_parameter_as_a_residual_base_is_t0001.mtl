@@ -1,0 +1,4 @@
+// RFC-0253 (narrowing legality-6): a residual names a nominal type; a type parameter is not a base.
+fun take<T>(v: T.{ .value }) -> i64 { 0 }
+
+fun main() {}

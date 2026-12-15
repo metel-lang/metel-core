@@ -1,0 +1,23 @@
+// metel-core#2327: `R` is fixed by `S`'s only instance and then met by the generic impl `U<X>: Take<X>` at
+// `X = i64`; the impl's own parameter used to leak into the comparison as a type named `X`.
+aspect Give<R> { fun give(&self) -> R; }
+
+aspect Take<R> { fun take(&self, r: R) -> i64; }
+
+struct S {}
+
+extend S: Give<i64> {
+    fun give(&self) -> i64 { 1 }
+}
+
+struct U<X> { x: X }
+
+extend<X> U<X>: Take<X> {
+    fun take(&self, r: X) -> i64 { 2 }
+}
+
+fun pipe<R, F: Give<R>, G: Take<R>>(f: &F, g: &G) -> i64 { g.take(f.give()) }
+
+fun main() {
+    assert(pipe(&S(), &U(x = 3)) == 2);
+}

@@ -3,13 +3,13 @@
 // interchangeable. Covers a plain alias, a parameterised alias, an alias of an
 // alias, and a function-type alias carrying its qualifiers.
 type Count := i64;
-type Predicate<T> := |T| -> boolean;
+type Predicate<T> := fun(T): boolean;
 type IntPred := Predicate<i64>;
 
 fun keep(p: IntPred, x: Count) -> boolean { p(x) }
 
 // The raw expansion is accepted wherever the alias is, and vice versa.
-fun keep_raw(p: |i64| -> boolean, x: i64) -> boolean { p(x) }
+fun keep_raw(p: fun(i64): boolean, x: i64) -> boolean { p(x) }
 
 fun main() {
     // A written function type (`IntPred` expands to one) is move-only (RFC-0166),

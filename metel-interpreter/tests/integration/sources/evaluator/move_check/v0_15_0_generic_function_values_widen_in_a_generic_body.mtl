@@ -1,8 +1,8 @@
 // metel-core#1690 (RFC 0153 legality-9): a function value may be used where a less permissive one is
 // expected -- `reading` where `var`, `many` where `once` -- and that is recorded in the abstract body
 // of a generic function, not rejected, under `--move-check`.
-fun call_var(f: var || -> ()) { f(); }
-fun call_once(f: once || -> i64) -> i64 { f() }
+fun call_var(f: var fun(): ()) { f(); }
+fun call_once(f: once fun(): i64) -> i64 { f() }
 
 fun reading_where_var<T: Copy>(x: T) {
     let g := || { };

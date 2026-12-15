@@ -1,0 +1,10 @@
+// RFC-0262: `once var` is `once`, so a closure bound that way fills a `once` slot, as one bound as `once` does.
+fun take_once(f: once fun(): i64) -> i64 { f() }
+
+fun main() {
+    var n := 5;
+    let a := [&var n] once || { n };
+    assert(take_once(a) == 5);
+    let b := [&var n] once var || { n };
+    assert(take_once(b) == 5);
+}

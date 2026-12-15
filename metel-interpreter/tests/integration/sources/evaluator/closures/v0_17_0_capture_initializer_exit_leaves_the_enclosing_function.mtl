@@ -1,0 +1,23 @@
+// RFC-0273 legality-36: `?` in an initializer exits the enclosing function and no closure is created.
+fun load(ok: boolean) -> Result<i64, String> {
+    if (ok) {
+        return Result::Ok(value = 41);
+    }
+    return Result::Err(error = "missing");
+}
+
+fun build(ok: boolean) -> Result<i64, String> {
+    let f := [value = load(ok)?] || { value + 1 };
+    return Result::Ok(value = f());
+}
+
+fun main() {
+    match (build(true)) {
+        Result::Ok { value } => assert(value == 42),
+        Result::Err { error } => assert(false),
+    }
+    match (build(false)) {
+        Result::Ok { value } => assert(false),
+        Result::Err { error } => assert(error == "missing"),
+    }
+}

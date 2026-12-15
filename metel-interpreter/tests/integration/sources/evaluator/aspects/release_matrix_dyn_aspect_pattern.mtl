@@ -1,4 +1,4 @@
-record Message { text: String }
+struct Message { pub text: String }
 aspect Render { fun render(&self) -> String; }
 extend Message: Render {
     fun render(&self) -> String { self.text.clone() }
@@ -15,6 +15,6 @@ fun render(display: Display) -> String {
 }
 
 fun main() {
-    let display := Display::Item { renderable = Message { text = "matched" } };
+    let display := Display::Item(renderable = Message(text = "matched"));
     assert(render(display) == "matched");
 }

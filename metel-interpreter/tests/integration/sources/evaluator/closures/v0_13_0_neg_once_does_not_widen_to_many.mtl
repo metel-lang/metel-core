@@ -2,7 +2,7 @@
 // -- a `once` function value may NOT be used where a `many` slot is
 // expected; the reverse of legality-9 is the ordinary type mismatch.
 //
-fun call_many(f: || -> String) -> String {
+fun call_many(f: fun(): String) -> String {
     f() + f() // calls twice -- needs `many`
 }
 

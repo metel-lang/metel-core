@@ -77,8 +77,9 @@ python3 docs/rfcs/tools/rfc.py transition <id> --to <stage>
 | `5-superseded/` | `superseded` | Replaced by a later RFC |
 | `6-refused/` | `refused` | Refused, with the decision recorded |
 
-- **Implementation does not start below `3-integrated`.** That stage is the spec being
-  updated and the examples being checked — not a formality.
+- **Implementation does not merge below `3-integrated`.** That stage is the spec being
+  updated and the examples being checked — not a formality. A prototype may start earlier, on a
+  branch (`docs/rfcs/PROCESS.md`, Prototypes).
 - `transition --to integrated` **refuses to run without `--tracking <issue-url>`**. From
   `3-integrated` onward the frontmatter carries `impl_status`
   (`not-started`/`in-progress`/`implemented`) and `impl_tracking` (the GitHub issue).

@@ -1,0 +1,8 @@
+[expect]
+status = "typecheck_error"
+code = "T0012"
+contains = "the public row of `Wide` has: extra, token"
+
+[options]
+error = ["T0012"]
+spec = ["spec.types.generics.row-bounds.legality-4"]

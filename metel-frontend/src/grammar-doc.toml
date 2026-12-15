@@ -346,6 +346,11 @@ mode = "named"
 name = "FunDeclParam"
 section = "Parameters"
 [[rule]]
+pest = "param_default"
+mode = "named"
+name = "ParamDefault"
+section = "Parameters"
+[[rule]]
 pest = "generic_params"
 mode = "named"
 name = "GenericParams"
@@ -355,6 +360,9 @@ pest = "generic_param"
 mode = "named"
 name = "GenericParam"
 section = "Parameters"
+[[rule]]
+pest = "row_binder_dots"
+mode = "inline"
 [[rule]]
 pest = "bound_list"
 mode = "named"
@@ -497,6 +505,12 @@ mode = "named"
 name = "AssignOp"
 section = "Expressions"
 [[rule]]
+pest = "pipeline_expr"
+mode = "named"
+name = "PipelineExpression"
+section = "Expressions"
+
+[[rule]]
 pest = "or_expr"
 mode = "named"
 name = "LogicalOrExpression"
@@ -528,6 +542,11 @@ section = "Expressions"
 [[rule]]
 pest = "range_op"
 mode = "inline"
+[[rule]]
+pest = "compose_expr"
+mode = "named"
+name = "CompositionExpression"
+section = "Expressions"
 [[rule]]
 pest = "add_expr"
 mode = "named"
@@ -579,6 +598,11 @@ section = "Expressions"
 pest = "call_arg"
 mode = "named"
 name = "Argument"
+section = "Expressions"
+[[rule]]
+pest = "use_defaults"
+mode = "named"
+name = "UseDefaults"
 section = "Expressions"
 [[rule]]
 pest = "label"
@@ -860,6 +884,17 @@ mode = "named"
 name = "RowTail"
 section = "Types"
 [[rule]]
+pest = "bare_row_tail"
+mode = "named"
+name = "BareRowTail"
+section = "Types"
+[[rule]]
+pest = "any_row_tail"
+mode = "inline"
+[[rule]]
+pest = "projection_args"
+mode = "inline"
+[[rule]]
 pest = "record_projection_type"
 mode = "named"
 name = "RecordProjectionType"
@@ -873,6 +908,11 @@ section = "Types"
 pest = "fun_type"
 mode = "named"
 name = "FunType"
+section = "Types"
+[[rule]]
+pest = "retired_fun_type"
+mode = "named"
+name = "RetiredFunType"
 section = "Types"
 [[rule]]
 pest = "fun_type_qualifier"

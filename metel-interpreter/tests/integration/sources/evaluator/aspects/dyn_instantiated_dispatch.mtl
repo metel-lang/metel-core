@@ -1,0 +1,16 @@
+aspect Conv<T> { fun conv(&self) -> T; }
+struct Item { n: i64 }
+extend Item: Conv<i64> { fun conv(&self) -> i64 { self.n } }
+extend Item: Conv<String> { fun conv(&self) -> String { "s" } }
+
+fun take_int(c: dyn Conv<i64>) -> i64 { c.conv() }
+fun take_string(c: &dyn Conv<String>) -> String { c.conv() }
+fun forward<T: Conv<i64>>(c: &T) -> i64 { c.conv() }
+
+fun main() {
+    assert(take_int(Item(n = 5)) == 5);
+    let item := Item(n = 9);
+    assert(take_string(&item) == "s");
+    let erased: dyn Conv<i64> := Item(n = 11);
+    assert(forward(&erased) == 11);
+}

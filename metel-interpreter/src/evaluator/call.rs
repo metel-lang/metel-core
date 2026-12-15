@@ -179,6 +179,7 @@ fn call_runtime_callable(
     args: &[Value],
     static_arg_tys: Option<&[crate::data::types::Type]>,
     expected_ret: Option<&crate::data::types::Type>,
+    type_arguments: &[crate::data::types::Type],
     span: &Span,
     runtime: &RuntimeRegistry,
 ) -> Result<Signal, MetelError> {
@@ -259,6 +260,7 @@ fn call_runtime_callable(
                                 crate::pipeline::type_checking::GenericBodyOptions {
                                     expected_ret,
                                     capture_types: &closure.capture_types,
+                                    type_arguments,
                                 },
                             )
                             .map_err(|error| {
@@ -300,6 +302,7 @@ pub(super) fn call_function(
     args: &[Value],
     static_arg_tys: Option<&[crate::data::types::Type]>,
     expected_ret: Option<&crate::data::types::Type>,
+    type_arguments: &[crate::data::types::Type],
     span: &Span,
     runtime: &RuntimeRegistry,
 ) -> Result<Signal, MetelError> {
@@ -312,9 +315,15 @@ pub(super) fn call_function(
         other => other,
     };
     match func {
-        Value::Callable(callable) => {
-            call_runtime_callable(callable, args, static_arg_tys, expected_ret, span, runtime)
-        }
+        Value::Callable(callable) => call_runtime_callable(
+            callable,
+            args,
+            static_arg_tys,
+            expected_ret,
+            type_arguments,
+            span,
+            runtime,
+        ),
 
         Value::Record {
             fields,
@@ -342,6 +351,7 @@ pub(super) fn call_method_function(
     static_arg_tys: Option<&[crate::data::types::Type]>,
     static_receiver_ty: Option<&crate::data::types::Type>,
     expected_ret: Option<&crate::data::types::Type>,
+    type_arguments: &[crate::data::types::Type],
     span: &Span,
     runtime: &RuntimeRegistry,
 ) -> Result<Signal, MetelError> {
@@ -410,6 +420,7 @@ pub(super) fn call_method_function(
                                 crate::pipeline::type_checking::GenericBodyOptions {
                                     expected_ret,
                                     capture_types: &closure.capture_types,
+                                    type_arguments,
                                 },
                             )
                             .map_err(|error| {
@@ -443,8 +454,22 @@ pub(super) fn call_method_function(
                 ReceiverBinding::Value(value) => value,
                 ReceiverBinding::Shared(cell) => cell.borrow().clone(),
             };
+            // A native method takes the value itself: a borrow of an indexed or field place
+            // (`&xs[0]`, `&b.items[1]`, or one a function returned) reaches here as a field
+            // reference, which a user method reads through `self` but a native one cannot
+            // (metel-core#2448).
+            let receiver_value =
+                super::deref_value(&receiver_value, span)?.unwrap_or(receiver_value);
             args.insert(0, receiver_value);
-            call_runtime_callable(callable, &args, static_arg_tys, expected_ret, span, runtime)
+            call_runtime_callable(
+                callable,
+                &args,
+                static_arg_tys,
+                expected_ret,
+                &[],
+                span,
+                runtime,
+            )
         }
     }
 }

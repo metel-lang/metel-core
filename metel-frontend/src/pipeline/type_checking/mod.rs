@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::data::ast::{Decl, Expr, Program, StructKind, Visibility};
+use crate::data::ast::{Decl, Expr, Program, Visibility};
 use crate::data::error::MetelError;
 use crate::data::error::TypeErrorCode;
 use crate::data::typed_ast::{TypedDecl, TypedModule, TypedModuleGraph};
@@ -14,31 +14,31 @@ use crate::pipeline::parsing::module_loader::LoadedModule;
 use crate::pipeline::path_normalization::NormalizedModuleGraph;
 use crate::pipeline::type_checking::type_engine::{
     GenericBound, InferContext, InferType, Substitution, TypeDefinitionRegistry, TypeScheme,
-    TypeVar, TypeVarGenerator, generalize_with_names, unify,
+    TypeVar, TypeVarGenerator, generalize_with_names,
 };
 
+mod callable_call;
+pub(crate) mod chain_arity;
 mod closure_uses;
 mod construction;
+mod construction_call;
 mod conversions;
 mod handoff;
 mod inference;
 mod keyword_binding;
 pub(crate) use inference::impl_aspect_param_name;
 mod object_safety;
-mod overload;
 mod projections;
-pub use overload::core_native_symbol;
 mod registry;
 mod signature_advice;
 
 #[derive(Clone, Copy, Default)]
 pub struct GenericBodyOptions<'a> {
     pub expected_ret: Option<&'a crate::data::types::Type>,
-    pub capture_types: &'a [(
-        String,
-        Option<crate::identity::LocalId>,
-        crate::data::types::Type,
-    )],
+    pub capture_types: &'a [crate::data::typed_ast::CaptureType],
+    /// The types the call passes for the callee's evidence parameters, in the order of
+    /// `TypeScheme::evidence_positions` (RFC-0282 decision 1, metel-core#2482).
+    pub type_arguments: &'a [crate::data::types::Type],
 }
 pub mod type_engine;
 
@@ -66,12 +66,6 @@ struct CheckImplReport {
     scheme_env: SchemeEnv,
     scheme_ids: SchemeIds,
     registry: TypeDefinitionRegistry,
-    /// This module's own overload table (its own overload groups, merged with
-    /// the `std::core` ones and any it imported), keyed the same way
-    /// `overload::build_overload_table` returns it. Exported (pub names only)
-    /// into `GlobalExports` so dependent modules can import overload groups
-    /// too, not just single-definition names (metel-core#1143).
-    overloads: crate::pipeline::type_checking::type_engine::OverloadTable,
     timings: TypecheckPhaseTimings,
 }
 
@@ -82,6 +76,25 @@ pub struct CheckGraphReport {
     pub timings: TypecheckPhaseTimings,
     /// Non-fatal diagnostics emitted while checking the graph.
     pub warnings: Vec<String>,
+    /// What the checker's own scan of closure bodies found wanting (closures legality-8 and legality-25): a
+    /// consumed capture without `once`, a write to a capture without `var`. The move check judges the same
+    /// uses on typed trees, and is the one that reports them when it runs; a caller that does not run it
+    /// reports the first of these, which is what the checker used to do itself.
+    pub capability_diagnostics: Vec<MetelError>,
+}
+
+thread_local! {
+    static CAPABILITY_DIAGNOSTICS: std::cell::RefCell<Vec<MetelError>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Set aside a diagnostic of the closure-capability scan. See [`CheckGraphReport::capability_diagnostics`].
+pub(super) fn defer_capability_diagnostic(error: MetelError) {
+    CAPABILITY_DIAGNOSTICS.with(|diagnostics| diagnostics.borrow_mut().push(error));
+}
+
+fn take_capability_diagnostics() -> Vec<MetelError> {
+    CAPABILITY_DIAGNOSTICS.with(|diagnostics| std::mem::take(&mut *diagnostics.borrow_mut()))
 }
 
 // ── ScopedEnv ─────────────────────────────────────────────────────────────────
@@ -146,6 +159,9 @@ struct FunGeneralization {
     /// Preserved when rebuilding the construction-pass scheme so callers can
     /// distinguish an abstract open row from an ordinary type parameter.
     open_row_params: HashSet<TypeVar>,
+    /// Declared type parameters that carry evidence (RFC-0282 decision 1), quantified even where
+    /// the signature does not mention them (metel-core#2482).
+    evidence_vars: Vec<TypeVar>,
 }
 
 // ── CorePrelude ────────────────────────────────────────────────────────────────
@@ -198,11 +214,6 @@ type ModulePath = Vec<String>;
 
 struct ModuleExports {
     pub_schemes: SchemeEnv,
-    /// This module's own overload groups whose name is public, keyed by name
-    /// (metel-core#1143). A dependent module's explicit or glob import of an
-    /// overloaded name is resolved from here, the same way `pub_schemes`
-    /// resolves a single-definition one.
-    pub_overloads: crate::pipeline::type_checking::type_engine::OverloadTable,
 }
 
 struct GlobalExports {
@@ -226,29 +237,6 @@ impl GlobalExports {
 
     fn all_pub_schemes(&self, module_path: &[String]) -> Option<&SchemeEnv> {
         Some(&self.modules.get(module_path)?.pub_schemes)
-    }
-
-    /// The overload candidates `module_path` exports under `name`, or `None`
-    /// if that module has no public overload group by that name (#1143).
-    fn overload_entries(
-        &self,
-        module_path: &[String],
-        name: &str,
-    ) -> Option<&[crate::pipeline::type_checking::type_engine::OverloadEntry]> {
-        self.modules
-            .get(module_path)?
-            .pub_overloads
-            .get(name)
-            .map(Vec::as_slice)
-    }
-
-    /// Every public overload group `module_path` exports, for glob-import
-    /// resolution (#1143).
-    fn all_pub_overloads(
-        &self,
-        module_path: &[String],
-    ) -> Option<&crate::pipeline::type_checking::type_engine::OverloadTable> {
-        Some(&self.modules.get(module_path)?.pub_overloads)
     }
 }
 
@@ -395,40 +383,6 @@ fn check_pub_annotations(loaded: &LoadedModule, names: &ResolvedNames) -> Result
     Ok(())
 }
 
-/// Warn about field visibility that cannot have any cross-module effect because
-/// the enclosing struct is private (RFC-0032 D3). Does not apply to a `record`
-/// (RFC-0120 §5): every field there is mandatorily `public` regardless of the
-/// record's own declared visibility -- that's a structural-row-visibility fact,
-/// not a cross-module-access annotation, so it's never inert the way a
-/// module-private `struct`'s public field is.
-fn inert_public_field_warnings(loaded: &LoadedModule) -> Vec<String> {
-    loaded
-        .program
-        .decls
-        .iter()
-        .filter_map(|decl| match decl {
-            Decl::Struct(sd)
-                if sd.visibility == Visibility::Private && sd.kind == StructKind::Struct =>
-            {
-                Some(sd)
-            }
-            _ => None,
-        })
-        .flat_map(|sd| {
-            sd.fields
-                .iter()
-                .filter(|field| field.visibility == Visibility::Public)
-                .map(move |field| {
-                    format!(
-                        "field `{}.{}` is marked public, but enclosing struct `{}` is private; \
-                         the field cannot be reached across a module boundary, so the annotation is inert",
-                        sd.name, field.name, sd.name
-                    )
-                })
-        })
-        .collect()
-}
-
 // ── check_graph ───────────────────────────────────────────────────────────────
 
 /// Typecheck a normalized module graph. Processes modules in topological order
@@ -446,7 +400,12 @@ pub fn check_graph(
     std_prelude: &CorePrelude,
     identity: FrozenIdentity<'_>,
 ) -> Result<TypedModuleGraph, MetelError> {
-    Ok(check_graph_with_report(graph, std_prelude, identity)?.graph)
+    let report = check_graph_with_report(graph, std_prelude, identity)?;
+    // Without the move check to judge them, the checker's own findings are errors, as they always were.
+    if let Some(error) = report.capability_diagnostics.into_iter().next() {
+        return Err(error);
+    }
+    Ok(report.graph)
 }
 
 /// # Errors
@@ -477,6 +436,7 @@ pub fn check_graph_with_report(
     let mut type_registry = TypeDefinitionRegistry::new();
     let mut timings = TypecheckPhaseTimings::default();
     let mut warnings = Vec::new();
+    let mut capability_diagnostics = Vec::new();
     // Exported schemes are alpha-renamed into a dedicated high TypeVar range so
     // their ids can never collide with any module's local generator (which
     // restarts at the bottom of the local range per module). Without this, an imported
@@ -498,6 +458,7 @@ pub fn check_graph_with_report(
         accumulate_typecheck_timings(&mut timings, checked.timings);
         type_registry = checked.registry;
         warnings.extend(checked.warnings);
+        capability_diagnostics.extend(checked.capability_diagnostics);
         global_exports.insert(loaded.module_path.clone(), checked.exports);
         typed_modules.push(checked.typed_module);
     }
@@ -510,6 +471,7 @@ pub fn check_graph_with_report(
         },
         timings,
         warnings,
+        capability_diagnostics,
     })
 }
 
@@ -523,6 +485,7 @@ struct CheckedModule {
     registry: TypeDefinitionRegistry,
     timings: TypecheckPhaseTimings,
     warnings: Vec<String>,
+    capability_diagnostics: Vec<MetelError>,
 }
 
 /// Check one module against already-accumulated `global_exports` and
@@ -544,25 +507,30 @@ fn check_one_module(
     export_gen: &mut TypeVarGenerator,
 ) -> Result<CheckedModule, MetelError> {
     let names = &graph.names;
+    // Whatever an earlier module that failed left behind is not this module's.
+    take_capability_diagnostics();
     check_pub_annotations(loaded, names)?;
-    let warnings = inert_public_field_warnings(loaded);
+    // RFC-0243 (records legality-4): `pub` on a field of a private struct is not inert, since it puts
+    // the field in the struct's row; only a `pub` alias naming a private field warns.
+    let warnings =
+        crate::pipeline::parsing::type_alias::take_inert_pub_alias_warnings(&loaded.module_path);
     let (imported_schemes, deferred_conflicts) =
         build_import_schemes(loaded, names, global_exports, graph)?;
-    // An overloaded name (METEL-180) has no single scheme in `imported_schemes` —
-    // it's dispatched by SymbolId through the overload table instead, so it needs
-    // its own import path, analogous to `build_import_schemes` (metel-core#1143).
-    let imported_overloads = build_import_overloads(loaded, names, global_exports);
-    let report = check_impl_with_report(
-        &loaded.program,
-        &imported_schemes,
-        deferred_conflicts,
-        &imported_overloads,
-        type_registry,
-        std_prelude,
-        &loaded.module_path,
-        Some(&names.symbols),
-        Some(&names.scopes),
-        identity,
+    let report = type_engine::with_hidden_fields(
+        type_registry.private_fields_hidden_from(&loaded.module_path),
+        || {
+            check_impl_with_report(
+                &loaded.program,
+                &imported_schemes,
+                deferred_conflicts,
+                type_registry,
+                std_prelude,
+                &loaded.module_path,
+                Some(&names.symbols),
+                Some(&names.scopes),
+                identity,
+            )
+        },
     )?;
 
     // Export pub names from this module's scheme_env, plus re-exported names
@@ -572,22 +540,18 @@ fn check_one_module(
         .into_iter()
         .map(|(name, scheme)| (name, refresh_scheme_for_export(&scheme, export_gen)))
         .collect();
-    let pub_overloads = filter_pub_overloads(&report.overloads, loaded, names);
 
     Ok(CheckedModule {
         typed_module: TypedModule {
             module_path: loaded.module_path.clone(),
             decls: report.typed_decls,
             scheme_ids: report.scheme_ids,
-            overloads: std::rc::Rc::new(report.overloads.clone()),
         },
-        exports: ModuleExports {
-            pub_schemes,
-            pub_overloads,
-        },
+        exports: ModuleExports { pub_schemes },
         registry: report.registry,
         timings: report.timings,
         warnings,
+        capability_diagnostics: take_capability_diagnostics(),
     })
 }
 
@@ -602,6 +566,8 @@ pub struct ModuleDiagnosticsReport {
     pub graph: TypedModuleGraph,
     pub timings: TypecheckPhaseTimings,
     pub warnings: Vec<String>,
+    /// See [`CheckGraphReport::capability_diagnostics`].
+    pub capability_diagnostics: Vec<MetelError>,
     /// One [`MetelError`] per module that independently failed to typecheck.
     pub diagnostics: Vec<MetelError>,
     /// Module paths skipped because a dependency of theirs already failed —
@@ -615,8 +581,7 @@ pub struct ModuleDiagnosticsReport {
 /// sinks every other module's typecheck.
 ///
 /// "Independent" is drawn from `names.scopes` (the same explicit-import /
-/// glob / re-export fields `build_import_schemes` and `build_import_overloads`
-/// already read): before attempting a module, this checks whether any module
+/// glob / re-export fields `build_import_schemes` already reads): before attempting a module, this checks whether any module
 /// it imports from is already known to have failed and, if so, skips it too
 /// (propagating transitively for free, since `graph.modules()` is already in
 /// topological order) rather than calling [`check_one_module`] on it. This
@@ -641,6 +606,7 @@ pub fn check_graph_collecting_diagnostics(
     let mut warnings = Vec::new();
     let mut export_gen = TypeVarGenerator::in_range(type_engine::EXPORT);
     let mut diagnostics = Vec::new();
+    let mut capability_diagnostics = Vec::new();
     let mut skipped: Vec<Vec<String>> = Vec::new();
     let mut failed: HashSet<Vec<String>> = HashSet::new();
 
@@ -667,6 +633,7 @@ pub fn check_graph_collecting_diagnostics(
                 accumulate_typecheck_timings(&mut timings, checked.timings);
                 type_registry = checked.registry;
                 warnings.extend(checked.warnings);
+                capability_diagnostics.extend(checked.capability_diagnostics);
                 global_exports.insert(loaded.module_path.clone(), checked.exports);
                 typed_modules.push(checked.typed_module);
             }
@@ -685,6 +652,7 @@ pub fn check_graph_collecting_diagnostics(
         },
         timings,
         warnings,
+        capability_diagnostics,
         diagnostics,
         skipped,
     }
@@ -692,7 +660,7 @@ pub fn check_graph_collecting_diagnostics(
 
 /// A module's cross-module dependencies: every source module its explicit
 /// imports, glob imports, or re-exports name (metel-core#1045). The same
-/// fields `build_import_schemes`/`build_import_overloads` themselves read to
+/// fields `build_import_schemes` itself reads to
 /// pull in another module's checked facts, so "does this module depend on
 /// that one" and "would checking this module actually need that one's
 /// results" are the same question by construction.
@@ -784,7 +752,7 @@ fn build_import_schemes(
             env.insert(local_name.clone(), scheme.clone());
         } else {
             // No function scheme — check if the name is public in either namespace (a public
-            // struct/enum/aspect, or a function without a scheme such as an overload set). A name
+            // struct/enum/aspect). A name
             // imported in both namespaces is importable as long as one of them is public.
             let is_pub_type =
                 names
@@ -844,68 +812,6 @@ fn build_import_schemes(
     }
 
     Ok((env, deferred_conflicts))
-}
-
-/// Build the set of imported overload groups for a module (metel-core#1143):
-/// an overloaded name (METEL-180) has no single scheme in `GlobalExports`'
-/// `pub_schemes` — it's excluded from hoisting entirely and dispatched by
-/// `SymbolId` through the overload table instead — so a plain
-/// `build_import_schemes` import of one always came back empty and the name
-/// read as simply undefined at any call site outside its declaring module.
-///
-/// Mirrors `build_import_schemes`'s glob/explicit precedence (explicit
-/// overrides glob, `Std` before `User`) but only for names that are
-/// themselves overloaded in the source module; a glob or explicit import of
-/// an ordinary single-definition name is unaffected and still flows through
-/// `build_import_schemes` as before.
-///
-/// Unlike schemes, an absent entry here is never itself an error: a name
-/// that isn't overloaded anywhere simply contributes nothing, and
-/// `build_import_schemes` (or the T0009/T0003 checks it already performs)
-/// remains the sole source of "does this name exist / is it public" errors.
-fn build_import_overloads(
-    loaded: &LoadedModule,
-    names: &ResolvedNames,
-    global_exports: &GlobalExports,
-) -> crate::pipeline::type_checking::type_engine::OverloadTable {
-    let mut result = crate::pipeline::type_checking::type_engine::OverloadTable::new();
-    let Some(scope) = names.scopes.get(&loaded.module_path) else {
-        return result;
-    };
-
-    // Globs first (lower priority) — Std before User so a `User` glob's
-    // overload group can override a same-named `Std` one, matching
-    // `build_import_schemes`. Conflicting same-tier overload groups are not
-    // detected here (a narrower gap than schemes' T0011 glob-conflict
-    // handling); out of scope for #1143, which is about imports failing
-    // outright, not about resolving which of two same-tier imports wins.
-    let ordered_globs = scope
-        .globs
-        .iter()
-        .filter(|(t, _)| *t == GlobTier::Std)
-        .chain(scope.globs.iter().filter(|(t, _)| *t == GlobTier::User));
-    for (_, glob_module) in ordered_globs {
-        let Some(entries) = global_exports.all_pub_overloads(glob_module) else {
-            continue;
-        };
-        for (name, group) in entries {
-            result.insert(name.clone(), group.clone());
-        }
-    }
-
-    // Explicit imports (higher priority — overwrite globs), keyed by local
-    // name so an aliased overloaded import (`import alpha::tag as t;`) is
-    // visible under its alias, matching `build_import_schemes`.
-    for ((namespace, local_name), binding) in &scope.explicit {
-        if *namespace == Namespace::Value
-            && let Some(entries) =
-                global_exports.overload_entries(&binding.source_module, &binding.source_name)
-        {
-            result.insert(local_name.clone(), entries.to_vec());
-        }
-    }
-
-    result
 }
 
 /// Find the span of the import declaration in `loaded` that references `source_name`
@@ -977,34 +883,6 @@ fn filter_pub_schemes(
     result
 }
 
-/// Build the public overload export for a module: its own overload groups
-/// (METEL-180) whose name is public (metel-core#1143). `overloads` is this
-/// module's full merged table (own decls + `std::core` + whatever it itself
-/// imported), but filtering by `pub_names` naturally excludes the `std::core`
-/// and imported entries — a name merely *used* here was never added to
-/// `pub_surface`, only a name this module itself declares `pub` or
-/// re-exports was.
-///
-/// Re-exporting an overloaded name (`export other::overloaded_name;`) is not
-/// yet supported — unlike `filter_pub_schemes`, there is no re-export lookup
-/// here — the same kind of scope line `resolve`'s own re-export pass already
-/// draws for transitive re-export chains. Left for follow-up; #1143 is about
-/// a plain import failing outright, not this narrower re-export case.
-fn filter_pub_overloads(
-    overloads: &crate::pipeline::type_checking::type_engine::OverloadTable,
-    loaded: &LoadedModule,
-    names: &ResolvedNames,
-) -> crate::pipeline::type_checking::type_engine::OverloadTable {
-    let Some(pub_names) = names.pub_surface.get(&loaded.module_path) else {
-        return crate::pipeline::type_checking::type_engine::OverloadTable::new();
-    };
-    overloads
-        .iter()
-        .filter(|(name, _)| pub_names.contains(&(Namespace::Value, (*name).clone())))
-        .map(|(name, entries)| (name.clone(), entries.clone()))
-        .collect()
-}
-
 /// Run the type checker over an untyped AST, producing a fully typed AST.
 /// `native` declarations may appear only in standard-library modules (those
 /// whose path begins with `std`). Reject them anywhere else (METEL-182).
@@ -1071,7 +949,7 @@ pub(crate) fn impl_defers_method_bodies(ib: &crate::data::ast::ImplBlock) -> boo
 }
 
 /// RFC-0123: a `where ..R: ..` on an `extend` must name the row tail of a record
-/// target (`extend<record R> { ..R }: A where ..R: B`), the only impl shape with a row to
+/// target (`extend<R> { ..R }: A where ..R: B`), the only impl shape with a row to
 /// walk; anywhere else it would be silently ignored.
 fn check_impl_field_wise_constraints(
     ib: &crate::data::ast::ImplBlock,
@@ -1114,7 +992,7 @@ fn check_impl_field_wise_constraints(
 }
 
 /// Whether `ib`'s target is a nominal type taking the declared `row` generic `var` as a row
-/// argument (`extend<record R> Packet<..R>: A`), the other impl shape with a row for
+/// argument (`extend<R> Packet<..R>: A`), the other impl shape with a row for
 /// `where ..R: ..` to walk (metel-core#1444).
 fn impl_target_row_arg_names(ib: &crate::data::ast::ImplBlock, var: &str) -> bool {
     use crate::data::ast::TypeExpr;
@@ -1176,7 +1054,7 @@ fn record_target_mentions_type_param(ib: &crate::data::ast::ImplBlock) -> bool {
 ///
 /// All of it is an error rather than silent acceptance. A declaration that
 /// compiles and does nothing is the failure mode RFC-0071 §9c exists to prevent,
-/// and the same judgement was applied to inert `Drop` impls in metel-core#601.
+/// and the same judgement was applied to inert `Deinit` impls in metel-core#601.
 /// Rejecting the generic tuple/record form costs nothing: nobody can depend on
 /// the current behaviour, because the current behaviour is that the impl has no
 /// effect.
@@ -1188,7 +1066,7 @@ pub(crate) fn reject_unregisterable_impl_target(
 ) -> Result<(), crate::data::error::MetelError> {
     use crate::data::ast::TypeExpr;
     check_impl_field_wise_constraints(ib)?;
-    // `extend<record T: { x, .. }> T: A`: a blanket impl over a record-kinded type parameter
+    // `extend<T: { x, .. }> T: A`: a blanket impl over a record-kinded type parameter
     // would never apply (its receiver is a bare type variable, which no method lookup
     // reaches), so it is rejected rather than accepted and inert (metel-core#1241). The
     // supported spelling of the same impl is a row target.
@@ -1201,7 +1079,7 @@ pub(crate) fn reject_unregisterable_impl_target(
             format!(
                 "cannot `extend` the record-kinded type parameter `{name}`: this block's methods \
                  could never be found. To fix it, write the target as a row, \
-                 `extend<record R: {{ .. }}> {{ ..R }}: Aspect` (the bound moves onto `R`)"
+                 `extend<R: {{ .. }}> {{ ..R }}: Aspect` (the bound moves onto `R`)"
             ),
             &ib.span,
         ));
@@ -1231,7 +1109,7 @@ pub(crate) fn reject_unregisterable_impl_target(
             crate::data::error::TypeErrorCode::T0003,
             format!(
                 "undefined row variable `{var}` -- declare it as a generic parameter \
-                 (`extend<record {var}> {{ ..{var} }}: Aspect`)"
+                 (`extend<..{var}> .{{ {var} }}: Aspect`)"
             ),
             &tail.span,
         ));
@@ -1291,7 +1169,7 @@ pub(crate) fn reject_unregisterable_impl_target(
     };
     // T0001, not T0003 — T0003 is "undefined name", and nothing here is
     // undefined. T0001 is what `coherence.rs` already uses for the structurally
-    // identical "anonymous records cannot implement `Drop`" rejection, and what
+    // identical "anonymous records cannot implement `Deinit`" rejection, and what
     // metel-core#601 used for an inert `drop` body: this impl is not allowed.
     //
     // Deliberately no issue-number/tracking-link suffix in the message text
@@ -1407,7 +1285,9 @@ pub fn infer_named_type_args(
             continue;
         };
         let actual_it = type_to_infer(actual_ty);
-        if let Ok(s) = unify(&subst.apply(&entry.ty), &actual_it) {
+        if let Ok(s) =
+            type_engine::unify_expected_found(&subst.apply(&entry.ty), &actual_it, registry, &[])
+        {
             subst = subst.compose(&s);
         }
     }
@@ -1521,7 +1401,6 @@ fn check_impl_with_report(
     program: &Program,
     imported_schemes: &SchemeEnv,
     deferred_conflicts: HashMap<String, Vec<Vec<String>>>,
-    imported_overloads: &crate::pipeline::type_checking::type_engine::OverloadTable,
     base_registry: &TypeDefinitionRegistry,
     std_prelude: &CorePrelude,
     current_module_path: &[String],
@@ -1570,22 +1449,8 @@ fn check_impl_with_report(
     ctx.seed_glob_conflicts(deferred_conflicts);
     ctx.set_closure_rewrite_candidates(signature_advice::closure_rewrite_candidates(program));
 
-    // Pre-pass: register built-in value bindings, build the overload table, and
-    // hoist function names. The overload table must be installed before hoisting
-    // so hoisting can skip overloaded names (they are dispatched by SymbolId).
+    // Pre-pass: register built-in value bindings and hoist function names.
     registry::register_primitive_type_bindings(&mut ctx, std_prelude);
-    // The module graph always supplies the resolver's symbols; only the unused `check_impl` wrapper
-    // can pass none, in which case an overloaded name has no `Declared` symbol to be numbered from
-    // and the table builder reports that.
-    let no_symbols = HashMap::new();
-    let overloads = overload::build_overload_table(
-        &program.decls,
-        ctx.registry(),
-        current_module_path,
-        imported_overloads,
-        symbols.unwrap_or(&no_symbols),
-    )?;
-    ctx.set_overloads(overloads.clone());
     inference::hoist_fun_decls(&program.decls, &mut ctx);
     let registry_ns = elapsed_ns(started);
 
@@ -1593,7 +1458,8 @@ fn check_impl_with_report(
     let started = Instant::now();
     let mut fun_generalizations: Vec<FunGeneralization> = vec![];
     inference::infer_program(program, &mut ctx, &mut fun_generalizations)
-        .map_err(|e| with_rename_hint(e, ctx.registry(), current_module_path))?;
+        .map_err(|e| with_rename_hint(e, ctx.registry(), current_module_path))
+        .map_err(|e| name_inferred_capability(e, &ctx, identity.binding_spans))?;
     let infer_total_ns = elapsed_ns(started);
     let solve_after_inference = ctx.solve_stats();
 
@@ -1610,7 +1476,7 @@ fn check_impl_with_report(
     // body of a closure that is never called.
     check_unresolved_variant_deferrals(&ctx, &subst)?;
     check_implicit_capture_copy_obligations(&ctx, &subst, current_module_path)?;
-    check_deferred_closure_checks(&ctx, &subst, current_module_path)?;
+    check_deferred_closure_checks(&mut ctx, &subst, current_module_path);
     let solve_stats = ctx.solve_stats();
     let solve_ns = solve_after_inference.solve_ns + final_solve_ns;
     let inference_ns = infer_total_ns.saturating_sub(solve_after_inference.solve_ns);
@@ -1622,7 +1488,7 @@ fn check_impl_with_report(
         fun_generalizations,
         imported_schemes,
         std_prelude,
-        &SchemeOrigins::new(program, current_module_path, symbols, scopes, identity),
+        &SchemeOrigins::new(current_module_path, symbols, scopes, identity),
     );
     let scheme_env_ns = elapsed_ns(started);
 
@@ -1639,7 +1505,6 @@ fn check_impl_with_report(
         &scheme_ids,
         ctx.registry(),
         type_var_gen,
-        &overloads,
         current_module_path,
         &resolved_facts,
         identity,
@@ -1659,7 +1524,6 @@ fn check_impl_with_report(
         scheme_env: user_scheme_env,
         scheme_ids,
         registry: final_registry,
-        overloads,
         timings: TypecheckPhaseTimings {
             registry_ns,
             inference_ns,
@@ -1677,13 +1541,15 @@ fn check_impl_with_report(
 /// value is `Copy` by its real captured environment, which inference's provisional
 /// use axis does not know (ADR-0063), so it is judged where that environment is
 /// built, by construction, and never rejected here.
-fn capture_has_copy_grant(
+pub(super) fn capture_has_copy_grant(
     ctx: &InferContext,
     ty: &InferType,
     current_module: &[String],
     assumptions: &type_engine::AspectAssumptions,
 ) -> bool {
     match ty {
+        // A `once` function is never `Copy`.
+        InferType::Fun(_, _, crate::data::types::CallMultiplicity::Once, ..) => false,
         InferType::Fun(..) => true,
         _ => ctx
             .registry()
@@ -1747,18 +1613,21 @@ fn check_implicit_capture_copy_obligations(
 /// first, and construction, which sees the final type, reports it. Within a closure the `once` check
 /// precedes the `var` check, and a capture whose type is concrete is judged by construction too.
 fn check_deferred_closure_checks(
-    ctx: &InferContext,
+    ctx: &mut InferContext,
     subst: &Substitution,
     current_module: &[String],
-) -> Result<(), MetelError> {
+) {
+    let mut inferred_once = Vec::new();
     for check in ctx.deferred_closure_checks() {
         // A closure passed where a function type is expected takes `once` and `var` from it, so the
         // checks below apply to the closure as written only where that type does not supply them.
         let (expected_once, expected_var) = match check.expected.as_ref().map(|ty| subst.apply(ty))
         {
+            // `once` is above `var` on the capability chain, so a `once` slot permits a write too.
             Some(InferType::Fun(_, _, call, _, mutation)) => (
                 call == crate::data::types::CallMultiplicity::Once,
-                mutation == crate::data::types::CallMutation::Mutating,
+                call == crate::data::types::CallMultiplicity::Once
+                    || mutation == crate::data::types::CallMutation::Mutating,
             ),
             _ => (false, false),
         };
@@ -1785,11 +1654,24 @@ fn check_deferred_closure_checks(
             if !type_engine::free_vars(&resolved).is_empty()
                 && !capture_has_copy_grant(ctx, &resolved, current_module, &assumptions)
             {
-                return Err(MetelError::type_error(
-                    TypeErrorCode::T0027,
-                    closure_uses::once_required_message(&obligation.name),
-                    &check.span,
-                ));
+                // The capture's type was not closed when the literal was checked, and it is not `Copy`
+                // now: the literal consumes its environment, so it is `once` (legality-8). Where it
+                // flows into a slot that asks for less, construction reports the mismatch.
+                if matches!(
+                    check.expected.as_ref().map(|ty| subst.apply(ty)),
+                    Some(InferType::Fun(..))
+                ) {
+                    // A slot that asks for a reusable function decides the literal is one, so the
+                    // consumption is the error (legality-18).
+                    defer_capability_diagnostic(MetelError::type_error(
+                        TypeErrorCode::T0027,
+                        closure_uses::once_required_message(&obligation.name),
+                        &check.span,
+                    ));
+                } else {
+                    inferred_once.push((check.span.clone(), obligation.name.clone()));
+                }
+                continue;
             }
         }
         // A write to a `[&x]` capture asks for `&var` whatever the closure is passed to.
@@ -1798,14 +1680,83 @@ fn check_deferred_closure_checks(
             .as_ref()
             .filter(|violation| violation.shared_ref || !expected_var)
         {
-            return Err(MetelError::type_error(
+            defer_capability_diagnostic(MetelError::type_error(
                 TypeErrorCode::T0028,
                 violation.message(),
                 &check.span,
             ));
         }
     }
-    Ok(())
+    for (span, name) in inferred_once {
+        ctx.record_closure_inferred_once(span.clone());
+        ctx.record_closure_capability_reason(span, name, true);
+    }
+}
+
+/// A function value that inference gave `once` or `var` flows into a slot that asks for less: the mismatch
+/// names the capture that decided it and the two ways out (closures legality-8 and legality-25). The use is
+/// found through the binding it names, so a shadowing `let` of the same name is not mistaken for it.
+fn name_inferred_capability(
+    mut err: MetelError,
+    ctx: &InferContext,
+    binding_spans: &crate::identity::BindingSpans,
+) -> MetelError {
+    let MetelError::TypeError {
+        code: TypeErrorCode::T0001,
+        message,
+        start,
+        end,
+        filename,
+        line,
+        col,
+    } = &mut err
+    else {
+        return err;
+    };
+    if !(message.contains("once fun") || message.contains("var fun")) {
+        return err;
+    }
+    let used = crate::data::ast::Span {
+        start: *start,
+        end: *end,
+        filename: filename.clone(),
+        line: *line,
+        col: *col,
+    };
+    // The mismatch is at the name that was used, or at the call it was passed to.
+    let named = |site: &crate::data::ast::Span| {
+        if let Some((capture, once)) = ctx.capability_reason_of_literal(site) {
+            return Some(("this closure", capture, once));
+        }
+        let used_binding = binding_spans.get(site)?;
+        ctx.let_literal_declarations()
+            .find(|declaration| binding_spans.get(declaration) == Some(used_binding))
+            .and_then(|declaration| ctx.inferred_capability_of_let(declaration))
+    };
+    let Some((name, capture, once)) =
+        named(&used).or_else(|| ctx.call_ident_arguments_of(&used).find_map(named))
+    else {
+        return err;
+    };
+    let subject = if name == "this closure" {
+        name.to_string()
+    } else {
+        format!("`{name}`")
+    };
+    let note = if once {
+        format!(
+            "{subject} is `once` because it consumes captured `{capture}`, and the type it flows into asks \
+             for less; write that type as `once fun(..)`, or stop consuming `{capture}`"
+        )
+    } else {
+        format!(
+            "{subject} is `var` because it writes through captured `{capture}`, and the type it flows into asks \
+             for less; write that type as `var fun(..)`, or stop writing `{capture}`"
+        )
+    };
+    message.push_str(": ");
+    message.push_str(&note);
+    err
 }
 
 fn check_unresolved_variant_deferrals(
@@ -1829,8 +1780,7 @@ fn check_unresolved_variant_deferrals(
 /// Build a module's `SchemeEnv` from its own generalized function types, plus
 /// its imported schemes and the built-in prelude. Split out of
 /// `check_impl_with_report` to keep that function under clippy's line-count
-/// bar (metel-core#1143 pushed it just over by threading `imported_overloads`
-/// through).
+/// bar.
 fn build_module_scheme_env(
     fun_generalizations: Vec<FunGeneralization>,
     imported_schemes: &SchemeEnv,
@@ -1844,6 +1794,7 @@ fn build_module_scheme_env(
         // Applying the final module-level subst would collapse generic TypeVars that
         // happened to appear in other functions' constraints. (METEL-137)
         let mut scheme = generalize_with_names(fg.fun_ty, &fg.env_fvs, &fg.name_map)
+            .with_evidence_vars(&fg.evidence_vars)
             .with_row_remainders(&fg.row_remainders)
             .with_row_view_consumes(&fg.row_view_consumes)
             .with_bounds(&fg.bounds)
@@ -1897,7 +1848,156 @@ fn early_declaration_checks(
     identity: FrozenIdentity<'_>,
 ) -> Result<(), MetelError> {
     enforce_native_stdlib_only(program, current_module_path)?;
-    check_impl_parameter_names(program, &identity.binding_spans.method_params())
+    check_impl_parameter_names(program, &identity.binding_spans.method_params())?;
+    check_impl_parameters_determined(program)
+}
+
+/// An `extend` block's type parameter must be one a use of the block can fix: the target or the implemented
+/// aspect's arguments name it, or an associated-type equality, a bound's aspect arguments or a row equation on
+/// a parameter so determined does (`C` in `extend<C, F> W<F> where F: Step<Out = C>`, metel-core#2376).
+/// Anything else is a type no call can say (`T0002`).
+fn check_impl_parameters_determined(program: &Program) -> Result<(), MetelError> {
+    for decl in &program.decls {
+        let Decl::Impl(block) = decl else { continue };
+        if block.generics.is_empty() {
+            continue;
+        }
+        // A target no method lookup reaches has its own, more specific diagnostic.
+        reject_unregisterable_impl_target(block)?;
+        let mut determined: std::collections::HashSet<String> = std::collections::HashSet::new();
+        type_expr_names(&block.target_type, &mut determined);
+        for argument in &block.aspect_type_args {
+            type_expr_names(argument, &mut determined);
+        }
+        // A determined parameter determines what its bounds and row equations name, to a fixpoint.
+        loop {
+            let before = determined.len();
+            for generic in &block.generics {
+                if determined.contains(&generic.name) {
+                    bounds_names(&generic.bounds, &mut determined);
+                }
+            }
+            if let Some(clause) = &block.where_clause {
+                for constraint in &clause.constraints {
+                    if determined.contains(&constraint.name) {
+                        bounds_names(&constraint.bounds, &mut determined);
+                    }
+                }
+                for equation in &clause.row_equations {
+                    if determined.contains(&equation.var) {
+                        for (_, ty) in &equation.fields {
+                            type_expr_names(ty, &mut determined);
+                        }
+                        determined.extend(equation.tail.var.iter().cloned());
+                    }
+                }
+            }
+            if determined.len() == before {
+                break;
+            }
+        }
+        if let Some(generic) = block
+            .generics
+            .iter()
+            .find(|generic| !determined.contains(&generic.name))
+        {
+            return Err(MetelError::type_error(
+                TypeErrorCode::T0002,
+                format!(
+                    "type parameter `{}` of this `extend` block is not determined by its uses: the \
+                     target does not name it, and no associated-type equality or bound argument on a \
+                     parameter the target names does, so no call can say what it is",
+                    generic.name
+                ),
+                &block.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The names a bound list writes: its aspects' arguments, associated-type equalities and row fields.
+fn bounds_names(bounds: &[crate::data::ast::Bound], names: &mut std::collections::HashSet<String>) {
+    for bound in bounds {
+        match &bound.head {
+            crate::data::ast::BoundHead::Aspect(aspect) => type_expr_names(aspect, names),
+            crate::data::ast::BoundHead::Row(row) => {
+                for field in &row.fields {
+                    if let Some(ty) = &field.ty {
+                        type_expr_names(ty, names);
+                    }
+                }
+            }
+        }
+        for (_, ty) in &bound.assoc_bindings {
+            type_expr_names(ty, names);
+        }
+    }
+}
+
+/// Every name a type expression writes as a type or a row variable.
+fn type_expr_names(ty: &crate::data::ast::TypeExpr, names: &mut std::collections::HashSet<String>) {
+    use crate::data::ast::TypeExpr;
+    match ty {
+        TypeExpr::Named(name, arguments, _) => {
+            names.insert(name.clone());
+            for argument in arguments {
+                type_expr_names(argument, names);
+            }
+        }
+        TypeExpr::Record(fields) => {
+            for (_, field) in fields {
+                type_expr_names(field, names);
+            }
+        }
+        TypeExpr::OpenRecord(fields, tail) => {
+            for (_, field) in fields {
+                type_expr_names(field, names);
+            }
+            names.extend(tail.var.iter().cloned());
+        }
+        TypeExpr::Array(inner)
+        | TypeExpr::SizedArray(inner, _)
+        | TypeExpr::Reference(inner)
+        | TypeExpr::MutReference(inner)
+        | TypeExpr::RowArgLiteral(inner) => type_expr_names(inner, names),
+        TypeExpr::Fun {
+            params,
+            return_type,
+            ..
+        } => {
+            for param in params {
+                type_expr_names(param, names);
+            }
+            if let Some(result) = return_type {
+                type_expr_names(result, names);
+            }
+        }
+        TypeExpr::ImplAspect { bound, .. } => type_expr_names(bound, names),
+        TypeExpr::DynAspect { bound, markers, .. } => {
+            type_expr_names(bound, names);
+            for marker in markers {
+                type_expr_names(marker, names);
+            }
+        }
+        TypeExpr::Projection { base, .. } => type_expr_names(base, names),
+        TypeExpr::RecordProjection { path, args, .. } => {
+            names.extend(path.iter().cloned());
+            for argument in args {
+                type_expr_names(argument, names);
+            }
+        }
+        TypeExpr::OpenRecordProjection {
+            path, args, tail, ..
+        } => {
+            names.extend(path.iter().cloned());
+            for argument in args {
+                type_expr_names(argument, names);
+            }
+            names.extend(tail.var.iter().cloned());
+        }
+        TypeExpr::RowArg(tail) => names.extend(tail.var.iter().cloned()),
+    }
 }
 
 /// RFC-0223 legality-4 (T0042): an aspect method has one set of parameter names, so every impl method
@@ -1976,6 +2076,7 @@ fn seed_identity(ctx: &mut InferContext, program: &Program, identity: FrozenIden
     ctx.set_method_params(identity.binding_spans.method_params());
     if let Some(filename) = module_file {
         ctx.set_callee_params(identity.binding_spans.callee_params_in_file(filename));
+        ctx.set_callee_defaults(identity.binding_spans.callee_defaults_in_file(filename));
     }
 }
 
@@ -1999,26 +2100,10 @@ fn scheme_param_ids(
         .collect()
 }
 
-fn overloaded_fun_names(program: &Program) -> HashSet<String> {
-    let mut seen = HashSet::new();
-    let mut overloaded = HashSet::new();
-    for decl in &program.decls {
-        if let Decl::Fun(fun) = decl
-            && !seen.insert(fun.name.as_str())
-        {
-            overloaded.insert(fun.name.clone());
-        }
-    }
-    overloaded
-}
-
 /// What a module's scheme names resolve through: its own declarations, its import scope, and
 /// the binder spans the identity pass recorded.
 struct SchemeOrigins<'a> {
     module: &'a [String],
-    /// Names this module declares more than once: an overload set, which has no single
-    /// declaration of its own to name (ADR-0042), so such a name denotes what it extends.
-    overloaded: HashSet<String>,
     symbols: Option<&'a crate::identity::symbols::SymbolMap>,
     scopes: Option<
         &'a HashMap<Vec<String>, crate::pipeline::name_resolution::name_resolver::ModuleScope>,
@@ -2028,7 +2113,6 @@ struct SchemeOrigins<'a> {
 
 impl<'a> SchemeOrigins<'a> {
     fn new(
-        program: &Program,
         module: &'a [String],
         symbols: Option<&'a crate::identity::symbols::SymbolMap>,
         scopes: Option<
@@ -2038,7 +2122,6 @@ impl<'a> SchemeOrigins<'a> {
     ) -> Self {
         Self {
             module,
-            overloaded: overloaded_fun_names(program),
             symbols,
             scopes,
             binding_spans: identity.binding_spans,
@@ -2049,10 +2132,7 @@ impl<'a> SchemeOrigins<'a> {
     /// explicit import, then a glob (user globs before the `std::core` auto-glob).
     fn value_symbol(&self, name: &str) -> Option<crate::identity::symbols::SymbolId> {
         let symbols = self.symbols?;
-        if !self.overloaded.contains(name)
-            && let Some(id) =
-                symbols.get(&(self.module.to_vec(), Namespace::Value, name.to_string()))
-        {
+        if let Some(id) = symbols.get(&(self.module.to_vec(), Namespace::Value, name.to_string())) {
             return Some(*id);
         }
         let scope = self.scopes?.get(self.module)?;

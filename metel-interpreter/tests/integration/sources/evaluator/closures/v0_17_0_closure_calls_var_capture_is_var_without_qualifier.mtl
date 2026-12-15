@@ -1,0 +1,11 @@
+// RFC-0262 (legality-30): calling a captured `var` function mutates it, which is `var` evidence, so the literal is `var`.
+fun counter() -> var fun(i32): i32 {
+    var n := 0i32;
+    [n] var |x: i32| -> i32 { n = n + x; n }
+}
+fun main() {
+    let c := counter();
+    let h := [c] |x: i32| -> i32 { c(x) };
+    assert(h(1i32) == 1i32);
+    assert(h(1i32) == 2i32);
+}

@@ -1,0 +1,8 @@
+fun pad(text: String, width: i64 := 8) -> String {
+    text
+}
+
+fun main() {
+    let g := pad;
+    let _ := g("x", ..);
+}

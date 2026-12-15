@@ -1,0 +1,2 @@
+[options]
+spec = ["spec.types.generics.row-bounds.legality-4", "spec.types.generics.row-binders.legality-1", "spec.types.generics.row-binders.legality-2", "spec.types.generics.open-rows.legality-1", "spec.types.generics.field-wise-row-constraints.legality-1", "spec.types.tuples.legality-4"]

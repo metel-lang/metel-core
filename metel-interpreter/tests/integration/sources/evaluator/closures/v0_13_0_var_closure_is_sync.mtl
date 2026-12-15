@@ -1,0 +1,11 @@
+// Skipped until the `Sync` aspect exists (#805): today `needs_sync` is rejected as an unknown aspect, whatever the closure is.
+// RFC-0262 (legality-14): a closure's Send/Sync is the aggregate rule over its captures. The capability is
+// no input: a `var` closure needs `&var self` to be called, which a shared reference cannot supply.
+fun needs_sync<T: Sync>(x: T) -> () {
+}
+
+fun main() {
+    var n := 0;
+    let m := [n] var || { n = n + 1; n };
+    needs_sync(m);
+}

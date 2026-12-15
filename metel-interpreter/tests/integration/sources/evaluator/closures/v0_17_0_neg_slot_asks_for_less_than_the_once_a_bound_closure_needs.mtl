@@ -1,0 +1,10 @@
+// RFC-0262 (legality-8): a closure that consumes a capture is `once`. Where the slot it is passed to asks for less,
+// the error names the binding, the capture, and the two ways out.
+fun call_twice(f: fun(): i64) -> i64 { f() + f() }
+fun take(s: String) -> i64 { 1 }
+
+fun main() {
+    let s := "a".to_string();
+    let g := [s] || { take(s) };
+    call_twice(g);
+}

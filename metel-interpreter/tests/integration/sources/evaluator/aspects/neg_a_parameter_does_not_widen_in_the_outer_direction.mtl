@@ -1,0 +1,7 @@
+// metel-core#2159: a parameter widens in the reverse direction: a function that calls its argument twice
+// cannot stand where a `once` argument is passed.
+fun use_many(f: fun(i64): i64) -> i64 { f(1) + f(1) }
+
+fun main() {
+    let h: fun(once fun(i64): i64): i64 := use_many;
+}

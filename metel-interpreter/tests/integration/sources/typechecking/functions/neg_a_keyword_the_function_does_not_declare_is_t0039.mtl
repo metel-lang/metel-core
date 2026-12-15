@@ -1,0 +1,5 @@
+fun area(width: i64, height: i64) -> i64 { width * height }
+
+fun main() {
+    let _ := area(depth = 2);
+}

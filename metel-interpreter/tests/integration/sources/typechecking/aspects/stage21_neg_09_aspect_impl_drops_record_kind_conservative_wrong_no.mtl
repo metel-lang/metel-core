@@ -1,11 +1,10 @@
-// RFC-0129 legality-13, conservative wrong-no. `<record T>` -> `<T>` is a safe
-// widening: a plain `<T>` impl accepts every record the aspect admits. The
-// minimal structural-equality rule still rejects it; RFC-0129's deferred
-// admissible-domain-inclusion extension will accept it. Flip to a positive
-// fixture when that lands.
+// RFC-0129 legality-13, conservative wrong-no. Dropping the aspect's row bound (`<T: .{ .x: i64, .. }>`
+// -> `<T>`) is a safe widening: a plain `<T>` impl accepts every type the aspect admits. The
+// minimal structural-equality rule still rejects it; RFC-0129's deferred admissible-domain-inclusion
+// extension will accept it. Flip to a positive fixture when that lands.
 
 aspect Inspect {
-    fun keep<record T>(&self, value: T) -> T;
+    fun keep<T: .{ .x: i64, .. }>(&self, value: T) -> T;
 }
 
 struct Holder {}

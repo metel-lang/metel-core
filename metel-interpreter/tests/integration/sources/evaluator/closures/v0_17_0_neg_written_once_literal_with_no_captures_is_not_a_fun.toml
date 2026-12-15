@@ -1,0 +1,9 @@
+[options]
+skip = "pending: #2526"
+error = ["T0001"]
+spec = ["spec.functions.callable-types.legality-4", "spec.functions.closures.legality-8"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "cannot unify once fun(): i64 with fun(): i64"

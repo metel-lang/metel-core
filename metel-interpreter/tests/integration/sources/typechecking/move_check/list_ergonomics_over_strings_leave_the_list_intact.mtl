@@ -1,0 +1,30 @@
+// metel-core#2345: `map`, `filter`, `fold`, `find` and `concat` read each element of a borrowed list as a copy, so
+// over non-`Copy` elements the list stays whole and usable after every call.
+fun shout(s: String) -> String { "${s}!" }
+fun long(s: String) -> boolean { s.len() > 2 }
+fun total(n: i64, s: String) -> i64 { n + s.len() }
+fun text(o: Option<String>) -> String {
+    match (o) {
+        Option::Some { value } => value,
+        Option::None => "",
+    }
+}
+
+fun main() {
+    var words: List<String> := List::new();
+    words.push("ab");
+    words.push("abc");
+    words.push("abcd");
+    let loud := words.map(shout);
+    assert(loud.len() == 3);
+    assert(text(loud.get(0)) == "ab!");
+    let kept := words.filter(long);
+    assert(kept.len() == 2);
+    assert(words.fold(0, total) == 9);
+    assert(text(words.find(long)) == "abc");
+    let both := words.concat(&kept);
+    assert(both.len() == 5);
+    assert(text(both.get(4)) == "abcd");
+    assert(words.len() == 3);
+    assert(text(words.get(2)) == "abcd");
+}

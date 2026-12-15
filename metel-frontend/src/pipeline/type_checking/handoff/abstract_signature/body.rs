@@ -1,5 +1,10 @@
 use super::super::ResolvedInferenceFacts;
 use super::{AbstractSignature, AbstractType, SignatureFreezer, ordered_variables};
+use crate::data::typed_ast::CallOrder;
+use std::borrow::Cow;
+
+type BoundArguments<'expr> = (Cow<'expr, [Expr]>, Option<Vec<usize>>);
+
 use crate::data::abstract_body::{
     AbstractArgument, AbstractBinding, AbstractBlock, AbstractBody, AbstractBodyPreparation,
     AbstractBound, AbstractCall, AbstractCapture, AbstractCaptureMode, AbstractClosure,
@@ -11,7 +16,7 @@ use crate::data::ast::{AssignOp, AssignTarget, Decl, Expr, FunDecl, Pattern, Spa
 use crate::identity::FrozenIdentity;
 use crate::ownership::place::Projection;
 use crate::pipeline::type_checking::type_engine::{
-    InferType, OverloadTable, TypeDefinitionRegistry, TypeScheme, TypeVar, VisibleTypeKind,
+    InferType, TypeDefinitionRegistry, TypeScheme, TypeVar, VisibleTypeKind,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -42,10 +47,12 @@ struct BodyFreezer<'a, 'return_type> {
     /// declaration's and these.
     widened: &'a HashMap<crate::identity::BindingId, AbstractType>,
     loop_results: RefCell<Vec<AbstractType>>,
+    /// Every variant of the enum a translated variant pattern names, keyed by that variant: what the
+    /// exhaustiveness check of a match whose arms nest variant patterns needs (metel-core#2090).
+    variant_siblings: RefCell<HashMap<crate::identity::VariantId, Vec<crate::identity::VariantId>>>,
     registry: &'a TypeDefinitionRegistry,
-    /// The defining module's overload table, to identify which overload a call selects.
-    overloads: &'a OverloadTable,
     nominal_ownership: &'a RefCell<Vec<crate::data::abstract_body::AbstractNominalOwnership>>,
+    non_exhaustive: &'a RefCell<Option<Span>>,
 }
 
 // arch-implements: ["arch.move-check.requirement-4"]
@@ -56,24 +63,27 @@ pub(in crate::pipeline::type_checking) fn prepare_abstract_body(
     facts: &ResolvedInferenceFacts,
     identity: FrozenIdentity<'_>,
     registry: &TypeDefinitionRegistry,
-    overloads: &OverloadTable,
 ) -> AbstractBodyPreparation {
     if signature.facts.is_none() {
         return AbstractBodyPreparation::Pending {
             reason: "definition fact environment is not fully retained".to_string(),
         };
     }
-    match freeze_body(
+    let non_exhaustive = RefCell::new(None);
+    match freeze_body(BodyInputs {
         signature,
         scheme,
         declaration,
         facts,
         identity,
         registry,
-        overloads,
-    ) {
+        non_exhaustive: &non_exhaustive,
+    }) {
         Ok(body) => AbstractBodyPreparation::Typed(body),
-        Err(reason) => AbstractBodyPreparation::Pending { reason },
+        Err(reason) => match non_exhaustive.into_inner() {
+            Some(span) => AbstractBodyPreparation::NonExhaustiveMatch { span },
+            None => AbstractBodyPreparation::Pending { reason },
+        },
     }
 }
 
@@ -91,27 +101,11 @@ struct BodyInputs<'a> {
     facts: &'a ResolvedInferenceFacts,
     identity: FrozenIdentity<'a>,
     registry: &'a TypeDefinitionRegistry,
-    overloads: &'a OverloadTable,
+    /// Where a `match` that certainly misses a case is (metel-core#2429).
+    non_exhaustive: &'a RefCell<Option<Span>>,
 }
 
-fn freeze_body(
-    signature: &AbstractSignature,
-    scheme: &TypeScheme,
-    declaration: &FunDecl,
-    facts: &ResolvedInferenceFacts,
-    identity: FrozenIdentity<'_>,
-    registry: &TypeDefinitionRegistry,
-    overloads: &OverloadTable,
-) -> Result<AbstractBody, String> {
-    let inputs = BodyInputs {
-        signature,
-        scheme,
-        declaration,
-        facts,
-        identity,
-        registry,
-        overloads,
-    };
+fn freeze_body(inputs: BodyInputs<'_>) -> Result<AbstractBody, String> {
     let mut widened = HashMap::new();
     for _ in 0..REASSIGNMENT_ATTEMPTS {
         let (body, observed) = freeze_body_with(inputs, &widened)?;
@@ -140,7 +134,7 @@ fn freeze_body_with(
         facts,
         identity,
         registry,
-        overloads,
+        non_exhaustive,
     } = inputs;
     let source_order: Vec<_> = declaration
         .generics
@@ -186,9 +180,10 @@ fn freeze_body_with(
         reassigned: &reassigned,
         widened,
         loop_results: RefCell::new(Vec::new()),
+        variant_siblings: RefCell::new(HashMap::new()),
         registry,
-        overloads,
         nominal_ownership: &nominal_ownership,
+        non_exhaustive,
     };
     if parameters.len() != declaration.params.len() {
         return Err("definition parameter count disagrees with its abstract signature".to_string());
@@ -219,30 +214,10 @@ fn freeze_body_with(
 }
 
 impl BodyFreezer<'_, '_> {
-    /// Whether a `record` that takes no type arguments has `aspect`, decided the way a concrete body decides it
-    /// (metel-core#1752): its ownership does not depend on any abstract parameter, so the stored rules being
-    /// unable to represent the row impl that matches a record's fields is not a reason to leave it undecided in a
-    /// generic body.
-    fn closed_nominal_aspect(
-        &self,
-        name: &str,
-        identity: &crate::data::types::NominalId,
-        arguments: &[AbstractType],
-        aspect: &str,
-    ) -> Option<bool> {
-        if !arguments.is_empty() || !self.registry.is_record_struct(identity) {
-            return None;
-        }
-        // The aspect is the standard library's, never a same-named aspect a user declared.
-        let module = ["std".to_string(), "core".to_string()];
-        let ty = crate::data::types::Type::Named(name.to_string(), Vec::new(), identity.clone());
-        Some(self.registry.type_satisfies_aspect(&module, &ty, aspect))
-    }
-
     fn retain_nominal_ownership(&self, ty: &AbstractType) {
         match ty {
             AbstractType::Named {
-                name,
+                name: _,
                 identity,
                 arguments,
             } => {
@@ -256,9 +231,6 @@ impl BodyFreezer<'_, '_> {
                                 aspect,
                                 self.signature.facts.as_deref().unwrap_or_default(),
                             )
-                            .or_else(|| {
-                                self.closed_nominal_aspect(name, identity, arguments, aspect)
-                            })
                             .map_or(
                                 crate::data::abstract_body::AbstractNominalAspect::Conditional,
                                 crate::data::abstract_body::AbstractNominalAspect::Proven,
@@ -267,7 +239,7 @@ impl BodyFreezer<'_, '_> {
                     retained.push(crate::data::abstract_body::AbstractNominalOwnership {
                         ty: ty.clone(),
                         copy: decide(self.registry.implicit_aspect_name()),
-                        drop: decide("Drop"),
+                        drop: decide("Deinit"),
                     });
                 }
                 drop(retained);
@@ -480,17 +452,6 @@ impl BodyFreezer<'_, '_> {
     fn for_in(&self, loop_stmt: &crate::data::ast::ForInStmt) -> Result<AbstractStatement, String> {
         let iterable = self.expression(&loop_stmt.iterable)?;
         let (iterable_type, _) = peel_references(&iterable.ty);
-        let (element, mode) = match iterable_type {
-            AbstractType::Array(element) => (
-                element.as_ref(),
-                crate::data::abstract_body::AbstractIterationMode::BorrowedArrayElement,
-            ),
-            AbstractType::SizedArray(element, _) => (
-                element.as_ref(),
-                crate::data::abstract_body::AbstractIterationMode::OwnedArrayElement,
-            ),
-            _ => return Err("abstract iteration dispatch facts are not yet retained".to_string()),
-        };
         let recorded = self
             .facts
             .definition_binding_type(&loop_stmt.span)
@@ -499,7 +460,24 @@ impl BodyFreezer<'_, '_> {
             .types
             .freeze(recorded)
             .map_err(|error| error.to_string())?;
-        if &recorded != element {
+        // As in a non-generic body: a `[T]` binding is an element of a borrowed view; every other
+        // iterable, `[T; N]`, `List<T>`, `Range` or a user `Iterable<T>`, binds the owned element its
+        // `next` yields, and the loop does not consume the iterable.
+        let (element, mode) = match iterable_type {
+            AbstractType::Array(element) => (
+                Some(element.as_ref()),
+                crate::data::abstract_body::AbstractIterationMode::BorrowedArrayElement,
+            ),
+            AbstractType::SizedArray(element, _) => (
+                Some(element.as_ref()),
+                crate::data::abstract_body::AbstractIterationMode::OwnedElement,
+            ),
+            _ => (
+                None,
+                crate::data::abstract_body::AbstractIterationMode::OwnedElement,
+            ),
+        };
+        if element.is_some_and(|element| &recorded != element) {
             return Err("iteration binding disagrees with its retained element type".to_string());
         }
         let binding = self.binding(&loop_stmt.binding, &loop_stmt.span, recorded)?;
@@ -778,7 +756,7 @@ impl BodyFreezer<'_, '_> {
             .ok_or("a nested variant or struct pattern fact is not retained")?;
         match &fact.kind {
             DefinitionMatchPatternKind::Variant(identity) => Ok(AbstractMatchPattern::Variant {
-                identity: *identity,
+                identity: self.retain_variant_siblings(*identity, &fact.enum_variants),
                 bindings: fact
                     .bindings
                     .iter()
@@ -913,7 +891,7 @@ impl BodyFreezer<'_, '_> {
                     .iter()
                     .all(|label| fields.iter().any(|(name, _)| name == label))
             {
-                // A `<record T: { x, .. }>` bound establishes the selected
+                // A `<T: { x, .. }>` bound establishes the selected
                 // fields but not an independently nameable remainder. Retain
                 // that unknown tail as T itself. Only a trailing `..` may
                 // discard it: a bound does not establish an independently
@@ -991,7 +969,7 @@ impl BodyFreezer<'_, '_> {
         };
         if !matches!(
             self.registry.visible_type_kind_by_id(id),
-            Some(VisibleTypeKind::Record | VisibleTypeKind::Struct)
+            Some(VisibleTypeKind::Struct)
         ) {
             return Ok(None);
         }
@@ -1109,7 +1087,7 @@ impl BodyFreezer<'_, '_> {
                     }
                 }
             }
-            InferType::Residual { brand, fields } => AbstractType::Residual {
+            InferType::Residual { brand, fields, .. } => AbstractType::Residual {
                 brand: brand.clone(),
                 fields: fields
                     .iter()
@@ -1119,7 +1097,12 @@ impl BodyFreezer<'_, '_> {
                     })
                     .collect::<Result<_, _>>()?,
             },
-            InferType::Dyn { aspect, type_args } => AbstractType::Dyn {
+            InferType::Dyn {
+                aspect,
+                type_args,
+                aspect_id,
+            } => AbstractType::Dyn {
+                aspect_id: *aspect_id,
                 aspect: aspect.clone(),
                 arguments: type_args
                     .iter()
@@ -1170,6 +1153,9 @@ impl BodyFreezer<'_, '_> {
         let kind = match expression {
             Expr::Ident(name, span) => self.identifier(name, span)?,
             Expr::Literal(literal, _) => AbstractExprKind::Literal(literal.clone()),
+            Expr::ParamAbsent { .. } | Expr::UnaryOp(UnaryOp::Omitted, _, _) => {
+                self.default_parameter_form(expression)?
+            }
             Expr::Path(_, _, span) => self.selected_path(span)?,
             Expr::ResolvedPath {
                 symbol_id: Some(id),
@@ -1186,7 +1172,7 @@ impl BodyFreezer<'_, '_> {
             Expr::RecordLiteral { fields, spread, .. } => {
                 self.record_literal(fields, spread.as_ref())?
             }
-            Expr::StructLiteral { fields, .. } => self.struct_literal(fields)?,
+            Expr::StructLiteral { fields, .. } => self.struct_literal(fields, &ty)?,
             Expr::RecordProjection {
                 path_span, fields, ..
             } => self.record_projection(path_span, fields)?,
@@ -1228,10 +1214,16 @@ impl BodyFreezer<'_, '_> {
                 return self.selection(self.index(object, index, &ty)?, ty, expression);
             }
             Expr::Call {
-                callee, args, span, ..
+                callee,
+                args,
+                span,
+                input_first,
+                ..
             } => {
-                let (kind, retained) = self.call_expression(callee, args, span, &ty)?;
-                return self.finish_expression(retained.unwrap_or(ty), kind, expression.span());
+                if let Some(method) = self.facts.definition_callable_call(span) {
+                    return self.callable_call(callee, method, args, span, ty);
+                }
+                return self.call_or_construction(callee, args, span, ty, *input_first);
             }
             Expr::FieldAccess {
                 object,
@@ -1243,16 +1235,9 @@ impl BodyFreezer<'_, '_> {
                 method,
                 args,
                 span,
+                input_first,
                 ..
-            } => {
-                if self.facts.definition_array_length(span) {
-                    AbstractExprKind::ArrayLength(Box::new(self.expression(receiver)?))
-                } else {
-                    let (kind, retained) =
-                        self.method_expression(receiver, method, args, span, &ty)?;
-                    return self.finish_expression(retained.unwrap_or(ty), kind, expression.span());
-                }
-            }
+            } => return self.method_or_length(receiver, method, args, span, ty, *input_first),
             Expr::Match(matched) => self.match_expression(matched, &ty)?,
             Expr::PropagateError { expr, span } => self.propagate_error(expr, span)?,
             Expr::Return(_)
@@ -1272,53 +1257,24 @@ impl BodyFreezer<'_, '_> {
         callee: &Expr,
         args: &'e [Expr],
         span: &Span,
-    ) -> Result<std::borrow::Cow<'e, [Expr]>, String> {
-        use super::super::super::keyword_binding::{
-            has_keyword, positional_for_call, positional_for_entry,
-        };
+    ) -> Result<BoundArguments<'e>, String> {
+        use super::super::super::keyword_binding::{has_keyword, positional_for_call};
         if !has_keyword(args) {
-            return Ok(std::borrow::Cow::Borrowed(args));
-        }
-        if let Some(name) = super::super::super::overload::callee_name(callee)
-            && let Some(entries) = self.overloads.get(name)
-        {
-            // The retained contract holds the selected candidate's parameter types, which identify
-            // the candidate whose names the keywords bound against.
-            let contract = self
-                .facts
-                .definition_call_types()
-                .get(span)
-                .ok_or("call selection contract is not retained")?;
-            let AbstractType::Function { parameters, .. } = self
-                .types
-                .freeze(contract)
-                .map_err(|error| error.to_string())?
-            else {
-                return Err("call has no retained callable contract".to_string());
-            };
-            let types: Vec<_> = parameters
-                .iter()
-                .map(|parameter| match parameter {
-                    AbstractType::Concrete(ty) => Some(ty.clone()),
-                    _ => None,
-                })
-                .collect::<Option<_>>()
-                .ok_or("overloaded call has a non-concrete retained contract")?;
-            let entry = crate::pipeline::type_checking::overload::select(entries, &types)
-                .ok_or("overloaded call selection is not retained")?;
-            return positional_for_entry(name, entry, args, span)
-                .map(|positional| std::borrow::Cow::Owned(positional.args))
-                .map_err(|error| error.to_string());
+            return Ok((Cow::Borrowed(args), None));
         }
         let names = self
             .identity
             .binding_spans
             .get(callee.span())
-            .and_then(crate::identity::BindingId::as_global)
-            .and_then(|symbol| self.identity.binding_spans.callee_params(symbol));
+            .and_then(|binding| self.identity.binding_spans.callee_params(binding));
+        let defaults = self
+            .identity
+            .binding_spans
+            .get(callee.span())
+            .and_then(|binding| self.identity.binding_spans.callee_defaults(binding));
         let methods = self.identity.binding_spans.method_params();
-        positional_for_call(callee, args, span, names, &methods)
-            .map(|positional| std::borrow::Cow::Owned(positional.args))
+        positional_for_call(callee, args, span, names, defaults, &methods)
+            .map(|positional| (Cow::Owned(positional.args), positional.written_to_param))
             .map_err(|error| error.to_string())
     }
 
@@ -1329,10 +1285,10 @@ impl BodyFreezer<'_, '_> {
         method: &str,
         args: &'e [Expr],
         span: &Span,
-    ) -> Result<std::borrow::Cow<'e, [Expr]>, String> {
+    ) -> Result<BoundArguments<'e>, String> {
         use super::super::super::keyword_binding::{has_keyword, positional_for_method};
         if !has_keyword(args) {
-            return Ok(std::borrow::Cow::Borrowed(args));
+            return Ok((Cow::Borrowed(args), None));
         }
         let methods = self.identity.binding_spans.method_params();
         // Methods of one name that declare different names are told apart by the receiver's type.
@@ -1356,7 +1312,7 @@ impl BodyFreezer<'_, '_> {
             None
         };
         positional_for_method(method, args, span, &methods, head.as_deref())
-            .map(|positional| std::borrow::Cow::Owned(positional.args))
+            .map(|positional| (Cow::Owned(positional.args), positional.written_to_param))
             .map_err(|error| error.to_string())
     }
 
@@ -1388,6 +1344,131 @@ impl BodyFreezer<'_, '_> {
             Some(DefinitionPathFact::UnitVariant(id)) => Ok(AbstractExprKind::UnitVariant(*id)),
             None => Err("value path selection contract is not retained".to_string()),
         }
+    }
+
+    /// Records `siblings`, every variant of `identity`'s enum, for the exhaustiveness check; returns `identity`.
+    fn retain_variant_siblings(
+        &self,
+        identity: crate::identity::VariantId,
+        siblings: &[crate::identity::VariantId],
+    ) -> crate::identity::VariantId {
+        if !siblings.is_empty() {
+            self.variant_siblings
+                .borrow_mut()
+                .insert(identity, siblings.to_vec());
+        }
+        identity
+    }
+
+    /// Whether the pattern rows cover every value, column by column (metel-core#2090): a record column is
+    /// split into its fields, a variant column into its enum's variants, a boolean column into `true` and
+    /// `false`. Conservative: a column it cannot split (a refutable array, another literal) is covered only
+    /// by the rows that are irrefutable there, so `false` means "not shown covered", never "shown missing".
+    fn arms_cover(&self, rows: &[Vec<&crate::data::abstract_body::AbstractMatchPattern>]) -> bool {
+        use crate::data::abstract_body::AbstractMatchPattern;
+        let Some(width) = rows.first().map(Vec::len) else {
+            return false;
+        };
+        if width == 0 {
+            return true;
+        }
+        let heads = || rows.iter().map(|row| row[0]);
+        if heads().any(|head| matches!(head, AbstractMatchPattern::Record(_))) {
+            return self.arms_cover(&split_record_column(rows));
+        }
+        let specialized = |keep: &dyn Fn(&AbstractMatchPattern) -> bool| {
+            rows.iter()
+                .filter(|row| row[0].is_irrefutable() || keep(row[0]))
+                .map(|row| row[1..].to_vec())
+                .collect::<Vec<_>>()
+        };
+        if let Some(variant) = heads().find_map(|head| match head {
+            AbstractMatchPattern::Variant { identity, .. } => Some(*identity),
+            _ => None,
+        }) {
+            let Some(siblings) = self.variant_siblings.borrow().get(&variant).cloned() else {
+                return false;
+            };
+            // A variant pattern binds its payload fields only, so it covers its whole variant.
+            return siblings.iter().all(|sibling| {
+                self.arms_cover(&specialized(&|head| {
+                    matches!(head, AbstractMatchPattern::Variant { identity, .. } if identity == sibling)
+                }))
+            });
+        }
+        let boolean = |value: bool| move |head: &AbstractMatchPattern| matches!(head, AbstractMatchPattern::Literal(crate::data::ast::Literal::Boolean(b)) if *b == value);
+        if heads().any(|head| boolean(true)(head) || boolean(false)(head)) {
+            return self.arms_cover(&specialized(&boolean(true)))
+                && self.arms_cover(&specialized(&boolean(false)));
+        }
+        self.arms_cover(&specialized(&|_| false))
+    }
+
+    /// Whether a match the coverage check could not show exhaustive certainly misses a case, so it is
+    /// `T0008` at the definition, as it is in a body without type parameters (metel-core#2429). Only the
+    /// plain shapes are decided: every arm a variant pattern of one enum, with a missing variant that has no
+    /// fields (one with fields may be uninhabited for some type argument), or every arm a `true` or `false`.
+    fn note_certain_miss(
+        &self,
+        scrutinee: &crate::data::abstract_body::AbstractExpr,
+        matched: &crate::data::ast::MatchExpr,
+        covered: &std::collections::HashSet<crate::identity::VariantId>,
+        covers_both_booleans: bool,
+    ) {
+        if self.certainly_misses_a_case(&scrutinee.ty, &matched.arms, covered, covers_both_booleans)
+        {
+            self.non_exhaustive.replace(Some(matched.span.clone()));
+        }
+    }
+
+    fn certainly_misses_a_case(
+        &self,
+        scrutinee: &AbstractType,
+        arms: &[crate::data::ast::MatchArm],
+        covered: &std::collections::HashSet<crate::identity::VariantId>,
+        covers_both_booleans: bool,
+    ) -> bool {
+        use super::super::super::type_engine::DefinitionMatchPatternKind;
+        let kinds: Option<Vec<_>> = arms
+            .iter()
+            .map(|arm| {
+                self.facts
+                    .definition_match_pattern(&arm.span)
+                    .map(|fact| &fact.kind)
+            })
+            .collect();
+        let Some(kinds) = kinds else {
+            return false;
+        };
+        let scrutinee = match scrutinee {
+            AbstractType::Reference(inner) | AbstractType::MutReference(inner) => inner.as_ref(),
+            other => other,
+        };
+        if *scrutinee == AbstractType::Concrete(crate::data::types::Type::Boolean) {
+            return kinds.iter().all(|kind| {
+                matches!(
+                    kind,
+                    DefinitionMatchPatternKind::Literal(crate::data::ast::Literal::Boolean(_))
+                )
+            }) && !covers_both_booleans;
+        }
+        let AbstractType::Named { identity, .. } = scrutinee else {
+            return false;
+        };
+        if !kinds
+            .iter()
+            .all(|kind| matches!(kind, DefinitionMatchPatternKind::Variant(_)))
+        {
+            return false;
+        }
+        identity
+            .get()
+            .and_then(|id| self.registry.enum_info_by_id(id))
+            .is_some_and(|info| {
+                info.variants.iter().any(|variant| {
+                    variant.fields.is_empty() && variant.id.is_some_and(|id| !covered.contains(&id))
+                })
+            })
     }
 
     fn match_expression(
@@ -1460,7 +1541,7 @@ impl BodyFreezer<'_, '_> {
                     variants.insert(*identity);
                     required_variants.clone_from(&fact.enum_variants);
                     AbstractMatchPattern::Variant {
-                        identity: *identity,
+                        identity: self.retain_variant_siblings(*identity, &fact.enum_variants),
                         bindings: fact
                             .bindings
                             .iter()
@@ -1478,13 +1559,16 @@ impl BodyFreezer<'_, '_> {
             self.check_branch_type(&mut body, result)?;
             arms.push((pattern, body));
         }
+        let rows: Vec<_> = arms.iter().map(|(pattern, _)| vec![pattern]).collect();
         let exhaustive = catch_all
             || (scrutinee.ty == AbstractType::Concrete(crate::data::types::Type::Boolean)
                 && covers_true
                 && covers_false)
             || (!required_variants.is_empty()
-                && required_variants.iter().all(|id| variants.contains(id)));
+                && required_variants.iter().all(|id| variants.contains(id)))
+            || self.arms_cover(&rows);
         if !exhaustive {
+            self.note_certain_miss(&scrutinee, matched, &variants, covers_true && covers_false);
             return Err("match exhaustiveness facts are not yet sufficient".to_string());
         }
         Ok(AbstractExprKind::Match {
@@ -1577,9 +1661,7 @@ impl BodyFreezer<'_, '_> {
         let Some([value, source_error]) = core_arguments(operand, SYM_TYPE_RESULT) else {
             return Err("`?` operand has no retained Result arguments".to_string());
         };
-        if target.get(1) != Some(source_error) {
-            return Err("`?` error conversion contracts are not yet retained".to_string());
-        }
+        let target_error = target.get(1).ok_or_else(propagate_incomplete)?;
         let ok = members
             .variant(SYM_TYPE_RESULT, "Ok")
             .ok_or_else(propagate_incomplete)?;
@@ -1598,6 +1680,11 @@ impl BodyFreezer<'_, '_> {
             ty: source_error.clone(),
             kind: AbstractExprKind::Binding(error_binding.identity),
             span: span.clone(),
+        };
+        let error = if target_error == source_error {
+            error
+        } else {
+            Self::converted_error(error, target_error, span)?
         };
         let failure_value = AbstractExpr {
             ty: self.return_type.clone(),
@@ -1623,6 +1710,54 @@ impl BodyFreezer<'_, '_> {
         ))
     }
 
+    /// `Target::from(error)`: the conversion `?` applies to an error whose type is not the enclosing function's
+    /// (metel-core#1770). It is the call an explicit `E2::from(error)` is: the target's static `from`, a function
+    /// item, taking the bound error by value. A type-parameter target has no declaration of its own: the
+    /// conversion is `From::from` reached through the bound the typechecker proved (`E: From<E1>`), with the
+    /// same contract, so the error is still taken by value (metel-core#2431).
+    fn converted_error(
+        error: AbstractExpr,
+        target: &AbstractType,
+        span: &Span,
+    ) -> Result<AbstractExpr, String> {
+        use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+        let unsupported = || "`?` error conversion contracts are not yet retained".to_string();
+        let owner = match target {
+            AbstractType::Named { identity, .. } => identity.get().ok_or_else(unsupported)?,
+            AbstractType::Parameter(_) => crate::identity::symbols::SYM_ASPECT_FROM,
+            _ => return Err(unsupported()),
+        };
+        let signature = AbstractType::Function {
+            parameters: vec![error.ty.clone()],
+            result: Box::new(target.clone()),
+            call: CallMultiplicity::Many,
+            usage: UseMultiplicity::Copy,
+            mutation: CallMutation::Reading,
+        };
+        let callee = AbstractExpr {
+            ty: signature.clone(),
+            kind: AbstractExprKind::StaticMember {
+                owner,
+                member: "from".to_string(),
+            },
+            span: span.clone(),
+        };
+        Ok(AbstractExpr {
+            ty: target.clone(),
+            kind: AbstractExprKind::Call(AbstractCall {
+                order: CallOrder::CalleeFirst,
+                callee: Box::new(callee),
+                signature,
+                arguments: vec![AbstractArgument {
+                    value: error,
+                    mode: AbstractPassingMode::Value,
+                }],
+                auto_dereference: false,
+            }),
+            span: span.clone(),
+        })
+    }
+
     fn finish_expression(
         &self,
         mut ty: AbstractType,
@@ -1630,6 +1765,13 @@ impl BodyFreezer<'_, '_> {
         span: &Span,
     ) -> Result<AbstractExpr, String> {
         if let AbstractExprKind::Closure(closure) = &kind {
+            // The type the typechecker kept for the literal does not carry a `once` inferred from its body
+            // (the unifier leaves the capability alone while a type variable is in it): the value does.
+            if closure.call == crate::data::types::CallMultiplicity::Once
+                && let AbstractType::Function { call, .. } = &mut ty
+            {
+                *call = crate::data::types::CallMultiplicity::Once;
+            }
             ty = AbstractType::Closure {
                 signature: Box::new(ty),
                 owned_captures: closure
@@ -1717,15 +1859,9 @@ impl BodyFreezer<'_, '_> {
                     return Err(unsupported());
                 };
                 let id = identity.get().ok_or_else(unsupported)?;
-                let templates = self
-                    .registry
-                    .struct_fields_by_id(id)
+                let (templates, params) = self
+                    .construction_templates(id, fields)
                     .ok_or_else(unsupported)?;
-                // A struct without type parameters has no entry: its fields' declared types are the contracts.
-                let params = self
-                    .registry
-                    .struct_type_params_by_id(id)
-                    .map_or(&[][..], Vec::as_slice);
                 let mut bound: Vec<Option<AbstractType>> = vec![None; params.len()];
                 for (field, value) in fields.iter().filter(|(_, value)| holds(value)) {
                     let template = templates
@@ -1750,6 +1886,39 @@ impl BodyFreezer<'_, '_> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// The declared fields and type parameters of what a struct literal builds: the struct `id`, or the one variant
+    /// of the enum `id` whose fields are exactly the literal's (metel-core#2307). `None` when neither is retained or
+    /// more than one variant has those fields. A struct without type parameters has no parameter entry: its fields'
+    /// declared types are the contracts.
+    fn construction_templates(
+        &self,
+        id: crate::identity::symbols::SymbolId,
+        fields: &[(String, AbstractExpr)],
+    ) -> Option<(
+        &[super::super::super::type_engine::FieldEntry],
+        &[crate::pipeline::type_checking::TypeVar],
+    )> {
+        if let Some(templates) = self.registry.struct_fields_by_id(id) {
+            let params = self
+                .registry
+                .struct_type_params_by_id(id)
+                .map_or(&[][..], Vec::as_slice);
+            return Some((templates, params));
+        }
+        let info = self.registry.enum_info_by_id(id)?;
+        let mut matching = info.variants.iter().filter(|variant| {
+            variant.fields.len() == fields.len()
+                && fields
+                    .iter()
+                    .all(|(name, _)| variant.fields.iter().any(|field| &field.name == name))
+        });
+        let variant = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some((&variant.fields, &info.type_params))
     }
 
     fn items(&self, items: &[Expr]) -> Result<Vec<AbstractExpr>, String> {
@@ -1905,10 +2074,180 @@ impl BodyFreezer<'_, '_> {
         })
     }
 
-    fn struct_literal(&self, fields: &[(String, Expr)]) -> Result<AbstractExprKind, String> {
-        Ok(AbstractExprKind::StructLiteral {
-            fields: self.named_items(fields)?,
+    fn call_or_construction(
+        &self,
+        callee: &Expr,
+        args: &[Expr],
+        span: &Span,
+        ty: AbstractType,
+        input_first: bool,
+    ) -> Result<AbstractExpr, String> {
+        if let Some(fields) = self.construction_call(callee, args, span, &ty)? {
+            let kind = self.struct_literal(&fields, &ty)?;
+            return self.finish_expression(ty, kind, span);
+        }
+        let (kind, retained) = self.call_expression(callee, args, span, &ty, input_first)?;
+        self.finish_expression(retained.unwrap_or(ty), kind, span)
+    }
+
+    /// RFC-0248's two forms: a defaults prologue's test of whether a parameter received an argument,
+    /// whose operand borrows the parameter for the test only, and an argument left to its default,
+    /// which moves and borrows nothing at the call.
+    fn default_parameter_form(&self, expression: &Expr) -> Result<AbstractExprKind, String> {
+        Ok(match expression {
+            Expr::ParamAbsent { operand, .. } => AbstractExprKind::Unary {
+                operator: UnaryOp::Absent,
+                operand: Box::new(self.expression(operand)?),
+            },
+            _ => AbstractExprKind::Literal(crate::data::ast::Literal::Unit),
         })
+    }
+
+    /// A call `e(args)` that inference checked as the method call of a callable aspect
+    /// (metel-core#2136), frozen as that method call.
+    fn callable_call(
+        &self,
+        callee: &Expr,
+        method: &str,
+        args: &[Expr],
+        span: &Span,
+        ty: AbstractType,
+    ) -> Result<AbstractExpr, String> {
+        let row = crate::pipeline::type_checking::callable_call::row(callee, args, span);
+        self.method_or_length(callee, method, std::slice::from_ref(&row), span, ty, false)
+    }
+
+    fn method_or_length(
+        &self,
+        receiver: &Expr,
+        method: &str,
+        args: &[Expr],
+        span: &Span,
+        ty: AbstractType,
+        input_first: bool,
+    ) -> Result<AbstractExpr, String> {
+        if self.facts.definition_array_length(span) {
+            let kind = AbstractExprKind::ArrayLength(Box::new(self.expression(receiver)?));
+            return self.finish_expression(ty, kind, span);
+        }
+        let (kind, retained) =
+            self.method_expression(receiver, method, args, span, &ty, input_first)?;
+        self.finish_expression(retained.unwrap_or(ty), kind, span)
+    }
+
+    /// A call that constructs a struct or enum variant (RFC-0100, metel-core#2199/#2201) as the brace
+    /// literal it is equivalent to, its arguments bound to fields exactly as inference bound them.
+    /// Inference retains a callable contract for every real call and none for a construction, so a
+    /// call without one whose type is a nominal struct or enum is a construction. `None` otherwise.
+    fn construction_call(
+        &self,
+        callee: &Expr,
+        args: &[Expr],
+        span: &Span,
+        ty: &AbstractType,
+    ) -> Result<Option<Vec<(String, Expr)>>, String> {
+        use super::super::super::construction_call::{CalleeShape, callee_shape};
+        use super::super::super::keyword_binding::{ConstructionFields, construction_fields};
+        if self.facts.definition_call_types().get(span).is_some() {
+            return Ok(None);
+        }
+        let identity = match ty {
+            AbstractType::Named { identity, .. }
+            | AbstractType::Concrete(crate::data::types::Type::Named(_, _, identity)) => identity.0,
+            _ => None,
+        };
+        let Some(id) = identity else {
+            return Ok(None);
+        };
+        // The constructed type is read off the call's own solved type; the callee only names the
+        // variant, in whichever shape path normalization left it.
+        let shape = callee_shape(callee);
+        let (name, field_names): (&str, Vec<String>) =
+            if let Some(fields) = self.registry.raw_struct_env().get(&id) {
+                let name = match shape {
+                    Some(CalleeShape::Name { name, .. }) => name,
+                    _ => "",
+                };
+                (
+                    name,
+                    fields.iter().map(|field| field.name.clone()).collect(),
+                )
+            } else if let Some(
+                CalleeShape::Name { name: variant, .. }
+                | CalleeShape::Member {
+                    member: variant, ..
+                }
+                | CalleeShape::UnitVariant { variant, .. },
+            ) = shape
+                && let Some(info) = self.registry.enum_info_by_id(id)
+                && let Some(found) = info.variants.iter().find(|v| v.name == variant)
+            {
+                (
+                    variant,
+                    found
+                        .fields
+                        .iter()
+                        .map(|field| field.name.clone())
+                        .collect(),
+                )
+            } else {
+                return Ok(None);
+            };
+        construction_fields(
+            name,
+            &ConstructionFields::Declared(&field_names),
+            args,
+            span,
+        )
+        .map(Some)
+        .map_err(|error| error.to_string())
+    }
+
+    fn struct_literal(
+        &self,
+        fields: &[(String, Expr)],
+        ty: &AbstractType,
+    ) -> Result<AbstractExprKind, String> {
+        let mut fields = self.named_items(fields)?;
+        for (name, value) in &mut fields {
+            if let AbstractExprKind::Closure(closure) = &mut value.kind {
+                closure.used_once |= self.is_once_field(ty, name);
+            }
+        }
+        Ok(AbstractExprKind::StructLiteral { fields })
+    }
+
+    /// Whether the field `name` of the constructed type `ty` is declared as a `once` function, in
+    /// every variant that has it.
+    fn is_once_field(&self, ty: &AbstractType, name: &str) -> bool {
+        let AbstractType::Named { identity, .. } = ty else {
+            return false;
+        };
+        let Some(id) = identity.0 else {
+            return false;
+        };
+        let of_struct = self
+            .registry
+            .raw_struct_env()
+            .get(&id)
+            .into_iter()
+            .flatten();
+        let of_variants = self
+            .registry
+            .enum_info_by_id(id)
+            .into_iter()
+            .flat_map(|info| info.variants.iter().flat_map(|variant| &variant.fields));
+        let mut declared = of_struct
+            .chain(of_variants)
+            .filter(|field| field.name == name)
+            .peekable();
+        declared.peek().is_some()
+            && declared.all(|field| {
+                matches!(
+                    field.ty,
+                    InferType::Fun(_, _, crate::data::types::CallMultiplicity::Once, ..)
+                )
+            })
     }
 
     fn named_items(&self, items: &[(String, Expr)]) -> Result<Vec<(String, AbstractExpr)>, String> {
@@ -2159,7 +2498,21 @@ impl BodyFreezer<'_, '_> {
         ty: &AbstractType,
         span: &Span,
     ) -> Result<AbstractExprKind, String> {
-        let (call, mutation) = axes;
+        // A literal whose capability was inferred, not written, keeps the written axes in its syntax and
+        // the capability the inference gave it in the facts (legality-8, legality-25).
+        let (written_call, written_mutation) = axes;
+        let inferred_once = self.facts.closure_is_inferred_once(span);
+        let inferred_var = self.facts.closure_is_inferred_var(span);
+        let (call, mutation) = if inferred_once {
+            (
+                crate::data::types::CallMultiplicity::Once,
+                crate::data::types::CallMutation::Reading,
+            )
+        } else if inferred_var {
+            (written_call, crate::data::types::CallMutation::Mutating)
+        } else {
+            (written_call, written_mutation)
+        };
         let AbstractType::Function {
             parameters: parameter_types,
             result,
@@ -2170,9 +2523,9 @@ impl BodyFreezer<'_, '_> {
         else {
             return Err("closure has no retained function type".to_string());
         };
+        let inferred = inferred_once || inferred_var;
         if parameter_types.len() != parameters.len()
-            || *inferred_call != call
-            || *inferred_mutation != mutation
+            || (!inferred && (*inferred_call != call || *inferred_mutation != mutation))
         {
             return Err("closure syntax disagrees with its retained function type".to_string());
         }
@@ -2216,15 +2569,17 @@ impl BodyFreezer<'_, '_> {
             reassigned: self.reassigned,
             widened: self.widened,
             loop_results: RefCell::new(Vec::new()),
+            variant_siblings: RefCell::new(HashMap::new()),
             registry: self.registry,
-            overloads: self.overloads,
             nominal_ownership: self.nominal_ownership,
+            non_exhaustive: self.non_exhaustive,
         };
         let mut body = nested.block(body)?;
         nested.check_branch_type(&mut body, result)?;
         Ok(AbstractExprKind::Closure(AbstractClosure {
             captures,
             call,
+            used_once: false,
             mutation,
             parameters,
             body,
@@ -2244,6 +2599,23 @@ impl BodyFreezer<'_, '_> {
             }
             crate::data::ast::CaptureSpec::Clone { name, span } => {
                 (name, span, AbstractCaptureMode::Clone)
+            }
+            // RFC-0273: the initializer is an expression of the enclosing scope, frozen where the closure is.
+            crate::data::ast::CaptureSpec::Init { name, value, span } => {
+                let value = self.expression(value)?;
+                let binding = self
+                    .identity
+                    .binding_spans
+                    .get(span)
+                    .ok_or("closure capture has no frozen binding identity")?;
+                return Ok(AbstractCapture {
+                    binding,
+                    name: name.clone(),
+                    span: span.clone(),
+                    mode: AbstractCaptureMode::Owned,
+                    ty: value.ty.clone(),
+                    init: Some(Box::new(value)),
+                });
             }
         };
         self.capture_entry(
@@ -2286,6 +2658,7 @@ impl BodyFreezer<'_, '_> {
             span: span.clone(),
             mode,
             ty,
+            init: None,
         })
     }
 
@@ -2413,29 +2786,6 @@ impl BodyFreezer<'_, '_> {
         })
     }
 
-    /// A call to an overloaded name has no single lexical binding; the overload it selects
-    /// is fixed by the retained parameter types, exactly as construction selects it.
-    fn overloaded_callee(
-        &self,
-        callee: &Expr,
-        parameters: &[AbstractType],
-    ) -> Result<crate::identity::BindingId, String> {
-        let candidates = crate::pipeline::type_checking::overload::callee_name(callee)
-            .and_then(|name| self.overloads.get(name))
-            .ok_or("call target has no frozen identity")?;
-        let types: Vec<crate::data::types::Type> = parameters
-            .iter()
-            .map(|parameter| match parameter {
-                AbstractType::Concrete(ty) => Some(ty.clone()),
-                _ => None,
-            })
-            .collect::<Option<_>>()
-            .ok_or("overloaded call has a non-concrete retained contract")?;
-        crate::pipeline::type_checking::overload::select(candidates, &types)
-            .map(|entry| crate::identity::BindingId::Global(entry.symbol_id))
-            .ok_or_else(|| "overloaded call selection is not retained".to_string())
-    }
-
     /// A call and, when a closure passed through a generic parameter comes back, its type with the contract it
     /// had (metel-core#2000).
     fn call_expression(
@@ -2444,9 +2794,13 @@ impl BodyFreezer<'_, '_> {
         args: &[Expr],
         span: &Span,
         ty: &AbstractType,
+        input_first: bool,
     ) -> Result<(AbstractExprKind, Option<AbstractType>), String> {
-        let args = self.positional_call_arguments(callee, args, span)?;
-        let (call, supplied) = self.call(callee, &args, span, ty)?;
+        let (args, written_order) = self.positional_call_arguments(callee, args, span)?;
+        let (mut call, supplied) = self.call(callee, &args, span, ty)?;
+        if input_first {
+            call.order = CallOrder::Pipeline(written_order);
+        }
         let retained = self.retained_call_result(span, &supplied);
         Ok((AbstractExprKind::Call(call), retained))
     }
@@ -2508,10 +2862,11 @@ impl BodyFreezer<'_, '_> {
             if !matches!(callee, Expr::Ident(..) | Expr::ResolvedPath { .. }) {
                 return Err("call target selection is not fully retained".to_string());
             }
-            let binding = match self.identity.binding_spans.get(callee.span()) {
-                Some(binding) => binding,
-                None => self.overloaded_callee(callee, parameters)?,
-            };
+            let binding = self
+                .identity
+                .binding_spans
+                .get(callee.span())
+                .ok_or("call target has no frozen identity")?;
             // The contract was instantiated from the scheme of the innermost binding of the
             // callee's name, which is the binding the identity walk resolved here (a local
             // monomorphic binding shadows an outer generic in that lookup), so its ownership axes
@@ -2532,11 +2887,13 @@ impl BodyFreezer<'_, '_> {
         } else {
             callable
         };
+        let signature = Self::callee_own_capability(callable, signature);
         if dereferences > 1 || *callable != signature {
             return Err("call target coercion facts are not fully retained".to_string());
         }
         Ok((
             AbstractCall {
+                order: CallOrder::CalleeFirst,
                 callee: Box::new(callee),
                 signature,
                 arguments,
@@ -2544,6 +2901,34 @@ impl BodyFreezer<'_, '_> {
             },
             supplied,
         ))
+    }
+
+    /// A closure inferred `once` is typed so here, while the call's contract was solved without it: the call
+    /// is of the closure's own capability, which consumes it (legality-8).
+    fn callee_own_capability(callable: &AbstractType, signature: AbstractType) -> AbstractType {
+        use crate::data::types::CallMultiplicity;
+        let (
+            AbstractType::Function {
+                call: CallMultiplicity::Once,
+                ..
+            },
+            AbstractType::Function {
+                call: CallMultiplicity::Many,
+                ..
+            },
+        ) = (callable, &signature)
+        else {
+            return signature;
+        };
+        let mut held = callable.clone();
+        if let AbstractType::Function { call, .. } = &mut held {
+            *call = CallMultiplicity::Many;
+        }
+        if held == signature {
+            callable.clone()
+        } else {
+            signature
+        }
     }
 
     /// The type of a call to a named generic function when an argument holds a closure: the callee's declared
@@ -2705,9 +3090,14 @@ impl BodyFreezer<'_, '_> {
         args: &[Expr],
         span: &Span,
         ty: &AbstractType,
+        input_first: bool,
     ) -> Result<(AbstractExprKind, Option<AbstractType>), String> {
-        let args = self.positional_method_arguments(receiver, method, args, span)?;
-        let (call, supplied) = self.method_call(receiver, method, &args, span, ty)?;
+        let (args, written_order) =
+            self.positional_method_arguments(receiver, method, args, span)?;
+        let (mut call, supplied) = self.method_call(receiver, method, &args, span, ty)?;
+        if input_first {
+            call.order = CallOrder::Pipeline(written_order);
+        }
         let retained = self
             .facts
             .definition_method_facts()
@@ -2786,6 +3176,7 @@ impl BodyFreezer<'_, '_> {
         };
         Ok((
             AbstractMethodCall {
+                order: CallOrder::CalleeFirst,
                 receiver: Box::new(receiver),
                 receiver_mode,
                 method: method.to_string(),
@@ -2873,7 +3264,48 @@ impl BodyFreezer<'_, '_> {
         }
     }
 
-    fn coerce_callable(value: AbstractExpr, result: &AbstractType) -> Result<AbstractExpr, String> {
+    /// A closure literal takes the capability of the slot it fills (legality-18): one that consumes its
+    /// environment, put where a reusable function is asked for, is a reusable closure whose body the move
+    /// check then finds consuming a capture without `once` (legality-8).
+    fn take_slot_capability(value: &mut AbstractExpr, slot: &AbstractType) {
+        let AbstractType::Function {
+            parameters: slot_parameters,
+            result: slot_result,
+            call: slot_call,
+            ..
+        } = slot
+        else {
+            return;
+        };
+        let (AbstractExprKind::Closure(closure), AbstractType::Closure { signature, .. }) =
+            (&mut value.kind, &mut value.ty)
+        else {
+            return;
+        };
+        let AbstractType::Function {
+            parameters,
+            result,
+            call,
+            ..
+        } = signature.as_mut()
+        else {
+            return;
+        };
+        if parameters == slot_parameters
+            && result == slot_result
+            && *call == crate::data::types::CallMultiplicity::Once
+            && *slot_call == crate::data::types::CallMultiplicity::Many
+        {
+            *call = crate::data::types::CallMultiplicity::Many;
+            closure.call = crate::data::types::CallMultiplicity::Many;
+        }
+    }
+
+    fn coerce_callable(
+        mut value: AbstractExpr,
+        result: &AbstractType,
+    ) -> Result<AbstractExpr, String> {
+        Self::take_slot_capability(&mut value, result);
         if value.ty == *result || value.ty == AbstractType::Never {
             return Ok(value);
         }
@@ -2881,7 +3313,73 @@ impl BodyFreezer<'_, '_> {
             AbstractType::Closure { signature, .. } => signature.as_ref(),
             other => other,
         };
+        if let AbstractType::Function {
+            call: expected_call,
+            mutation: expected_mutation,
+            ..
+        } = result
+            && Self::function_widens(source, result)
+        {
+            use crate::data::types::{CallMultiplicity, CallMutation};
+            let mut value = value;
+            if let AbstractExprKind::Closure(closure) = &mut value.kind {
+                closure.used_once |= *expected_call == CallMultiplicity::Once;
+                // A literal passed where `var` is asked for is `var` (legality-9, legality-25).
+                if *expected_mutation == CallMutation::Mutating {
+                    closure.mutation = CallMutation::Mutating;
+                }
+            }
+            return Ok(AbstractExpr {
+                ty: result.clone(),
+                span: value.span.clone(),
+                kind: AbstractExprKind::CallableView(Box::new(value)),
+            });
+        }
         if let (
+            AbstractType::Function {
+                parameters,
+                result: returned,
+                ..
+            },
+            AbstractType::Function {
+                parameters: expected_parameters,
+                result: expected_result,
+                ..
+            },
+        ) = (source, result)
+            && parameters == expected_parameters
+            && returned == expected_result
+        {
+            return Err(format!(
+                "{}{}:{}:this function value needs more of the capability chain (reusable, `var`, `once`) \
+                 than the type it flows to allows",
+                crate::data::abstract_body::CAPABILITY_MISMATCH,
+                value.span.line,
+                value.span.col,
+            ));
+        }
+        // A closure held inside another value -- a struct or enum field, an array element, a record
+        // field, behind `&` -- flows to the same shape with a function type in its place, as a bare
+        // closure does above. The value is already built, so only its static type changes
+        // (metel-core#2425, metel-core#2430).
+        if Self::widens_through(&value.ty, result) {
+            return Ok(AbstractExpr {
+                ty: result.clone(),
+                span: value.span.clone(),
+                kind: AbstractExprKind::CallableView(Box::new(value)),
+            });
+        }
+        Self::check_value_type(&value.ty, result)?;
+        Ok(value)
+    }
+
+    /// `spec.functions.closures.legality-9`: a function value may be used where a less permissive one is
+    /// expected -- `many` where `once`, `reading` where `var`, `Copy` where not `Copy`. Parameters and result
+    /// are invariant. The widening changes only the static type, so it is recorded as a view of the value
+    /// (metel-core#1690).
+    fn function_widens(source: &AbstractType, target: &AbstractType) -> bool {
+        use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
+        let (
             AbstractType::Function {
                 parameters,
                 result: returned,
@@ -2896,35 +3394,74 @@ impl BodyFreezer<'_, '_> {
                 usage: expected_usage,
                 mutation: expected_mutation,
             },
-        ) = (source, result)
-        {
-            use crate::data::types::{CallMultiplicity, CallMutation, UseMultiplicity};
-            // `spec.functions.closures.legality-9`: a function value may be used where a less
-            // permissive one is expected -- `many` where `once`, `reading` where `var`, `Copy`
-            // where not `Copy`. Parameters and result are invariant. The widening changes only the
-            // static type, so it is recorded as a view of the value (metel-core#1690).
-            let widens_call = call == expected_call
-                || (*call == CallMultiplicity::Many && *expected_call == CallMultiplicity::Once);
-            let widens_mutation = mutation == expected_mutation
-                || (*mutation == CallMutation::Reading
-                    && *expected_mutation == CallMutation::Mutating);
-            let widens_usage = usage == expected_usage
-                || (*usage == UseMultiplicity::Copy && *expected_usage == UseMultiplicity::Move);
-            if parameters == expected_parameters
-                && returned == expected_result
-                && widens_call
-                && widens_mutation
-                && widens_usage
-            {
-                return Ok(AbstractExpr {
-                    ty: result.clone(),
-                    span: value.span.clone(),
-                    kind: AbstractExprKind::CallableView(Box::new(value)),
-                });
-            }
+        ) = (source, target)
+        else {
+            return false;
+        };
+        let widens_call = call == expected_call
+            || (*call == CallMultiplicity::Many && *expected_call == CallMultiplicity::Once);
+        let widens_mutation = mutation == expected_mutation
+            || (*mutation == CallMutation::Reading && *expected_mutation == CallMutation::Mutating);
+        let widens_usage = usage == expected_usage
+            || (*usage == UseMultiplicity::Copy && *expected_usage == UseMultiplicity::Move);
+        parameters == expected_parameters
+            && returned == expected_result
+            && widens_call
+            && widens_mutation
+            && widens_usage
+    }
+
+    /// Whether `source` is `target` except where a closure or a function value stands for a function type it
+    /// widens to (`function_widens`), through the type arguments of a struct or enum, array elements, record
+    /// fields and shared references. An exclusive reference and an aspect object's arguments match exactly.
+    fn widens_through(source: &AbstractType, target: &AbstractType) -> bool {
+        if source == target || *source == AbstractType::Never {
+            return true;
         }
-        Self::check_value_type(&value.ty, result)?;
-        Ok(value)
+        match (source, target) {
+            (AbstractType::Closure { signature, .. }, AbstractType::Function { .. }) => {
+                Self::function_widens(signature, target)
+            }
+            (AbstractType::Function { .. }, AbstractType::Function { .. }) => {
+                Self::function_widens(source, target)
+            }
+            (
+                AbstractType::Named {
+                    arguments,
+                    identity,
+                    ..
+                },
+                AbstractType::Named {
+                    arguments: expected,
+                    identity: expected_identity,
+                    ..
+                },
+            ) => {
+                identity == expected_identity
+                    && arguments.len() == expected.len()
+                    && arguments
+                        .iter()
+                        .zip(expected)
+                        .all(|(source, target)| Self::widens_through(source, target))
+            }
+            (AbstractType::SizedArray(item, length), AbstractType::SizedArray(expected, size)) => {
+                length == size && Self::widens_through(item, expected)
+            }
+            (AbstractType::Array(item), AbstractType::Array(expected))
+            | (AbstractType::Reference(item), AbstractType::Reference(expected)) => {
+                Self::widens_through(item, expected)
+            }
+            (AbstractType::Record(fields), AbstractType::Record(expected)) => {
+                fields.len() == expected.len()
+                    && fields
+                        .iter()
+                        .zip(expected)
+                        .all(|((label, source), (name, target))| {
+                            label == name && Self::widens_through(source, target)
+                        })
+            }
+            _ => false,
+        }
     }
 
     fn coerce_boundary(
@@ -2934,6 +3471,10 @@ impl BodyFreezer<'_, '_> {
         span: &Span,
     ) -> Result<AbstractExpr, String> {
         if value.ty == *target || value.ty == AbstractType::Never {
+            return Ok(value);
+        }
+        let value = Self::coerce_array_literal_elements(value, target)?;
+        if value.ty == *target {
             return Ok(value);
         }
         if let (
@@ -3020,6 +3561,40 @@ impl BodyFreezer<'_, '_> {
         Self::coerce_callable(value, target)
     }
 
+    /// An array literal that flows to an array of a written function type (`[fun(): (); 1]`, `[once fun(): ()]`,
+    /// RFC-0232 rule 5): each element flows to that function type as it would to a parameter, so a literal takes the
+    /// slot's capability, and the literal is typed with it at its own length (metel-core#2306). The `[T; N]` to `[T]`
+    /// view, where one is needed, is left to the caller. Any other value is returned unchanged.
+    fn coerce_array_literal_elements(
+        value: AbstractExpr,
+        target: &AbstractType,
+    ) -> Result<AbstractExpr, String> {
+        let (AbstractType::Array(element) | AbstractType::SizedArray(element, _)) = target else {
+            return Ok(value);
+        };
+        let (AbstractExprKind::Array(_), AbstractType::SizedArray(_, length)) =
+            (&value.kind, &value.ty)
+        else {
+            return Ok(value);
+        };
+        if !matches!(element.as_ref(), AbstractType::Function { .. }) {
+            return Ok(value);
+        }
+        let length = *length;
+        let AbstractExprKind::Array(items) = value.kind else {
+            return Ok(value);
+        };
+        let items = items
+            .into_iter()
+            .map(|item| Self::coerce_callable(item, element))
+            .collect::<Result<_, _>>()?;
+        Ok(AbstractExpr {
+            ty: AbstractType::SizedArray(element.clone(), length),
+            span: value.span,
+            kind: AbstractExprKind::Array(items),
+        })
+    }
+
     fn is_array_view_coercion(source: &AbstractType, target: &AbstractType) -> bool {
         matches!((source, target),
             (AbstractType::SizedArray(source, length), AbstractType::Array(destination))
@@ -3030,6 +3605,7 @@ impl BodyFreezer<'_, '_> {
         value: AbstractExpr,
         parameter: &AbstractType,
     ) -> Result<AbstractExpr, String> {
+        let value = Self::coerce_array_literal_elements(value, parameter)?;
         // The selected call's frozen signature supplies the expected type;
         // borrowing does not require or invent Copy for the owner's elements.
         if Self::is_array_view_coercion(&value.ty, parameter) {
@@ -3528,4 +4104,47 @@ fn erase_contracts(ty: &AbstractType) -> AbstractType {
         },
         other => other.clone(),
     }
+}
+
+/// The rows of a match whose first column holds a record pattern, with that column replaced by one column per
+/// label any row names (metel-core#2090). A label a row's record pattern binds, discards or leaves to `..`, and
+/// every label of a row that is irrefutable there, becomes a wildcard; a nested `.label: pattern` keeps its
+/// sub-pattern.
+fn split_record_column<'p>(
+    rows: &[Vec<&'p crate::data::abstract_body::AbstractMatchPattern>],
+) -> Vec<Vec<&'p crate::data::abstract_body::AbstractMatchPattern>> {
+    use crate::data::abstract_body::AbstractMatchPattern;
+    static WILDCARD: AbstractMatchPattern = AbstractMatchPattern::Wildcard;
+    let mut labels: Vec<&str> = Vec::new();
+    for row in rows {
+        if let AbstractMatchPattern::Record(record) = row[0] {
+            for field in record
+                .bindings
+                .iter()
+                .chain(&record.discarded)
+                .chain(record.nested.iter().map(|(field, _)| field))
+            {
+                if !labels.contains(&field.name.as_str()) {
+                    labels.push(&field.name);
+                }
+            }
+        }
+    }
+    rows.iter()
+        .map(|row| {
+            let mut next: Vec<&AbstractMatchPattern> = labels
+                .iter()
+                .map(|label| match row[0] {
+                    AbstractMatchPattern::Record(record) => record
+                        .nested
+                        .iter()
+                        .find(|(field, _)| field.name == *label)
+                        .map_or(&WILDCARD, |(_, sub)| sub),
+                    _ => &WILDCARD,
+                })
+                .collect();
+            next.extend_from_slice(&row[1..]);
+            next
+        })
+        .collect()
 }

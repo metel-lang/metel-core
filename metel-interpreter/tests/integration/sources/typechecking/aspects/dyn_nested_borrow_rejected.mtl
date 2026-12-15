@@ -1,0 +1,5 @@
+aspect Read { fun get(&self) -> i64; }
+struct S {}
+extend S: Read { fun get(&self) -> i64 { 1 } }
+fun read(c: &&dyn Read) -> i64 { c.get() }
+fun main() { let s := S(); let r := &s; read(&r); }

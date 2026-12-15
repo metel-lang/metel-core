@@ -77,6 +77,11 @@ is missing instead of continuing an open-ended search.
 - Reuse an existing mechanism when the adjacent code already expresses the rule.
 - Add a focused regression fixture that fails without the change.
 - A second concern discovered during the task gets its own issue; do not widen the PR.
+- A feature may land in parts. The main path must run correctly together with the other features.
+  Reject a case that is not handled yet with an error that names it and says it is not implemented
+  yet; never accept it silently, give a wrong result or fail with an internal error. Track the
+  missing part in an open issue, and mark it with `Pending` in the spec and a fixture skipped with
+  `pending: #N`.
 - Keep docs and changelog changes paired with language-visible behavior.
 
 ### Verification tiers
@@ -122,6 +127,28 @@ focused regression first, then rerun only the failed gate and finally one comple
 diff in isolation. Run order for a release: `/gap-analysis` → implement the issues →
 `/milestone-integration-test <version>` (the features *in combination*; commits
 `docs/release-notes/integration/<version>.md`) → `/cut-release`, which gates on that report.
+
+**Release kinds** (`ROADMAP.md`, "Release kinds"). A release milestone says `Kind: spec`,
+`implementation` or `mixed` (no line means `implementation`; `tools/release_stages.py kind <version>`
+reads it). The order above is the same for every kind; what changes is what each step checks:
+
+- A **spec** release ends in accepted and integrated RFCs and builds nothing new. `/gap-analysis`
+  checks that the RFCs and the release's open decisions are ready; the integration session runs as
+  `/milestone-integration-test <version> --spec` and writes worked examples instead of running
+  fixtures; `/cut-release` skips the new-feature score, keeps
+  every repository-wide check, runs the test suite as a no-regression check, and adds the
+  spec-release items: every rule new in the release is routed (it runs, or a Pending marker or a
+  `pending:` fixture names the issue that will make it run, `tools/feature_matrix.py <version>
+  --conformance --since <previous tag>`), and every RFC that changes Metel-Core has its formal-model
+  status recorded.
+- An **implementation** release is what every release before v0.17.0 was, gated as before.
+- A **mixed** release has stages of both kinds; each stage is gated by its own kind and the cut runs
+  the union.
+
+Every release publishes the conformance report (`--conformance`) beside the feature-matrix table:
+how many spec rules the implementation runs, which are pending and the issue for each. A spec
+release leaves `pending:` fixtures behind; they are the acceptance corpus of the implementation that
+follows it.
 
 ### Clippy suppressions
 
@@ -260,7 +287,9 @@ python3 docs/rfcs/tools/rfc.py check
 python3 docs/rfcs/tools/rfc.py transition <id> --to <stage> ...
 ```
 
-Implementation of an RFC begins only after `3-integrated`. From that point the RFC has
+Implementation of an RFC merges only after `3-integrated`. A prototype may start while the RFC is
+under review or accepted, when running it helps to answer an open question; it stays on a branch or
+in a draft PR until then (`docs/rfcs/PROCESS.md`, Prototypes). From `3-integrated` the RFC has
 one umbrella `impl_tracking` issue and an `impl_status`. When implementation finishes,
 transition it to `4-implemented` in the same work.
 
@@ -342,12 +371,12 @@ fixing them and keep review separate from implementation.
 Stop and ask when:
 
 - the spec is ambiguous in a way that changes behavior;
-- a required RFC is below `3-integrated`;
+- a required RFC is below `3-integrated` and the task is not a prototype of it;
 - a dependency is closed but its code does not provide the assumed contract;
 - multiple architectural choices have materially different consequences;
 - the task would require destructive cleanup, unrelated edits, or broader authority;
 - a substitution/pass-boundary change breaks an existing test.
 
 Never use destructive git commands to obtain a clean tree, rewrite shared history, create
-merge commits, silently change RFC lifecycle state, or implement behavior absent from the
+merge commits, silently change RFC lifecycle state, or merge behavior absent from the
 spec.

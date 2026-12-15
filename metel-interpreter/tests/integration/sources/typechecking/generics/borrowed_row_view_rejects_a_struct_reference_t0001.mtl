@@ -1,0 +1,11 @@
+// RFC-0243 (metel-core#2138): a borrowed row view accepts only a reference to an anonymous
+// record or tuple. A reference to a struct is rejected, whatever its public fields.
+
+struct Point { pub x: f64, pub y: f64 }
+
+fun get_x<..R>(p: &.{ .x: f64, R }) -> f64 { p.x }
+
+fun main() {
+    let pt := Point(x = 3.0, y = 4.0);
+    let _ := get_x(&pt); // ERROR[T0001]
+}

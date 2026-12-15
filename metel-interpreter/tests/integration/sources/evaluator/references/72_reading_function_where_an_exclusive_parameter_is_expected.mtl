@@ -1,0 +1,34 @@
+// metel-core#2326: a function that only reads can be called by someone who passes an exclusive reference.
+struct Holder { f: fun(&var i64): () }
+
+fun read(x: &i64) {}
+
+fun write(x: &var i64) { *x = 5; }
+
+fun reset(x: &var i64) { *x = 0; }
+
+fun apply(f: fun(&var i64): (), x: &var i64) { f(x) }
+
+fun apply_generic<T>(f: fun(&var T): (), x: &var T) { f(x) }
+
+fun get() -> fun(&var i64): () { read }
+
+fun main() {
+    var n := 0;
+    apply(read, &var n);
+    apply_generic(read, &var n);
+    get()(&var n);
+    let h := Holder(f = read);
+    (h.f)(&var n);
+    var f: fun(&var i64): () := reset;
+    f = read;
+    f(&var n);
+    assert(n == 0);
+
+    // Functions of both kinds join at the exclusive parameter, in either order.
+    let first := if (true) { read } else { write };
+    first(&var n);
+    let both := [read, write];
+    both[1](&var n);
+    assert(n == 5);
+}

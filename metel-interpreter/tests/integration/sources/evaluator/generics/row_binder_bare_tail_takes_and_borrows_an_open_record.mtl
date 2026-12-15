@@ -1,0 +1,9 @@
+// RFC-0208: `<..R>` binds a row; its bare name is the tail of an open record type, by value and through a reference.
+fun get_x<..R>(p: .{ .x: i64, R }) -> i64 { p.x }
+fun get_x_ref<..R>(p: &.{ .x: i64, R }) -> i64 { p.x }
+fun main() {
+    assert(get_x(.{ .x = 1, .name = "a".to_string() }) == 1);
+    let wide := .{ .x = 2, .name = "ada" };
+    assert(get_x_ref(&wide) == 2);
+    assert(wide.name == "ada");
+}

@@ -1,0 +1,14 @@
+// metel-core#2356: a type path names only an associated function. A method that takes a receiver is
+// called on a value; `Square::area(&sq, 2)` is T0003, not a call with the receiver first.
+aspect Shape { fun area(&self, scale: i64) -> i64; }
+struct Square { side: i64 }
+extend Square: Shape { fun area(&self, scale: i64) -> i64 { self.side * self.side * scale } }
+extend Square {
+    fun new(side: i64) -> Square { Square(side = side) }
+    fun side(&self) -> i64 { self.side }
+}
+
+fun main() {
+    let sq := Square::new(3);
+    assert(Square::area(&sq, 2) == 18);
+}

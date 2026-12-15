@@ -36,6 +36,8 @@ pub enum LexicalSeg {
     Param(u32),
     /// The n-th parameter of a closure.
     ClosureParam(u32),
+    /// A capture introduced by an initializer, `[name = expression]` (RFC-0273), by spelling.
+    CaptureInit(String),
     /// Into the n-th nested block of the current body. Counted among blocks
     /// only, so sibling non-block statements do not perturb it.
     Block(u32),

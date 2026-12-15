@@ -1,0 +1,10 @@
+// RFC-0262 (legality-8): the literal is `once` without being written so, and the second call uses a moved value.
+// metel-core#2300: a record pattern takes the labelled field, whatever it names it.
+fun take(s: String) {}
+
+fun main() {
+    let r := .{ .name = "a".to_string(), .count = 1i32 };
+    let h := [r] || { match (r) { .{ .name: other, .. } => take(other) } };
+    h();
+    h();
+}

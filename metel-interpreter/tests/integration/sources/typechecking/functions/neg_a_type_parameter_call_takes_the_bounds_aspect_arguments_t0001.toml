@@ -1,0 +1,10 @@
+[options]
+error = ["T0001"]
+spec = ["spec.functions.self-and-type-parameter-calls.legality-4"]
+
+[expect]
+status = "typecheck_error"
+code = "T0001"
+contains = "cannot unify"
+line = 3
+col = 45

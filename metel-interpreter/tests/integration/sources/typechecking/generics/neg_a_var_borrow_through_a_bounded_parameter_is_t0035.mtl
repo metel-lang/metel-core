@@ -1,0 +1,7 @@
+// RFC-0254 (row-bounds legality-11): a field of a bounded type parameter is borrowed shared only.
+fun poke<T: .{ .n: i64, .. }>(v: T) -> i64 {
+    let r := &var v.n;
+    *r
+}
+
+fun main() {}

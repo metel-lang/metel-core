@@ -4,11 +4,11 @@
 // before the borrow checker lands, as a runtime error (R0015).
 //
 struct Cell {
-    go: var || -> i64,
+    go: var fun(): i64,
 }
 
 fun main() {
-    var c := Cell { go = || { 0 } };
+    var c := Cell(go = || { 0 });
     c.go = [&var c] var || {
         (c.go)() + 1 // re-enters the same `var` closure while its first call is live
     };

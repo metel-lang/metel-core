@@ -3,12 +3,12 @@ struct Handle {
     fd: i64,
 }
 
-extend Handle: Drop {
-    fun drop(&var self) { }
+extend Handle: Deinit {
+    fun deinit(self) { }
 }
 
 fun main() {
-    let handle := Handle { name = "x", fd = 1 };
+    let handle := Handle(name = "x", fd = 1);
     let n := match (handle.name) {
         name => name.len(),
     };

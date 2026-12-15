@@ -1,0 +1,17 @@
+// metel-core#2473: spreading a parameter `.{ .x: i64, R }` keeps `.x` and the remainder `R`: an
+// addition beside them (`.tag`, entailed absent by `R: !{ .tag }`), a replacement of `.x`, a bare spread,
+// and a parameter with two named fields.
+fun with_tag<..R: !{ .tag }>(r: .{ .x: i64, R }) -> .{ .tag: i64, .x: i64, R } { .{ ..r, .tag = 1 } }
+fun bump<..R>(r: .{ .x: i64, R }) -> .{ .x: i64, R } { .{ ..r, .x = r.x + 1 } }
+fun same<..R>(r: .{ .x: i64, R }) -> .{ .x: i64, R } { .{ ..r } }
+fun two<..R: !{ .tag }>(r: .{ .x: i64, .y: String, R }) -> .{ .tag: i64, .x: i64, .y: String, R } { .{ ..r, .tag = 2 } }
+fun main() {
+    let t := with_tag(.{ .x = 1, .y = 2 });
+    assert(t.tag == 1 && t.x == 1 && t.y == 2);
+    let b := bump(.{ .x = 1, .z = 5 });
+    assert(b.x == 2 && b.z == 5);
+    let s := same(.{ .x = 3, .w = 1 });
+    assert(s.x == 3 && s.w == 1);
+    let u := two(.{ .x = 1, .y = "s", .q = true });
+    assert(u.tag == 2 && u.y == "s" && u.q);
+}

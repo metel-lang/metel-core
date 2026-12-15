@@ -1,0 +1,9 @@
+// metel-core#2317: a method's bound adds to its block's.
+aspect Op<A> { fun op(&self, a: A) -> i64; }
+struct T {}
+extend T: Op<String> { fun op(&self, a: String) -> i64 { 1 } }
+struct U {}
+extend U: Op<i64> { fun op(&self, a: i64) -> i64 { 2 } }
+struct K<X> { x: X }
+extend<X: Op<i64>> K<X> { fun go(&self) where X: Op<String> {} }
+fun main() { K(x = T()).go(); }

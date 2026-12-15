@@ -1,0 +1,3 @@
+aspect Shape { fun area(&self) -> i64; }
+fun reveal(x: dyn Shape) -> String { x }
+fun main() {}

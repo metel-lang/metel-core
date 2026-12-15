@@ -1,0 +1,9 @@
+// metel-core#2090: a binding a nested tuple pattern takes from a scrutinee built in a generic body owns its value;
+// moving it twice is T0019.
+fun take<T>(s: String, on: boolean, unused: T) -> String {
+    match ((on, (s, 1))) {
+        (true, (t, _)) => { let u := t; t },
+        (false, (t, _)) => t,
+    }
+}
+fun main() {}

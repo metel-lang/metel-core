@@ -1,0 +1,31 @@
+// metel-core#2469: `where R: Copy` makes the open row `.{ R }` (or `.{ .n: i64, R }`) Copy,
+// so the parameter can be passed to a function value and used again.
+
+// The row binder's own shape bound, with the row passed whole.
+fun twice<..R: .{ .n: i64, .. }>(f: fun(.{ R }): i64, p: .{ R }) -> i64 where R: Copy {
+    f(p) + f(p)
+}
+
+// An explicit label in front of the tail.
+fun then_read<..R>(f: fun(.{ .n: i64, R }): i64, p: .{ .n: i64, R }) -> i64 where R: Copy {
+    let q := p;
+    f(p) + q.n + p.n
+}
+
+fun n_of<..R>(p: .{ .n: i64, R }) -> i64 { p.n }
+
+fun dup<..R>(p: .{ .n: i64, R }) -> i64 where R: Copy {
+    n_of(p) + n_of(p)
+}
+
+fun copy_twice<..R>(f: copy fun(.{ .n: i64, R }): i64, p: .{ .n: i64, R }) -> i64 where R: Copy {
+    f(p) + f(p)
+}
+
+fun main() {
+    assert(twice(|q: .{ .n: i64 }| { q.n }, .{ .n = 1 }) == 2);
+    assert(twice(|q: .{ .n: i64, .x: boolean }| { q.n }, .{ .n = 2, .x = true }) == 4);
+    assert(then_read(|q: .{ .n: i64, .x: boolean }| { q.n }, .{ .n = 1, .x = true }) == 3);
+    assert(dup(.{ .n = 5, .x = true }) == 10);
+    assert(copy_twice(|q: .{ .n: i64, .x: boolean }| { q.n }, .{ .n = 3, .x = false }) == 6);
+}
