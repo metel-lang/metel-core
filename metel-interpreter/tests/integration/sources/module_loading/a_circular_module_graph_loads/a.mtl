@@ -1,0 +1,4 @@
+// a imports b and b imports a: the cycle is legal, every name exists before any is resolved.
+import b::Other;
+
+pub struct Thing { other: Other }

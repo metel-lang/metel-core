@@ -1,0 +1,4 @@
+// A module-level `let` declares a constant and needs a written type, `pub` or not;
+// before constants, metel-core#1713 rejected `pub` here instead.
+pub let f := |x: i64| x;
+fun main() { }

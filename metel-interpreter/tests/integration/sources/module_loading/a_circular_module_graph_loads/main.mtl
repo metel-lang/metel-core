@@ -1,0 +1,7 @@
+import a::Thing;
+import b::wrap;
+
+fun main() {
+    let t: Thing := wrap(3);
+    assert(t.other.x == 3);
+}
