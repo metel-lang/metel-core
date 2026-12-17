@@ -1,5 +1,5 @@
 [options]
-skip = "pending: #2559"
+skip = "pending: #2553"
 error = ["T0045"]
 spec = ["spec.functions.native-declarations.legality-2"]
 
