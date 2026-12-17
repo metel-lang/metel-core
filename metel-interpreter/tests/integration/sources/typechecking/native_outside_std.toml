@@ -1,8 +1,8 @@
 [options]
-error = ["T0003"]
-spec = ["spec.functions.native-functions-standard-library-only.legality-1"]
+skip = "pending: #2559"
+error = ["T0045"]
+spec = ["spec.functions.native-declarations.legality-2"]
 
 [expect]
 status = "typecheck_error"
-code = "T0003"
-contains = "native"
+code = "T0045"

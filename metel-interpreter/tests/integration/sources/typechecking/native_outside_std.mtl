@@ -1,5 +1,4 @@
-// `native` is a stdlib-only construct; declaring one in a user module (any
-// module whose path does not begin with `std`) is rejected.
-native(@std.core.println) fun shout(x: String); // ERROR[T0003]
+// `@native` is a std-only attribute; a user module that writes it is rejected.
+@native fun shout(x: String); // ERROR[T0045]
 
 fun main() {}
