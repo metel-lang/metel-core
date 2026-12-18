@@ -1,12 +1,12 @@
 // metel-core#1718 (RFC-0196 closures.legality-26): polymorphism is written or declared. A reference to a generic
-// function and a closure with a written open-record parameter stay polymorphic; a top-level closure is fine when its
-// own initializer determines it; an unannotated closure is used at one type.
+// function and a closure with a written open-record parameter stay polymorphic; an unannotated closure is used at
+// one type.
 fun identity<T>(x: T) -> T { x }
 
-let annotated := |x: i64| { x + 1 };
-let by_literal := |x| { x + 1 };
-
 fun main() {
+    let annotated := |x: i64| { x + 1 };
+    let by_literal := |x| { x + 1 };
+
     let f := identity;
     assert(f(1) == 1);
     assert(f(true));

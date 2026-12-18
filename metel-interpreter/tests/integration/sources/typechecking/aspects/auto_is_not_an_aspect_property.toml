@@ -1,0 +1,8 @@
+[options]
+skip = "pending: #2553"
+error = ["P0001"]
+spec = ["spec.declarations.aspects.aspect-declaration-properties.legality-5"]
+
+[expect]
+status = "parse_error"
+code = "P0001"

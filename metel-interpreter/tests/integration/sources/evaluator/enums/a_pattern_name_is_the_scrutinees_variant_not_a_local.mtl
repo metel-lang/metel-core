@@ -1,0 +1,13 @@
+// A bare name in a pattern is the scrutinee's unit variant even when a local of that name is
+// in scope, and otherwise a new binding: patterns are not looked up in the resolution tiers.
+enum Mode { On, Off }
+
+fun main() {
+    let On: i64 := 7;
+    let m := Mode::On;
+    var s := 0;
+    match (m) { On => { s = 1; }, Off => { s = 2; }, }
+    assert(s == 1);
+    match (On) { other => { s = other; }, }
+    assert(s == 7);
+}

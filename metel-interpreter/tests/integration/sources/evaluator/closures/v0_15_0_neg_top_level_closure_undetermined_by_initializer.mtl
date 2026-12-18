@@ -1,5 +1,5 @@
-// metel-core#1718 (RFC-0196 closures.legality-27): a closure bound by a top-level `let` is determined by its own
-// initializer; otherwise its type would come from whichever function the checker reaches first.
+// A module-level `let` declares a constant and needs a written type; a closure is not a constant either
+// (closures.legality-37). Before constants, metel-core#1718 required a top-level closure to be determined by its initializer.
 let id := |x| { x };
 
 fun main() { assert(id(1) == 1); }
