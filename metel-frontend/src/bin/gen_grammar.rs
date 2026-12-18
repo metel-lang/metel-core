@@ -196,7 +196,9 @@ fn main() -> ExitCode {
     out.push_str("form ([Attributes](attributes/index.md)), `pub let` and constant expressions as array lengths and\n");
     out.push_str("repeat counts ([Constants](declarations/variables/constants.md)), and `@native` in place of\n");
     out.push_str("`NativeBinding` ([Native Declarations](functions/native-functions.md)).\n\n");
-    out.push_str("> **Pending** metel-core#2553 the parser still accepts `NativeBinding`, the properties `implicit` and `auto`, and module-level statements and `var`; it does not yet accept attributes, `pub let` or constant array lengths.\n\n");
+    out.push_str("> **Pending** metel-core#2566 the parser does not yet accept attributes (`@name(args)`).\n\n");
+    out.push_str("> **Pending** metel-core#2568 the parser still accepts module-level statements and `var`, and does not yet accept `pub let` or constant array lengths.\n\n");
+    out.push_str("> **Pending** metel-core#2553 the parser still accepts `NativeBinding` and the properties `implicit` and `auto`, in place of `@native`.\n\n");
     out.push_str("```\n");
     let mut first_section = true;
     for section in &section_order {
