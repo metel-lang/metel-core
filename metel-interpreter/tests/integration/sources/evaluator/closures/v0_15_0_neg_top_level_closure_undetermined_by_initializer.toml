@@ -1,6 +1,6 @@
 [options]
 error = ["T0002"]
-spec = ["spec.functions.closures.legality-27"]
+spec = ["spec.declarations.variables.constants.legality-1"]
 
 [expect]
 status = "typecheck_error"

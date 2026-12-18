@@ -1,0 +1,4 @@
+// A closure is not a constant: a module-level `let` cannot hold one, even with a written type.
+let inc: fun(i64) -> i64 := |x: i64| { x + 1 }; // ERROR[T0055]
+
+fun main() { assert(inc(1) == 2); }

@@ -1,5 +1,5 @@
-// The `native(@…)` host-binding syntax parses: a bodyless function with a
-// dotted host key. (Stdlib-only enforcement happens at type-check, not parse.)
+// The earlier `native(@key)` form, which the current interpreter still parses; the
+// specification's form is `@native` (metel-core#2559 removes this one at the cutover).
 native(@std.core.print) fun print_one(x: String);
 native(@std.core.clock) fun now() -> i64;
 

@@ -1,0 +1,6 @@
+runner = "full_pipeline"
+[options]
+skip = "pending: #2568"
+spec = ["spec.modules.visibility.legality-10", "spec.declarations.variables.constants.legality-1"]
+[expect]
+status = "success"

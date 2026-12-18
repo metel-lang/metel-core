@@ -1,0 +1,3 @@
+// `auto` is not an aspect property: the only properties are `declared` and `derivable`.
+auto aspect Mine; // ERROR[P0001]
+fun main() {}

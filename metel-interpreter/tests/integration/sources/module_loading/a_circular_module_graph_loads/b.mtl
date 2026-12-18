@@ -1,0 +1,5 @@
+import a::Thing;
+
+pub struct Other { x: i64 }
+
+pub fun wrap(x: i64) -> Thing { Thing(other = Other(x = x)) }

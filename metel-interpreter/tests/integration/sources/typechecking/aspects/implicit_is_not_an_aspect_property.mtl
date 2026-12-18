@@ -1,0 +1,3 @@
+// `implicit` is not an aspect property: the only properties are `declared` and `derivable`.
+implicit aspect Mine; // ERROR[P0001]
+fun main() {}

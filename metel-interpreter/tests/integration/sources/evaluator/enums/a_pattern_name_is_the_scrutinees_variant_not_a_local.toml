@@ -1,0 +1,4 @@
+[options]
+spec = ["spec.modules.name-resolution-order.legality-4"]
+[expect]
+status = "success"
