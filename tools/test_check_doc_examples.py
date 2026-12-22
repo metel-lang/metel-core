@@ -34,6 +34,13 @@ class PendingSkipTests(unittest.TestCase):
     def test_an_unreachable_api_is_reported_not_failed(self):
         self.assertEqual(([], ["metel-core#1"]), self.problems("pending: #1 x", None))
 
+    def test_a_missing_issue_or_a_pull_request_fails(self):
+        self.assertIn("does not exist", self.problems("pending: #9 x", cde.MISSING)[0][0])
+        self.assertIn("pull request", self.problems("pending: #9 x", cde.NOT_AN_ISSUE)[0][0])
+
+    def test_case_and_leading_space_do_not_hide_a_pending_skip(self):
+        self.assertIn("names no issue", self.problems(" Pending: later")[0][0])
+
     def test_other_skips_are_not_concerned(self):
         self.assertEqual(([], []), self.problems("elided body"))
 

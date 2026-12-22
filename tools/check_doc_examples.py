@@ -162,13 +162,17 @@ UNVERIFIABLE = "unverifiable fragment"
 # built yet, like a `pending:` fixture, and is held to the same rule: it names the
 # issue that tracks the work, and that issue is open and has a milestone. Without
 # it a skip outlives the feature and nobody is told.
-PENDING_REASON_RE = re.compile(r"^pending\b", re.IGNORECASE)
-PENDING_ISSUE_RE = re.compile(r"^pending:\s+(?:(?P<repo>[a-z0-9_.-]+))?#(?P<num>\d+)\b", re.IGNORECASE)
+PENDING_REASON_RE = re.compile(r"^\s*pending\b", re.IGNORECASE)
+PENDING_ISSUE_RE = re.compile(r"^\s*pending:\s+(?:(?P<repo>[a-z0-9_.-]+))?#(?P<num>\d+)\b", re.IGNORECASE)
+MISSING = ("missing", None)
+NOT_AN_ISSUE = ("pull request", None)
 
 
 def fetch_issue(repo, num):
-    """(state, milestone title or None), or None when GitHub cannot be reached;
-    an unreachable API never fails the check, as for the spec's Pending markers."""
+    """(state, milestone title or None); MISSING for an issue GitHub says does not
+    exist; NOT_AN_ISSUE for a pull request; None when the answer is unknown (no
+    network, a rate limit, a refused token), which never fails the check, as for the
+    spec's Pending markers."""
     url = f"https://api.github.com/repos/metel-lang/{repo}/issues/{num}"
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
     token = os.environ.get("GITHUB_TOKEN")
@@ -177,8 +181,12 @@ def fetch_issue(repo, num):
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             data = json.load(response)
+    except urllib.error.HTTPError as e:
+        return MISSING if e.code in (404, 410) else None
     except (urllib.error.URLError, TimeoutError, ValueError):
         return None
+    if data.get("pull_request"):
+        return NOT_AN_ISSUE
     milestone = data.get("milestone") or {}
     return data.get("state"), milestone.get("title")
 
@@ -203,6 +211,10 @@ def pending_skip_problems(doc_files, fetch=fetch_issue):
             ref = f"{key[0]}#{key[1]}"
             if info is None:
                 unchecked.append(ref)
+            elif info == MISSING:
+                problems.append(f"{where}: {ref} does not exist")
+            elif info == NOT_AN_ISSUE:
+                problems.append(f"{where}: {ref} is a pull request; cite the issue that tracks the work")
             elif info[0] == "closed":
                 problems.append(f"{where}: {ref} is closed; run the example, or cite the issue that tracks it now")
             elif not info[1]:
