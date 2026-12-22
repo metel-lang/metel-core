@@ -1,5 +1,5 @@
 [options]
-spec = ["spec.functions.closures.legality-11"]
+error = ["T0030"]
 
 [expect]
 status = "typecheck_error"
