@@ -1,0 +1,10 @@
+// An inner closure that borrows a by-value capture of the enclosing closure reborrows that
+// field of the enclosing environment. The current interpreter still rejects it with T0030.
+fun main() {
+    let s := "data";
+    let outer := [s] || -> boolean {
+        let inner := [&s] || -> boolean { s == "data" };
+        inner()
+    };
+    assert(outer());
+}

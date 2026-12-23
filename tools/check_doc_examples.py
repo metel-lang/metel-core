@@ -55,6 +55,16 @@ use rather than needing to check this script:
     ...
     ```
 
+An example of a feature that is not built yet is skipped as *pending*, and its reason
+names the issue that builds it, like a spec `Pending` marker:
+
+    <!-- doc-example: skip reason="pending: metel-core#847 borrow checking is not yet implemented" -->
+
+A skip whose reason starts with "pending" and names no issue fails, and so does one whose
+issue is closed or has no milestone (looked up on GitHub with `GITHUB_TOKEN` when set; an
+unreachable API is reported, not failed). `--skips-only` runs this check alone, without a
+binary.
+
 A doc can also *intend* for an example not to compile or run — illustrating the
 error a rule produces is often clearer than describing it in prose, and a known,
 tracked interpreter bug is sometimes clearer to mark in place than to work around.
@@ -103,6 +113,7 @@ rest of the file is still exactly what gets verified):
 
 Usage:
     python3 check_doc_examples.py --binary path/to/metel FILE_OR_DIR [FILE_OR_DIR ...]
+    python3 check_doc_examples.py --skips-only FILE_OR_DIR [FILE_OR_DIR ...]
 
 Each positional argument is a .md/.mdx/.mtl file, or a directory searched
 recursively for .md/.mdx/.mtl files. Exits non-zero if any block fails (including
@@ -110,7 +121,11 @@ an expect-fail block that unexpectedly verifies as working).
 """
 
 import argparse
+import json
+import os
 import re
+import urllib.error
+import urllib.request
 import subprocess
 import sys
 import tempfile
@@ -142,6 +157,69 @@ FUN_SIG_RE = re.compile(
 )
 
 UNVERIFIABLE = "unverifiable fragment"
+
+# A `skip` whose reason starts with "pending" stands for a feature that is not
+# built yet, like a `pending:` fixture, and is held to the same rule: it names the
+# issue that tracks the work, and that issue is open and has a milestone. Without
+# it a skip outlives the feature and nobody is told.
+PENDING_REASON_RE = re.compile(r"^\s*pending\b", re.IGNORECASE)
+PENDING_ISSUE_RE = re.compile(r"^\s*pending:\s+(?:(?P<repo>[a-z0-9_.-]+))?#(?P<num>\d+)\b", re.IGNORECASE)
+MISSING = ("missing", None)
+NOT_AN_ISSUE = ("pull request", None)
+
+
+def fetch_issue(repo, num):
+    """(state, milestone title or None); MISSING for an issue GitHub says does not
+    exist; NOT_AN_ISSUE for a pull request; None when the answer is unknown (no
+    network, a rate limit, a refused token), which never fails the check, as for the
+    spec's Pending markers."""
+    url = f"https://api.github.com/repos/metel-lang/{repo}/issues/{num}"
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as e:
+        return MISSING if e.code in (404, 410) else None
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        return None
+    if data.get("pull_request"):
+        return NOT_AN_ISSUE
+    milestone = data.get("milestone") or {}
+    return data.get("state"), milestone.get("title")
+
+
+def pending_skip_problems(doc_files, fetch=fetch_issue):
+    """(problems, unchecked): a pending skip with no issue, or whose issue is closed
+    or has no milestone; and the issues that could not be checked."""
+    problems, unchecked, cache = [], [], {}
+    for doc_path in doc_files:
+        for start_line, _code, kind, reason in extract_blocks(doc_path):
+            if kind != "skip" or not reason or not PENDING_REASON_RE.match(reason):
+                continue
+            where = f"{doc_path}:{start_line}"
+            m = PENDING_ISSUE_RE.match(reason)
+            if not m:
+                problems.append(f"{where}: a pending skip names no issue; write `reason=\"pending: metel-core#N ...\"`")
+                continue
+            key = ((m.group("repo") or "metel-core").lower(), m.group("num"))
+            if key not in cache:
+                cache[key] = fetch(*key)
+            info = cache[key]
+            ref = f"{key[0]}#{key[1]}"
+            if info is None:
+                unchecked.append(ref)
+            elif info == MISSING:
+                problems.append(f"{where}: {ref} does not exist")
+            elif info == NOT_AN_ISSUE:
+                problems.append(f"{where}: {ref} is a pull request; cite the issue that tracks the work")
+            elif info[0] == "closed":
+                problems.append(f"{where}: {ref} is closed; run the example, or cite the issue that tracks it now")
+            elif not info[1]:
+                problems.append(f"{where}: {ref} has no milestone; a pending skip must be scheduled")
+    return problems, sorted(set(unchecked))
 
 # Primitive parameter types unambiguous enough to fill with a fixed placeholder value.
 # Deliberately narrow (RFC issue #686): a struct, an array, a function type, or a
@@ -442,17 +520,32 @@ def main():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--binary", required=True, help="path to the metel binary")
+    parser.add_argument("--binary", help="path to the metel binary (not needed with --skips-only)")
+    parser.add_argument(
+        "--skips-only", action="store_true",
+        help="only check that pending skips cite an open, milestoned issue; runs no example",
+    )
     parser.add_argument("paths", nargs="+", help="files or directories to scan")
     args = parser.parse_args()
-
-    binary = str(Path(args.binary).resolve())
-    if not Path(binary).is_file():
-        sys.exit(f"error: --binary not found: {binary}")
 
     doc_files = find_doc_files(args.paths)
     if not doc_files:
         sys.exit("error: no .md/.mdx/.mtl files found under the given paths")
+
+    skip_problems, unchecked = pending_skip_problems(doc_files)
+    for problem in skip_problems:
+        print(f"FAIL {problem}")
+    if unchecked:
+        print("Pending skips not checked against GitHub (unreachable): " + ", ".join(unchecked))
+    if args.skips_only:
+        print(f"{len(skip_problems)} pending-skip problem(s)")
+        sys.exit(1 if skip_problems else 0)
+
+    if not args.binary:
+        sys.exit("error: --binary is required unless --skips-only is given")
+    binary = str(Path(args.binary).resolve())
+    if not Path(binary).is_file():
+        sys.exit(f"error: --binary not found: {binary}")
 
     passed_by_kind = Counter()
     skipped_by_kind = Counter()
@@ -500,7 +593,7 @@ def main():
     passed_detail = ", ".join(f"{n} {kind}" for kind, n in passed_by_kind.most_common())
     skipped_detail = ", ".join(f"{n} {kind}" for kind, n in skipped_by_kind.most_common())
     print(f"{passed} passed ({passed_detail}), {failed} failed, {skipped} skipped ({skipped_detail})")
-    sys.exit(1 if failed else 0)
+    sys.exit(1 if failed or skip_problems else 0)
 
 
 if __name__ == "__main__":
