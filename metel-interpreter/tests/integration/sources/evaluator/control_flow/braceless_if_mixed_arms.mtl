@@ -1,0 +1,7 @@
+// The two branches of an if-else may use different body styles.
+fun main() {
+    let x := if (true) { 1 } else 2;
+    let y := if (false) 1 else { let t := 2; t };
+    assert(x == 1);
+    assert(y == 2);
+}

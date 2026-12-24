@@ -1,0 +1,5 @@
+// A braceless then branch may not contain an if-else outside delimiters, at any depth.
+fun main() {
+    var n := 0;
+    if (true) n = if (false) 1 else 2;
+}

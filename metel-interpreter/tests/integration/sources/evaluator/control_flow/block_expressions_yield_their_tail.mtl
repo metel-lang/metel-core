@@ -1,0 +1,8 @@
+// A block is an expression: its value is its tail, or () without one, and its bindings end at its brace.
+fun main() {
+    let a := { let s := 2 * 3; s };
+    let u: () := { let _t := 1; };
+    let b := ({ 4 }) + 1;
+    assert(a == 6);
+    assert(b == 5);
+}
