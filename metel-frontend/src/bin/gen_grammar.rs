@@ -195,10 +195,15 @@ fn main() -> ExitCode {
     out.push_str("production this grammar does not have yet, the chapter's production is normative: the attribute\n");
     out.push_str("form ([Attributes](attributes/index.md)), `pub let` and constant expressions as array lengths and\n");
     out.push_str("repeat counts ([Constants](declarations/variables/constants.md)), and `@native` in place of\n");
-    out.push_str("`NativeBinding` ([Native Declarations](functions/native-functions.md)).\n\n");
+    out.push_str("`NativeBinding` ([Native Declarations](functions/native-functions.md)), block expressions and braceless bodies\n");
+    out.push_str("([Control Flow](expressions/control-flow/index.md#bodies)), `:=` function bodies\n");
+    out.push_str("([Function Declarations](functions/declarations.md)), and a written function type without a result\n");
+    out.push_str("([First-Class Functions](functions/first-class-functions.md)).\n\n");
     out.push_str("> **Pending** metel-core#2566 the parser does not yet accept attributes (`@name(args)`).\n\n");
     out.push_str("> **Pending** metel-core#2568 the parser still accepts module-level statements and `var`, and does not yet accept `pub let` or constant array lengths.\n\n");
     out.push_str("> **Pending** metel-core#2553 the parser still accepts `NativeBinding` and the properties `implicit` and `auto`, in place of `@native`.\n\n");
+    out.push_str("> **Pending** metel-core#2586 the parser does not yet accept a block as an expression, braceless loop and closure bodies, branches of mixed style, or a `:=` function body.\n\n");
+    out.push_str("> **Pending** metel-core#2588 the parser still requires the result of a written function type.\n\n");
     out.push_str("```\n");
     let mut first_section = true;
     for section in &section_order {
