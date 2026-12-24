@@ -233,6 +233,8 @@ jobs:
       # PROC-DOCS-010 in the Operations Specification for why neither is
       # a gap to close later.
       - name: check doc examples
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 tools/check_doc_examples.py --binary target/release/metel \
             README.md \
@@ -339,6 +341,9 @@ jobs:
 
       - name: release stages self-test (metel-core#2130)
         run: python3 -m unittest tools.test_release_stages
+
+      - name: check_doc_examples.py self-test (pending skips cite an open, milestoned issue)
+        run: python3 -m unittest tools.test_check_doc_examples
 
   clippy-allow-ratchet:
     name: clippy-allow ratchet

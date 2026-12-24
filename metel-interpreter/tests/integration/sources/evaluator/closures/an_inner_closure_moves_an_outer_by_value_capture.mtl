@@ -1,0 +1,10 @@
+// An inner closure may capture a by-value capture of the enclosing closure by value, moving it
+// out of the enclosing environment; the enclosing closure is then `once`.
+fun main() {
+    let s := "data";
+    let outer := [s] once || -> String {
+        let inner := [s] once || -> String { s };
+        inner()
+    };
+    assert(outer() == "data");
+}
