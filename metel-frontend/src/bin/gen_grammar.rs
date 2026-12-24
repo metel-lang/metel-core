@@ -196,7 +196,9 @@ fn main() -> ExitCode {
     out.push_str("form ([Attributes](attributes/index.md)), `pub let` and constant expressions as array lengths and\n");
     out.push_str("repeat counts ([Constants](declarations/variables/constants.md)), and `@native` in place of\n");
     out.push_str("`NativeBinding` ([Native Declarations](functions/native-functions.md)), block expressions and braceless bodies\n");
-    out.push_str("([Control Flow](expressions/control-flow/index.md#bodies)), `:=` function bodies\n");
+    out.push_str(
+        "([Control Flow](expressions/control-flow/index.md#bodies)), `:=` function bodies\n",
+    );
     out.push_str("([Function Declarations](functions/declarations.md)), and a written function type without a result\n");
     out.push_str("([First-Class Functions](functions/first-class-functions.md)).\n\n");
     out.push_str("> **Pending** metel-core#2566 the parser does not yet accept attributes (`@name(args)`).\n\n");
