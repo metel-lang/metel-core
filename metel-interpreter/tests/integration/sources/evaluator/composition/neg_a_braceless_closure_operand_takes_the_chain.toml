@@ -1,0 +1,6 @@
+[options]
+skip = "pending: #2586"
+spec = ["spec.expressions.composition.legality-7"]
+
+[expect]
+status = "parse_error"

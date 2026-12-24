@@ -1,0 +1,14 @@
+// A function body may be `:=`, a braceless expression and `;`; the signature is written as for a block body.
+struct Point { x: i64, y: i64 }
+fun double(x: i64) -> i64 := x * 2;
+fun origin() -> Point := Point(x = 0, y = 0);
+fun pair(a: i64) -> (i64, i64) := (a, a);
+fun main() {
+    fun inc(n: i64) -> i64 := n + 1;
+    assert(double(3) == 6);
+    assert(origin().x == 0);
+    assert(pair(2).1 == 2);
+    assert(inc(1) == 2);
+    let add := |a: i64, b: i64| { a + b };
+    assert(add(1, 2) == 3);
+}

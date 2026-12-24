@@ -1,0 +1,15 @@
+// Loop bodies, closures without a return annotation and if branches take a braceless body, an assignment included.
+fun main() {
+    var n := 3;
+    var total := 0;
+    while (n > 0) n -= 1;
+    for (x in [1, 2, 3]) total += x;
+    var last := 0;
+    let set := |v: i64| last = v;
+    set(7);
+    let doubled := |x: i64| x * 2;
+    assert(n == 0);
+    assert(total == 6);
+    assert(last == 7);
+    assert(doubled(4) == 8);
+}

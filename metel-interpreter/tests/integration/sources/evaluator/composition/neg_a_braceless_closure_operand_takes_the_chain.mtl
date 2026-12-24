@@ -1,0 +1,6 @@
+// Within an undelimited operand of >->, a braceless closure body may not contain >->.
+fun id(n: i64) -> i64 { n }
+fun trace(n: i64) -> i64 { n }
+fun main() {
+    let g := id >-> |n: i64| n + 1 >-> trace;
+}

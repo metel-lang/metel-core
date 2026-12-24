@@ -1,0 +1,6 @@
+[options]
+skip = "pending: #2586"
+spec = ["spec.functions.named-function-declarations.legality-3"]
+
+[expect]
+status = "success"
