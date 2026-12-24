@@ -1,0 +1,4 @@
+// A block that begins a statement ends it, so `.len()` cannot continue it; the fix is to group it.
+fun main() {
+    { "abc" }.len();
+}

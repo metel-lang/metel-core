@@ -1,0 +1,6 @@
+[options]
+skip = "pending: #2586"
+spec = ["spec.expressions.control-flow.bodies.legality-2", "spec.expressions.control-flow.bodies.legality-3"]
+
+[expect]
+status = "success"

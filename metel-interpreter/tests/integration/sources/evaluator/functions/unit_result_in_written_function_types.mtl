@@ -1,0 +1,9 @@
+// A written function type may leave out its result, which is then ().
+fun run(f: fun(i64), n: i64) { f(n); }
+fun twice(f: fun()) -> fun() { f }
+fun main() {
+    let note: fun(i64) := |n: i64| { };
+    run(note, 1);
+    let g := twice(|| { });
+    g();
+}
