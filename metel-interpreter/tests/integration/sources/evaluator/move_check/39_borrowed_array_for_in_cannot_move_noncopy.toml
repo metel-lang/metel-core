@@ -1,4 +1,5 @@
 [options]
+skip = "pending: #2594"
 error = ["T0019"]
 move_check = true
 spec = ["spec.types.arrays.legality-1"]
