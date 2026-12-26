@@ -206,6 +206,7 @@ fn main() -> ExitCode {
     out.push_str("> **Pending** metel-core#2553 the parser still accepts `NativeBinding` and the properties `implicit` and `auto`, in place of `@native`.\n\n");
     out.push_str("> **Pending** metel-core#2586 the parser does not yet accept a block as an expression, braceless loop and closure bodies, branches of mixed style, or a `:=` function body.\n\n");
     out.push_str("> **Pending** metel-core#2588 the parser still requires the result of a written function type.\n\n");
+    out.push_str("> **Pending** metel-core#2594 the parser does not yet accept the bound `~Sized` (`Bound → \"~\" TypePath`).\n\n");
     out.push_str("```\n");
     let mut first_section = true;
     for section in &section_order {

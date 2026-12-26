@@ -46,15 +46,6 @@ fun main() {
         None => assert(false),
     };
     assert((&lst).len() == 2);
-    // as_slice returns a [T] view
-    lst.push(99);
-    let sl := (&lst).as_slice();
-    assert(sl[0] == 10);
-    assert(sl[2] == 99);
-    // List::from copies an existing [T] array
-    let src: [i64] := [1, 2, 3, 4, 5];
-    let lst2 := List::from(src);
-    assert(lst2.len() == 5);
     // Building a list with a loop then converting to [T]
     var built: List<i64> := List::new();
     var i := 1;
@@ -63,9 +54,6 @@ fun main() {
         i += 1;
     }
     assert((&built).len() == 5);
-    let built_arr := (&built).as_slice();
-    assert(built_arr[0] == 1);
-    assert(built_arr[4] == 25);
     // get at boundary indices
     var boundary: List<i64> := List::new();
     boundary.push(100);
@@ -118,10 +106,6 @@ fun main() {
         Option::Some { value } => assert(value == 99),
         None => assert(false),
     };
-    // List::from on empty array
-    let empty_src: [i64] := [];
-    let lst_from_empty := List::from(empty_src);
-    assert(lst_from_empty.len() == 0);
     // as_slice on empty list produces empty array
     let empty_slice := (&empty_lst).as_slice();
     assert(empty_slice.len() == 0);

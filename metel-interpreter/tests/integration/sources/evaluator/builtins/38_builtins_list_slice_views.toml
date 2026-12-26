@@ -1,0 +1,4 @@
+[options]
+skip = "pending: #2594"
+move_check = true
+spec = ["spec.types.list-t.legality-1", "spec.types.arrays.legality-1"]

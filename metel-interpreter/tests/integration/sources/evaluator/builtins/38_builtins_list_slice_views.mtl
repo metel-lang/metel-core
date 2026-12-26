@@ -1,0 +1,29 @@
+// Split from 38_builtins: these uses hold a `[T]` by value or index the result of `.as_slice()` directly, which the
+// unsized `[T]` of metel-core#2594 rejects; they move to `&[T]` with that change.
+fun main() {
+    var lst: List<i64> := List::new();
+    lst.push(10);
+    lst.push(20);
+    // as_slice returns a [T] view
+    lst.push(99);
+    let sl := (&lst).as_slice();
+    assert(sl[0] == 10);
+    assert(sl[2] == 99);
+    // List::from copies an existing [T] array
+    let src: [i64] := [1, 2, 3, 4, 5];
+    let lst2 := List::from(src);
+    assert(lst2.len() == 5);
+    var built: List<i64> := List::new();
+    built.push(1);
+    built.push(4);
+    built.push(9);
+    built.push(16);
+    built.push(25);
+    let built_arr := (&built).as_slice();
+    assert(built_arr[0] == 1);
+    assert(built_arr[4] == 25);
+    // List::from on empty array
+    let empty_src: [i64] := [];
+    let lst_from_empty := List::from(empty_src);
+    assert(lst_from_empty.len() == 0);
+}
