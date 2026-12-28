@@ -708,7 +708,7 @@ name = "Copy granted by type declaration"
 introduced = "v0.16.0"
 source = ["RFC-0206", "changelog:v0.16.0"]
 subsystems = ["move"]
-rules = ["spec.declarations.aspects.aspect-declaration-properties.legality-1", "spec.declarations.aspects.aspect-declaration-properties.legality-2", "spec.declarations.aspects.aspect-declaration-properties.legality-3", "spec.declarations.aspects.declaration-clauses.legality-6", "spec.ownership.clone.legality-1", "spec.ownership.clone.legality-3", "spec.ownership.clone.legality-4", "spec.ownership.copy.legality-1", "spec.ownership.copy.legality-2", "spec.ownership.copy.legality-3", "spec.ownership.copy.legality-4", "spec.ownership.copy.legality-5", "spec.ownership.copy.legality-6", "spec.ownership.copy.legality-7", "spec.ownership.copy.legality-8"]
+rules = ["spec.declarations.aspects.aspect-declaration-properties.legality-1", "spec.declarations.aspects.aspect-declaration-properties.legality-3", "spec.declarations.aspects.declaration-clauses.legality-6", "spec.ownership.clone.legality-1", "spec.ownership.clone.legality-3", "spec.ownership.clone.legality-4", "spec.ownership.copy.legality-1", "spec.ownership.copy.legality-2", "spec.ownership.copy.legality-3", "spec.ownership.copy.legality-4", "spec.ownership.copy.legality-5", "spec.ownership.copy.legality-6", "spec.ownership.copy.legality-7", "spec.ownership.copy.legality-8"]
 
 [[features]]
 id = "declaration-clauses"
@@ -732,7 +732,7 @@ name = "Aspect properties and super-aspect requirements"
 introduced = "v0.16.0"
 source = ["RFC-0212", "RFC-0213", "RFC-0235", "changelog:v0.16.0"]
 subsystems = ["aspects"]
-rules = ["spec.declarations.aspects.aspect-declaration-properties.legality-1", "spec.declarations.aspects.aspect-declaration-properties.legality-2", "spec.declarations.aspects.aspect-declaration-properties.legality-3", "spec.declarations.aspects.declaration-clauses.legality-3", "spec.declarations.aspects.super-aspects.legality-1", "spec.declarations.aspects.super-aspects.legality-2", "spec.declarations.aspects.super-aspects.legality-3", "spec.declarations.aspects.super-aspects.legality-4", "spec.declarations.aspects.super-aspects.legality-5", "spec.declarations.aspects.super-aspects.legality-6"]
+rules = ["spec.declarations.aspects.aspect-declaration-properties.legality-1", "spec.declarations.aspects.aspect-declaration-properties.legality-3", "spec.declarations.aspects.declaration-clauses.legality-3", "spec.declarations.aspects.super-aspects.legality-1", "spec.declarations.aspects.super-aspects.legality-2", "spec.declarations.aspects.super-aspects.legality-3", "spec.declarations.aspects.super-aspects.legality-4", "spec.declarations.aspects.super-aspects.legality-5", "spec.declarations.aspects.super-aspects.legality-6"]
 
 [[features]]
 id = "copy-clone-obligations"
