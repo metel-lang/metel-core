@@ -1,8 +1,10 @@
+# Shows the rule before RFC-0274/0275 (`copy fun` outside a parameter, or `&var fun` as a slot, which RFC-0275 changed); rewrite it against the integrated rule when #2638 lands.
 [expect]
 status = "typecheck_error"
 code = "T0001"
 
 [options]
+skip = "pending: #2638"
 move_check = true
 error = ["T0001"]
 spec = ["spec.functions.callable-types.legality-10"]
