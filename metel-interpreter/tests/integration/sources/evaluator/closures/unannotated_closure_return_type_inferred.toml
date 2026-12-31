@@ -1,2 +1,4 @@
+# Shows the rule before RFC-0275 (a written function type held by value in a binding, now an unsized object behind a pointer); rewrite it against the integrated rule when #2638 lands.
 [options]
+skip = "pending: #2638"
 spec = ["spec.functions.closures.legality-1", "spec.functions.closures.legality-3", "spec.functions.first-class-functions.legality-1"]

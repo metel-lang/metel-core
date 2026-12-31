@@ -1,6 +1,8 @@
+# Shows the rule before RFC-0275 (a written function type held by value in a binding, now an unsized object behind a pointer); rewrite it against the integrated rule when #2638 lands.
 [expect]
 status = "success"
 
 [options]
+skip = "pending: #2638"
 move_check = true
 spec = ["spec.functions.callable-types.legality-3"]
