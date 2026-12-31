@@ -1,6 +1,8 @@
+# Shows the rule before RFC-0274/0275 (an aspect object with `+ Copy`, which RFC-0274 withdrew); rewrite it against the integrated rule when #2554 lands.
 [expect]
 status = "success"
 
 [options]
+skip = "pending: #2554"
 move_check = true
 spec = ["spec.functions.callable-types.legality-1"]

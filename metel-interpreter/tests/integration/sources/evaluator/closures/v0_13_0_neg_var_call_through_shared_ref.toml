@@ -1,5 +1,6 @@
+# Shows the rule before RFC-0275 (a written function type held by value in a struct field, now an unsized object behind a pointer); rewrite it against the integrated rule when #2638 lands.
 [options]
-arch_verifies = ["arch.move-check.requirement-3"]
+skip = "pending: #2638"
 error = ["T0029"]
 spec = ["spec.functions.closures.legality-10"]
 

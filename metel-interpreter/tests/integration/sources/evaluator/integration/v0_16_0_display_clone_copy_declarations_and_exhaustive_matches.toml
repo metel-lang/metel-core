@@ -1,3 +1,5 @@
+# Shows the rule before RFC-0274/0275 (`copy fun` outside a parameter, or `&var fun` as a slot, which RFC-0275 changed); rewrite it against the integrated rule when #2638 lands.
 [options]
+skip = "pending: #2638"
 move_check = true
 spec = ["spec.types.anonymous-records.dynamics-3", "spec.types.tuples.dynamics-1", "spec.types.tuples.legality-4", "spec.ownership.clone.legality-1", "spec.ownership.clone.legality-2", "spec.declarations.aspects.declaration-clauses.legality-6", "spec.declarations.aspects.declaration-clauses.legality-10", "spec.declarations.aspects.declaration-clauses.legality-11", "spec.ownership.copy.legality-3", "spec.ownership.copy.legality-6", "spec.functions.first-class-functions.legality-7", "spec.expressions.pattern-matching.legality-3", "spec.expressions.record-rest-patterns.legality-2", "spec.expressions.record-rest-patterns.legality-3", "spec.declarations.variables.record-pattern-bindings.legality-1", "spec.functions.closures.legality-1", "spec.types.generics.rigid-type-parameters.legality-1"]

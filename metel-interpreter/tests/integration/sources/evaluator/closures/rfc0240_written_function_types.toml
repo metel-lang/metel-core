@@ -1,2 +1,4 @@
+# Shows the rule before RFC-0274/0275 (`copy fun` outside a parameter, or `&var fun` as a slot, which RFC-0275 changed); rewrite it against the integrated rule when #2638 lands.
 [options]
+skip = "pending: #2638"
 spec = ["spec.functions.first-class-functions.legality-1"]
