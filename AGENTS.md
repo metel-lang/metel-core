@@ -273,11 +273,12 @@ needs new docs content (`PROC-DOCS-003`). It opens the pull request and never me
 to which code is cited needs no bump (`PROC-DOCS-004`); the pin may otherwise lag `metel-docs`
 `main`.
 
-RFC stages are directories under `docs/rfcs/`:
+An RFC's stage is its frontmatter `status:` field; every RFC is one file directly in `docs/rfcs/`, and a transition
+never moves it (`docs/rfcs/PROCESS.md`, "Where an RFC lives"):
 
 ```text
-0-draft → 1-under-review → 2-accepted → 3-integrated → 4-implemented
-                                                ↘ 5-superseded / 6-refused
+draft → under-review → accepted → integrated → implemented
+                                       ↘ superseded / refused
 ```
 
 Use the lifecycle tool; do not move RFC files manually:
@@ -287,11 +288,11 @@ python3 docs/rfcs/tools/rfc.py check
 python3 docs/rfcs/tools/rfc.py transition <id> --to <stage> ...
 ```
 
-Implementation of an RFC merges only after `3-integrated`. A prototype may start while the RFC is
+Implementation of an RFC merges only after `integrated`. A prototype may start while the RFC is
 under review or accepted, when running it helps to answer an open question; it stays on a branch or
-in a draft PR until then (`docs/rfcs/PROCESS.md`, Prototypes). From `3-integrated` the RFC has
+in a draft PR until then (`docs/rfcs/PROCESS.md`, Prototypes). From `integrated` the RFC has
 one umbrella `impl_tracking` issue and an `impl_status`. When implementation finishes,
-transition it to `4-implemented` in the same work.
+transition it to `implemented` in the same work.
 
 The specification contains current rules, not design rationale or issue history. Put
 rationale in RFCs/ADRs and issue state on GitHub. Add or update the changelog when a
@@ -371,7 +372,7 @@ fixing them and keep review separate from implementation.
 Stop and ask when:
 
 - the spec is ambiguous in a way that changes behavior;
-- a required RFC is below `3-integrated` and the task is not a prototype of it;
+- a required RFC is below `integrated` and the task is not a prototype of it;
 - a dependency is closed but its code does not provide the assumed contract;
 - multiple architectural choices have materially different consequences;
 - the task would require destructive cleanup, unrelated edits, or broader authority;

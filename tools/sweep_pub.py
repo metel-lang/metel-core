@@ -13,7 +13,7 @@ Not a blind regex (docs/rfcs/PROCESS.md, exit criterion of 2026-07-31). The rewr
 - Line endings are preserved byte for byte (at least one docs file is CRLF).
 
 Scope (RFC-0218 section 2). Swept: the stdlib and the fixture corpus, the spec, tutorials, live RFCs, architecture
-reports and the blog. Left alone, and excluded by default: release notes, `5-superseded` and `6-refused` RFCs,
+reports and the blog. Left alone, and excluded by default: release notes, superseded and refused RFCs (by their `status:`),
 ADRs (`architecture/decisions/`), and prose that describes the rename itself (review the diff for those).
 Released-version snapshots live outside the repositories this script is pointed at.
 
@@ -49,8 +49,8 @@ RUST_CANDIDATE_RE = re.compile(r"\bpublic (?:" + _DECL + r")\b")
 
 DEFAULT_EXCLUDES = (
     "release-notes/",
-    "rfcs/5-superseded/",
-    "rfcs/6-refused/",
+    # Superseded and refused RFCs are left alone too; they are found by their `status:` field
+    # (`closed_rfc`), since RFCs sit directly in rfcs/ (metel-docs rfcs/PROCESS.md, 2027-01-02).
     "architecture/decisions/",
     "/target/",
     "node_modules/",
@@ -215,6 +215,19 @@ def sweep_markdown(text: str, inline: bool = True) -> tuple[str, int, int, int]:
 # Files
 # ----------------------------------------------------------------------------
 
+CLOSED_RFC_STATUS_RE = re.compile(r"\A---\n(?:(?!---\n).*\n)*?status:\s*['\"]?(superseded|refused)\b")
+
+
+def closed_rfc(path: Path) -> bool:
+    """A superseded or refused RFC: a dated record, not swept."""
+    if path.parent.name != "rfcs" or not path.name.startswith("rfc-"):
+        return False
+    try:
+        return bool(CLOSED_RFC_STATUS_RE.match(read(path)))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def iter_files(paths, suffixes, excludes):
     for raw in paths:
         p = Path(raw)
@@ -224,6 +237,8 @@ def iter_files(paths, suffixes, excludes):
                 continue
             posix = "/" + q.as_posix().lstrip("/")
             if any(e in posix for e in excludes):
+                continue
+            if set(DEFAULT_EXCLUDES) <= set(excludes) and closed_rfc(q):
                 continue
             yield q
 

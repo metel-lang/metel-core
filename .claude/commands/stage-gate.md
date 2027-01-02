@@ -58,7 +58,7 @@ python3 docs/rfcs/tools/rfc.py check
 ```
 
 Clean. Every RFC the stage owns is at the state its exit test names. An RFC the stage implements
-end-to-end moves to `4-implemented` now (`rfc.py transition <id> --to implemented`), not at the cut, so
+end-to-end moves to `implemented` now (`rfc.py transition <id> --to implemented`), not at the cut, so
 its spec callouts are current while the work is fresh. `/cut-release` re-runs the check with `--strict`.
 
 ## Step 3 — The feature matrix, cumulative

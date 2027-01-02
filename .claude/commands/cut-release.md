@@ -164,8 +164,8 @@ python3 docs/rfcs/tools/rfc.py check --strict
 
 Reports clean, with no warnings: on a pull request a due spec-block review or a scheduled
 RFC that is still a draft is only a warning (metel-core#1510), so the release is where it is
-enforced. Any RFC this release implements end-to-end moves to `4-implemented`
-(`rfc.py transition <id> --to implemented`) rather than being left at `3-integrated` with
+enforced. Any RFC this release implements end-to-end moves to `implemented`
+(`rfc.py transition <id> --to implemented`) rather than being left at `integrated` with
 stale "Not yet implemented" spec callouts.
 
 **3b. Architecture reviews current** — a stale `last_reviewed` is only a warning on a pull

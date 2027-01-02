@@ -151,9 +151,9 @@ class Cli(unittest.TestCase):
 
     def test_default_excludes_leave_dated_documents_alone(self):
         keep = self.put("release-notes/changelog.md", "```metel\npublic fun f() {}\n```\n")
-        keep2 = self.put("rfcs/6-refused/rfc-0001.md", "```metel\npublic fun f() {}\n```\n")
+        keep2 = self.put("rfcs/rfc-0001.md", "---\nid: rfc-0001\nstatus: refused\n---\n```metel\npublic fun f() {}\n```\n")
         keep3 = self.put("architecture/decisions/adr-1.md", "Use `public`.\n")
-        swept = self.put("rfcs/1-under-review/rfc-0002.md", "```metel\npublic fun f() {}\n```\n")
+        swept = self.put("rfcs/rfc-0002.md", "---\nid: rfc-0002\nstatus: under-review\n---\n```metel\npublic fun f() {}\n```\n")
         sp.main(["--apply", str(self.root)])
         for p in (keep, keep2, keep3):
             self.assertIn("public", p.read_text())
