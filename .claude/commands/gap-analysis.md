@@ -24,7 +24,7 @@ python3 tools/release_stages.py open "$ARGUMENTS"
 
 Read the release's kind first (`python3 tools/release_stages.py kind <version>`; ROADMAP.md, "Release kinds").
 For a **spec** release, or a spec stage, the issues are RFC reviews, decisions and spec edits, not code: in
-Step 1a an RFC below `3-integrated` is the work itself, not a blocker; Step 2e asks for the worked examples and
+Step 1a an RFC below `integrated` is the work itself, not a blocker; Step 2e asks for the worked examples and
 the implementation issue each new rule will cite (its route to implementation), not for tests that run; and the
 release's open decisions (ROADMAP.md lists them for each spec release) each need an issue and an owner RFC.
 
@@ -53,7 +53,7 @@ triggers); it is private and absent from a fresh clone. Read the spec sections i
 ### 1a. RFC lifecycle pre-check (hard gate)
 
 Before analysing any individual issue, scan `docs/rfcs/` for every RFC referenced
-in a milestone issue (`rfc-NNNN`), plus every RFC at `2-accepted` or `3-integrated`.
+in a milestone issue (`rfc-NNNN`), plus every RFC at `accepted` or `integrated`.
 
 The RFC's **directory** is the source of truth for its stage; frontmatter `status` must
 match it. Run the mechanical check first:
@@ -64,12 +64,12 @@ python3 docs/rfcs/tools/rfc.py check
 
 Then report two classes of blocker at the top of the Step 4 output:
 
-**Class 1 — Not yet integrated (`2-accepted` or below).** Implementation work does not
-start below `3-integrated`: the spec has not been updated and the worked examples have not
+**Class 1 — Not yet integrated (`accepted` or below).** Implementation work does not
+start below `integrated`: the spec has not been updated and the worked examples have not
 been checked against everything else already integrated. Any issue implementing such an
 RFC is blocked on integrating it first. A prototype that stays unmerged is not blocked.
 
-**Class 2 — Integrated but untracked.** An RFC at `3-integrated` or beyond whose
+**Class 2 — Integrated but untracked.** An RFC at `integrated` or beyond whose
 `impl_status`/`impl_tracking` frontmatter is missing, stale, or points at a closed issue.
 This is tracking debt and must be resolved before the milestone closes.
 
@@ -112,11 +112,11 @@ meant to eliminate. Signs:
 ### 2c. Spec and RFC alignment
 - Is there a section in `docs/reference/spec/` governing this behaviour? Does it
   already describe the target behaviour, or must the spec change first?
-- Does this need an RFC? If so, does one exist, and is it at `3-integrated` or beyond?
+- Does this need an RFC? If so, does one exist, and is it at `integrated` or beyond?
 - Does it implement an already-integrated RFC? Note the id and check `impl_tracking`
   points at this issue.
 
-Flag: missing spec section, RFC below `3-integrated`, RFC not written, spec/RFC conflict.
+Flag: missing spec section, RFC below `integrated`, RFC not written, spec/RFC conflict.
 
 ### 2d. Dependencies
 - Does it depend on another issue (look for `#N`, "Blocked by", "Depends on")?

@@ -131,7 +131,7 @@ Recognized `[options]` keys, beyond `runner`/`prelude` above:
 - `move_check` (bool) -- run under `--move-check`.
 - `rfc` (list of strings) -- RFC-section citations this fixture demonstrates
   (ADR-0049). Legacy: superseded by `spec =` for any RFC that has reached
-  `3-integrated` (PROCESS.md).
+  `integrated` (PROCESS.md).
 - `spec` (list of strings) -- spec-block citations, e.g.
   `spec.declarations.structs.instantiation-and-field-access.legality-1`
   (ADR-0050).

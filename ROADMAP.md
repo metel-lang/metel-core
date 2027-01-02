@@ -86,7 +86,7 @@ changes the language. Until then nothing refers to a future number.
   fixtures run in the default pipeline. The pipeline becomes the default in an implementation release gated
   on three things: no difference from the current interpreter on the corpus that runs today, a stated
   conformance level against the latest spec, and no new `severity:soundness` bug. Until then the current
-  interpreter takes soundness fixes only. An RFC reaches `4-implemented` when its fixtures run in the default
+  interpreter takes soundness fixes only. An RFC reaches `implemented` when its fixtures run in the default
   pipeline; the RFCs already there keep that state through the switch while their fixtures still pass.
   Once the new pipeline produces releases, a release can be mixed: spec themes and implementation stages in
   one tag.

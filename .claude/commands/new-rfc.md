@@ -26,9 +26,10 @@ python3 docs/rfcs/tools/rfc.py new "$ARGUMENTS" \
   --description "<one-line summary for the overlap check>"
 ```
 
-   It lands at `docs/rfcs/0-draft/rfc-NNNN-<slug>.md` with `status: draft`.
-   Do not hand-number or hand-place an RFC file — the directory and the frontmatter must
-   agree, and `rfc.py check` enforces that.
+   It lands at `docs/rfcs/rfc-NNNN-<slug>.md` with `status: draft`. Every RFC sits directly
+   in `docs/rfcs/`; its stage is the frontmatter `status:` field, and the file never moves or
+   is renamed, so links to it stay valid (`docs/rfcs/PROCESS.md`, "Where an RFC lives"). Do not
+   hand-number an RFC file: `rfc.py new` assigns the number.
 
 3. **Write the content**, filling sections from conversation context. Leave a section
    blank only when there is genuinely insufficient information — an empty Alternatives
@@ -67,21 +68,23 @@ must match it. Transition with the tool, never by hand:
 python3 docs/rfcs/tools/rfc.py transition <id> --to <stage>
 ```
 
-| Directory | `status` | Meaning |
-|---|---|---|
-| `0-draft/` | `draft` | Being written |
-| `1-under-review/` | `under-review` | Ready for evaluation |
-| `2-accepted/` | `accepted` | Design settled; not yet in the spec |
-| `3-integrated/` | `integrated` | Merged into `docs/reference/spec/`, worked examples checked against everything already integrated |
-| `4-implemented/` | `implemented` | Implemented and shipped |
-| `5-superseded/` | `superseded` | Replaced by a later RFC |
-| `6-refused/` | `refused` | Refused, with the decision recorded |
+| `status` | Meaning |
+|---|---|
+| `draft` | Being written |
+| `under-review` | Ready for evaluation |
+| `accepted` | Design settled; not yet in the spec |
+| `integrated` | Merged into `docs/reference/spec/`, worked examples checked against everything already integrated |
+| `implemented` | Implemented and shipped |
+| `superseded` | Replaced by a later RFC |
+| `refused` | Refused, with the decision recorded |
 
-- **Implementation does not merge below `3-integrated`.** That stage is the spec being
+A transition edits the `status:` field; the file stays where it is.
+
+- **Implementation does not merge below `integrated`.** That stage is the spec being
   updated and the examples being checked — not a formality. A prototype may start earlier, on a
   branch (`docs/rfcs/PROCESS.md`, Prototypes).
 - `transition --to integrated` **refuses to run without `--tracking <issue-url>`**. From
-  `3-integrated` onward the frontmatter carries `impl_status`
+  `integrated` onward the frontmatter carries `impl_status`
   (`not-started`/`in-progress`/`implemented`) and `impl_tracking` (the GitHub issue).
   An RFC reaches integrated only with a real implementation issue behind it.
 - When implementation lands, `transition <id> --to implemented` also sets
@@ -92,7 +95,7 @@ python3 docs/rfcs/tools/rfc.py transition <id> --to <stage>
 - There is **no** mirrored RFC status on an issue, no custom property, and nothing to keep
   in sync in the other direction. The file is the record — this is a deliberate
   simplification versus how Plane was used, not an oversight.
-- An RFC gets a GitHub issue only when it reaches `3-integrated` and needs real
+- An RFC gets a GitHub issue only when it reaches `integrated` and needs real
   implementation tracked: one issue per RFC, or per tightly-coupled cluster.
 - A `**Target:** vX.Y.0` in the file names the intended release; the issue's milestone is
   what the release gate actually reads.

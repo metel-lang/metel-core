@@ -170,6 +170,14 @@ jobs:
         working-directory: metel-website
         run: npm run docusaurus docs:version "${{ steps.version.outputs.version }}"
 
+      # RFCs sit directly in rfcs/ with their stage in `status:` (metel-docs rfcs/PROCESS.md, 2027-01-02).
+      # The snapshot keeps only the published ones, by the status each had when it was cut; a Docusaurus
+      # exclude glob would apply to every version at once.
+      - name: Remove unpublished RFCs from the new snapshot
+        if: steps.version.outputs.is_minor == 'true'
+        working-directory: metel-website
+        run: node scripts/rfc-publication.mjs "versioned_docs/version-${{ steps.version.outputs.version }}/rfcs"
+
       - name: Commit the version bump
         working-directory: metel-website
         run: |
