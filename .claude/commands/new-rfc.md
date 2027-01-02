@@ -45,7 +45,8 @@ python3 docs/rfcs/tools/rfc.py new "$ARGUMENTS" \
 python3 docs/rfcs/tools/rfc.py check
 ```
 
-   Clean means frontmatter matches directory, no dangling references, no duplicate ids.
+   Clean means every RFC has a valid `status:`, no dangling references, no duplicate ids, and no
+   statement of another RFC's status (`docs/rfcs/PROCESS.md`, "Status in references").
 
 5. **Commit in the submodule, then bump the pointer.** `metel-docs` is trunk-based —
    commit straight to its `main`:
@@ -59,10 +60,20 @@ git -C docs push origin main
    Then commit the submodule pointer bump in this repo, on an issue branch — never
    directly on `develop` or `main`.
 
+6. **The design issue.** When the RFC gets a design issue (an issue whose title begins with
+   `RFC-NNNN:`), its body starts with a line of its own linking the RFC's text, the line
+   `rfc.py new` printed:
+
+```text
+RFC: https://github.com/metel-lang/metel-docs/blob/main/rfcs/rfc-NNNN-<slug>.md
+```
+
+   `rfc.py check` warns about an open design issue without it (`docs/rfcs/PROCESS.md`,
+   "Design issues").
+
 ## Lifecycle
 
-Seven stages, each one a directory. The **directory is the state**; frontmatter `status`
-must match it. Transition with the tool, never by hand:
+Seven stages. The frontmatter `status:` is the state. Transition with the tool, never by hand:
 
 ```bash
 python3 docs/rfcs/tools/rfc.py transition <id> --to <stage>

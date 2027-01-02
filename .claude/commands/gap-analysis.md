@@ -209,7 +209,10 @@ gh issue edit <N> --body "<rewritten body>"
 
 - Extend the original intent; do not replace it.
 - Add explicit acceptance criteria, edge cases, and error behaviour.
-- Add `RFC: rfc-NNNN` and `Spec: docs/reference/spec/<section>.md` where identified.
+- An RFC design issue (title beginning `RFC-NNNN:`) starts with the line
+  `RFC: https://github.com/metel-lang/metel-docs/blob/main/rfcs/rfc-NNNN-<slug>.md`, the
+  RFC's file on `main` (`docs/rfcs/PROCESS.md`, "Design issues"). Any other issue names the
+  RFCs it concerns by id, and adds `Spec: docs/reference/spec/<section>.md` where identified.
 - Note the dependency direction explicitly (`Blocked by #N` / `Blocks #N`) — GitHub
   renders these as links but does not enforce them, so they are documentation.
 
@@ -221,7 +224,8 @@ For each confirmed gap:
 gh issue create --title "<title>" --body "<full body>" --milestone "$ARGUMENTS"
 ```
 
-Write the body in full from Steps 2–4, not as a stub. For gaps deferred past this
+Write the body in full from Steps 2–4, not as a stub; a new RFC design issue starts with its
+`RFC:` line (Step 5). For gaps deferred past this
 milestone, create them with a later milestone or none.
 
 **Rate limit:** GitHub rate limits are reported by the API; inspect them before bulk operations.
