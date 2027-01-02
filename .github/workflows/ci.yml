@@ -17,8 +17,10 @@ env:
 
 jobs:
   ci:
-    name: test / clippy / fmt
+    name: test / clippy / fmt, and docs checked against the build
     runs-on: ubuntu-latest
+    # The grammar.md, runtime.md and doc-example checks run here, on this job's release build,
+    # rather than as three jobs that each installed the toolchain and built again (2027-01-02).
     steps:
       # `docs` (the public metel-docs submodule) is needed by the record-reproduction step below.
       - uses: actions/checkout@v4
@@ -47,168 +49,24 @@ jobs:
       # give its recorded result. A mismatch is a warning, not a failure: the record lives in
       # metel-docs, so the pull request that fixes a limitation cannot also resolve its record.
       # /cut-release runs this with --strict.
+      - name: build metel
+        id: build
+        if: ${{ !cancelled() }}
+        run: cargo build --release -p metel
+
       - name: record reproductions still reproduce
-        run: |
-          cargo build --release -p metel
-          python3 tools/check_record_repros.py
-
-  rfc-check:
-    name: rfc.py check
-    runs-on: ubuntu-latest
-    steps:
-      # `docs` (ADR-0051) is the public `metel-docs` repo -- a plain,
-      # unauthenticated HTTPS submodule checkout works, no token needed.
-      # Before ADR-0051 this pulled a private submodule (metel-docs-internal)
-      # and needed DOCS_REPO_TOKEN's SSH-to-HTTPS rewrite; that credential and
-      # this dance are both gone now that the submodule itself is public.
-      #
-      # fetch-depth: 0 is required, not cosmetic, since metel-core#1192: rfc.py
-      # check's Formal Rules `last_reviewed` staleness check resolves each cited
-      # fixture's last-touch commit and each rule's recorded review SHA against
-      # this checkout's own history (metel_core_tests_dir() resolves to the
-      # checkout the workflow itself runs in, not a separate clone). A default
-      # shallow (depth-1) checkout only has the tip commit, so every historical
-      # SHA fails to resolve -- same root cause the architecture-evidence job
-      # below already documents and fixes for the same reason.
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.x"
-
-      # A rigor block's `blocked` exemption (ADR-0050 §6) that names a GitHub
-      # issue gets checked live against the issues API here -- needs no
-      # secret (a single-issue GET on a public repo is anonymous-readable);
-      # GITHUB_TOKEN only raises the request above the unauthenticated rate
-      # limit. Degrades to skipping that one ref, never to a failure, if the
-      # request can't be made at all -- only a *confirmed* closed blocker
-      # fails this job.
-      - name: rfc.py check
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 docs/rfcs/tools/rfc.py check
-
-      # docs/reference/spec/lexical.md's keyword list must name the words the parser reserves
-      # (the `keyword` rule of metel-frontend/src/grammar.pest). Run here, where grammar.pest sits
-      # beside the spec, so a parser change and its spec edit are checked together; metel-docs
-      # runs the same tool against metel-core develop. --require: a missing grammar.pest fails.
-      - name: lexical.md keyword list matches the parser
-        run: python3 docs/tools/check_keywords.py --grammar metel-frontend/src/grammar.pest --require
-
-  architecture-evidence:
-    name: Architecture evidence
-    runs-on: ubuntu-latest
-    steps:
-      # This is the authoritative pairing: citations in this revision of the
-      # code are checked against exactly the docs commit recorded below.
-      # fetch-depth: 0 is required, not cosmetic: generate_architecture_evidence.py's
-      # git_ref() does a `git log -S` pickaxe search across full history to find the
-      # commit its evidence URLs should cite. A default shallow (depth-1) checkout
-      # only has the tip commit available, so the search silently resolves to HEAD
-      # itself instead of the real match -- every citation's URL then mismatches
-      # whatever is actually pinned in the docs submodule, and --check reports the
-      # entire spec corpus stale regardless of whether the underlying symbol/line
-      # citations are correct.
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.x"
-
-      - name: generated Architecture evidence is current
-        run: python3 docs/architecture/tools/generate_architecture_evidence.py --core . --check
-
-      # check_architecture.py's own suite runs in metel-docs's CI, from a bare checkout
-      # where the fixture corpus is unreachable (a documented no-op there, metel-core#1219).
-      # This repo's checkout has both docs/ and metel-interpreter/tests/ side by side, so
-      # --core . additionally validates every skipped fixture's LIMIT-* citation here.
-      # A fixture skipped with `skip = "pending: #N"` (metel-core#1514) is checked against the
-      # issue's state, a public read the built-in token covers.
-      - name: skipped-fixture LIMIT-* and pending citations are current
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 docs/architecture/tools/check_architecture.py --core . --check
-
-      # The Operations Specification (metel-docs/operations/) is checked against the
-      # assets reachable from here: this repo's workflows, tools and commands. Assets in
-      # repositories not checked out are skipped; /cut-release runs it with every
-      # repository present and --strict (metel-core#1507).
-      - name: Operations Specification matches the repository
-        run: python3 docs/architecture/tools/check_operations.py --check
-
-  grammar-doc-check:
-    name: grammar.md up to date
-    runs-on: ubuntu-latest
-    steps:
-      # metel-core#720: docs/reference/spec/grammar.md is generated from
-      # metel-frontend/src/grammar.pest + grammar-doc.toml, not hand-written
-      # -- gen_grammar --check fails if the checked-in file doesn't match a
-      # fresh generation (drift), or if grammar.pest and grammar-doc.toml
-      # disagree about which rules exist (a new pest rule with no sidecar
-      # entry, or a stale entry naming a rule that's gone).
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: install pinned Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 tools/check_record_repros.py
 
       - name: gen_grammar --check
+        if: ${{ !cancelled() }}
         run: cargo run --release --bin gen_grammar -- --check
         working-directory: metel-frontend
 
-  stdlib-doc-check:
-    name: runtime.md matches stdlib declarations
-    runs-on: ubuntu-latest
-    steps:
-      # metel-core#718: checks docs/reference/spec/runtime.md's builtin and
-      # method tables against stdlib/*.mtl's real declarations, in both
-      # directions -- a documented row with no matching declaration, a real
-      # public declaration missing from its table, or a row whose signature
-      # doesn't match (#714/#717's actual historical bugs: a documented
-      # calling form -- method vs. free function -- that never existed, and
-      # a phantom function with no declaration at all).
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: install pinned Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-
-      - uses: Swatinem/rust-cache@v2
-
       - name: check_stdlib_docs
+        if: ${{ !cancelled() }}
         run: cargo run --release --bin check_stdlib_docs
         working-directory: metel-frontend
-
-  doc-examples:
-    name: doc examples
-    runs-on: ubuntu-latest
-    steps:
-      # `docs` (ADR-0051) is the public `metel-docs` repo -- same
-      # unauthenticated submodule checkout as rfc-check, above.
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: install pinned Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-
-      - name: build metel
-        run: cargo build --release -p metel
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.x"
 
       # Checks README.md plus whatever commit the docs submodule is
       # currently pinned to -- not necessarily metel-docs's latest main.
@@ -233,6 +91,7 @@ jobs:
       # PROC-DOCS-010 in the Operations Specification for why neither is
       # a gap to close later.
       - name: check doc examples
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -268,6 +127,174 @@ jobs:
   # working around it: every doc example is checked against what `develop`
   # can actually run right now, permanently, with no exemption vocabulary
   # ever needed for a develop-only feature.
+
+  checks:
+    name: docs, architecture and tool checks
+    runs-on: ubuntu-latest
+    # One job for every check that needs no Rust toolchain (metel-core CI cost, 2027-01-02): six
+    # jobs of about a minute each paid a checkout, a Python setup and a billed minute each. Every
+    # step runs even when an earlier one fails (`!cancelled()`), so a failure hides no other check.
+    steps:
+      # `docs` (ADR-0051) is the public `metel-docs` repo -- a plain,
+      # unauthenticated HTTPS submodule checkout works, no token needed.
+      # Before ADR-0051 this pulled a private submodule (metel-docs-internal)
+      # and needed DOCS_REPO_TOKEN's SSH-to-HTTPS rewrite; that credential and
+      # this dance are both gone now that the submodule itself is public.
+      #
+      # fetch-depth: 0 is required, not cosmetic, since metel-core#1192: rfc.py
+      # check's Formal Rules `last_reviewed` staleness check resolves each cited
+      # fixture's last-touch commit and each rule's recorded review SHA against
+      # this checkout's own history (metel_core_tests_dir() resolves to the
+      # checkout the workflow itself runs in, not a separate clone). A default
+      # shallow (depth-1) checkout only has the tip commit, so every historical
+      # SHA fails to resolve -- same root cause the architecture-evidence job
+      # below already documents and fixes for the same reason.
+      # This is the authoritative pairing: citations in this revision of the
+      # code are checked against exactly the docs commit recorded below.
+      # fetch-depth: 0 is required, not cosmetic: generate_architecture_evidence.py's
+      # git_ref() does a `git log -S` pickaxe search across full history to find the
+      # commit its evidence URLs should cite. A default shallow (depth-1) checkout
+      # only has the tip commit available, so the search silently resolves to HEAD
+      # itself instead of the real match -- every citation's URL then mismatches
+      # whatever is actually pinned in the docs submodule, and --check reports the
+      # entire spec corpus stale regardless of whether the underlying symbol/line
+      # citations are correct.
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+
+      # A rigor block's `blocked` exemption (ADR-0050 §6) that names a GitHub
+      # issue gets checked live against the issues API here -- needs no
+      # secret (a single-issue GET on a public repo is anonymous-readable);
+      # GITHUB_TOKEN only raises the request above the unauthenticated rate
+      # limit. Degrades to skipping that one ref, never to a failure, if the
+      # request can't be made at all -- only a *confirmed* closed blocker
+      # fails this job.
+      - name: rfc.py check
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 docs/rfcs/tools/rfc.py check
+
+
+      # docs/reference/spec/lexical.md's keyword list must name the words the parser reserves
+      # (the `keyword` rule of metel-frontend/src/grammar.pest). Run here, where grammar.pest sits
+      # beside the spec, so a parser change and its spec edit are checked together; metel-docs
+      # runs the same tool against metel-core develop. --require: a missing grammar.pest fails.
+      - name: lexical.md keyword list matches the parser
+        if: ${{ !cancelled() }}
+        run: python3 docs/tools/check_keywords.py --grammar metel-frontend/src/grammar.pest --require
+
+
+      - name: generated Architecture evidence is current
+        if: ${{ !cancelled() }}
+        run: python3 docs/architecture/tools/generate_architecture_evidence.py --core . --check
+
+
+      # check_architecture.py's own suite runs in metel-docs's CI, from a bare checkout
+      # where the fixture corpus is unreachable (a documented no-op there, metel-core#1219).
+      # This repo's checkout has both docs/ and metel-interpreter/tests/ side by side, so
+      # --core . additionally validates every skipped fixture's LIMIT-* citation here.
+      # A fixture skipped with `skip = "pending: #N"` (metel-core#1514) is checked against the
+      # issue's state, a public read the built-in token covers.
+      - name: skipped-fixture LIMIT-* and pending citations are current
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 docs/architecture/tools/check_architecture.py --core . --check
+
+
+      # The Operations Specification (metel-docs/operations/) is checked against the
+      # assets reachable from here: this repo's workflows, tools and commands. Assets in
+      # repositories not checked out are skipped; /cut-release runs it with every
+      # repository present and --strict (metel-core#1507).
+      - name: Operations Specification matches the repository
+        if: ${{ !cancelled() }}
+        run: python3 docs/architecture/tools/check_operations.py --check
+
+
+      - name: bump-docs.sh self-test
+        if: ${{ !cancelled() }}
+        run: tools/test_bump_docs.sh
+
+
+      - name: sweep_pub.py self-test (RFC-0218, metel-core#1849)
+        if: ${{ !cancelled() }}
+        run: python3 tools/test_sweep_pub.py
+
+
+      - name: push_scope.py self-test (pre-push skips the full suite for docs-only pushes)
+        if: ${{ !cancelled() }}
+        run: python3 tools/test_push_scope.py
+
+
+      - name: check_record_repros.py self-test (executable record reproductions)
+        if: ${{ !cancelled() }}
+        run: python3 tools/test_check_record_repros.py
+
+
+      - name: feature matrix self-test (metel-core#2082)
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest tools.test_feature_matrix
+
+
+      - name: release stages self-test (metel-core#2130)
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest tools.test_release_stages
+
+
+      - name: check_doc_examples.py self-test (pending skips cite an open, milestoned issue)
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest tools.test_check_doc_examples
+
+
+      # Pure file scan, no Rust toolchain: fails the PR if it adds a bare
+      # #[allow(clippy::...)] beyond tools/clippy-allow-baseline.json, or any
+      # new module-level #![allow(clippy::...)]. See AGENTS.md 'Clippy
+      # suppressions' and metel-core#882.
+      - name: clippy suppressions not accumulating
+        if: ${{ !cancelled() }}
+        run: tools/clippy_allow_ratchet.py --check
+
+
+      # Pure file scan, no Rust toolchain: the structural backstop ADR-0054
+      # step 9 / metel-core#1054 calls for -- fails the PR if the frozen IR or
+      # the durable ResolutionMap grows a HashMap/BTreeMap or HashSet keyed by
+      # String/Span without a `// resolution-freeze-allow: <reason>` comment.
+      - name: semantic name lookup scanner tests
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest tools.test_check_no_semantic_name_lookup
+
+      - name: frozen IR / ResolutionMap carry no String/Span key
+        if: ${{ !cancelled() }}
+        run: tools/check_no_semantic_name_lookup.py --check
+
+      # metel-core#1799: the std `Copy` aspect is recognised by declaration identity, never by spelling.
+      - name: Copy scanner tests
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest tools.test_check_no_copy_by_name
+
+      - name: no compiler site identifies Copy by its spelling
+        if: ${{ !cancelled() }}
+        run: tools/check_no_copy_by_name.py --check
+
+
+      # Pure file scan, no Rust toolchain: fails the PR if a library module
+      # `foo.rs` sits beside a same-named `foo/` directory -- Rust nests
+      # `foo/mod.rs` + `foo/` identically, but the flat-file shape reads as a
+      # file/directory name collision. metel-core#1272 hit this twice by
+      # accident (`identity.rs`, `inference.rs`); this is the backstop against
+      # a third.
+      - name: no foo.rs beside foo/
+        if: ${{ !cancelled() }}
+        run: tools/check_no_flat_module_dir_collision.py --check
+
   publish-develop-binary:
     name: publish rolling develop binary
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
@@ -318,77 +345,3 @@ jobs:
 
   # metel-core#1511: tools/bump-docs.sh moves the docs gitlink and opens the PR. Its self-test
   # builds real git repositories in a temp directory; no network, no `gh`.
-  tools-selftest:
-    name: tools self-tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: bump-docs.sh self-test
-        run: tools/test_bump_docs.sh
-
-      - name: sweep_pub.py self-test (RFC-0218, metel-core#1849)
-        run: python3 tools/test_sweep_pub.py
-
-      - name: push_scope.py self-test (pre-push skips the full suite for docs-only pushes)
-        run: python3 tools/test_push_scope.py
-
-      - name: check_record_repros.py self-test (executable record reproductions)
-        run: python3 tools/test_check_record_repros.py
-
-      - name: feature matrix self-test (metel-core#2082)
-        run: python3 -m unittest tools.test_feature_matrix
-
-      - name: release stages self-test (metel-core#2130)
-        run: python3 -m unittest tools.test_release_stages
-
-      - name: check_doc_examples.py self-test (pending skips cite an open, milestoned issue)
-        run: python3 -m unittest tools.test_check_doc_examples
-
-  clippy-allow-ratchet:
-    name: clippy-allow ratchet
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      # Pure file scan, no Rust toolchain: fails the PR if it adds a bare
-      # #[allow(clippy::...)] beyond tools/clippy-allow-baseline.json, or any
-      # new module-level #![allow(clippy::...)]. See AGENTS.md 'Clippy
-      # suppressions' and metel-core#882.
-      - name: clippy suppressions not accumulating
-        run: tools/clippy_allow_ratchet.py --check
-
-  resolution-freeze-check:
-    name: no post-freeze semantic name lookup
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      # Pure file scan, no Rust toolchain: the structural backstop ADR-0054
-      # step 9 / metel-core#1054 calls for -- fails the PR if the frozen IR or
-      # the durable ResolutionMap grows a HashMap/BTreeMap or HashSet keyed by
-      # String/Span without a `// resolution-freeze-allow: <reason>` comment.
-      - name: semantic name lookup scanner tests
-        run: python3 -m unittest tools.test_check_no_semantic_name_lookup
-      - name: frozen IR / ResolutionMap carry no String/Span key
-        run: tools/check_no_semantic_name_lookup.py --check
-      # metel-core#1799: the std `Copy` aspect is recognised by declaration identity, never by spelling.
-      - name: Copy scanner tests
-        run: python3 -m unittest tools.test_check_no_copy_by_name
-      - name: no compiler site identifies Copy by its spelling
-        run: tools/check_no_copy_by_name.py --check
-
-  flat-module-dir-check:
-    name: no flat module file beside its own directory
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      # Pure file scan, no Rust toolchain: fails the PR if a library module
-      # `foo.rs` sits beside a same-named `foo/` directory -- Rust nests
-      # `foo/mod.rs` + `foo/` identically, but the flat-file shape reads as a
-      # file/directory name collision. metel-core#1272 hit this twice by
-      # accident (`identity.rs`, `inference.rs`); this is the backstop against
-      # a third.
-      - name: no foo.rs beside foo/
-        run: tools/check_no_flat_module_dir_collision.py --check
